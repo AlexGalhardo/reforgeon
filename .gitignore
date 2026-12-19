@@ -6,9 +6,13 @@
 /references/
 /worktrees/
 /spikes/local/
+/out/
+*.iso
+*.chd
 
-# Rust build output
+# Rust build output and local root test launcher executables
 /target/
+/*.exe
 
 # Owner working notes (not published)
 /TODO.md
