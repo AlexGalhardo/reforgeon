@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
@@ -22,3 +22,16 @@ todo = "deny"
 [profile.release]
 # SDD-010 section 6.3: arithmetic on untrusted disc and executable data must not wrap silently (D-025).
 overflow-checks = true
+
+# Recommended by gpui-kit.com so the GPU-accelerated launcher stays fluid even in dev builds.
+[profile.dev.package.gpui]
+opt-level = 3
+
+[profile.dev.package.gpui-component]
+opt-level = 3
+
+[profile.dev.package.gpui-kit]
+opt-level = 3
+
+[profile.dev.package.gpui-kit-assets]
+opt-level = 3
