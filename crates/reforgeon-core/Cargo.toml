@@ -13,11 +13,13 @@ workspace = true
 reforgeon-disc = { path = "../reforgeon-disc" }
 reforgeon-analysis = { path = "../reforgeon-analysis" }
 reforgeon-engine = { path = "../reforgeon-engine" }
+reforgeon-input = { path = "../reforgeon-input" }
+reforgeon-ps2 = { path = "../reforgeon-ps2" }
 
 fs4 = { version = "=1.1.0", default-features = false, features = ["sync"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
-sha2 = { version = "=0.11.2", default-features = false }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = { version = "=0.11.3", default-features = false }
 toml = "=1.2.3"
 ulid = "=3.0.0"
 

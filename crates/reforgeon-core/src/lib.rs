@@ -88,6 +88,8 @@ pub use recovery::{InterruptedJob, RecoveryOutcome};
 pub use reforgeon_analysis as analysis;
 pub use reforgeon_disc::{GameId, GameIdError, SystemCnf, SystemCnfError};
 pub use reforgeon_engine as engine;
+pub use reforgeon_input as input;
+pub use reforgeon_ps2 as ps2;
 pub use report::{
 	AnalysisFacts, AnalysisSummary, BuildSummary, CompatReport, DiscInfo, Environment,
 	EvidenceKind, EvidenceRead, EvidenceRecord, EvidenceStore, FirstFailing, FrameTime, KnownIssue,

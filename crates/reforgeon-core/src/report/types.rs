@@ -53,6 +53,27 @@ pub(crate) mod level_text {
 	}
 }
 
+fn canonical_json_value(value: &Value) -> Value {
+	match value {
+		Value::Object(map) => {
+			let mut entries: Vec<(&str, &Value)> =
+				map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+			entries.sort_by_key(|(k, _)| *k);
+			let mut sorted = serde_json::Map::with_capacity(entries.len());
+			for (k, v) in entries {
+				sorted.insert(k.to_owned(), canonical_json_value(v));
+			}
+			Value::Object(sorted)
+		}
+		Value::Array(items) => Value::Array(items.iter().map(canonical_json_value).collect()),
+		other => other.clone(),
+	}
+}
+
+fn serialize_sorted_value<S: serde::Serializer>(value: &Value, s: S) -> Result<S::Ok, S::Error> {
+	canonical_json_value(value).serialize(s)
+}
+
 /// One level the report confirms.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LevelRecord {
@@ -62,6 +83,7 @@ pub struct LevelRecord {
 	pub confirmed_at: String,
 	pub method: Method,
 	/// Metadata only: counts, statistics, exit status, durations, reference names.
+	#[serde(serialize_with = "serialize_sorted_value")]
 	pub evidence: Value,
 	pub notes: Option<String>,
 }
