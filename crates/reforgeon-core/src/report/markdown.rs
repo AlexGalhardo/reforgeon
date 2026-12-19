@@ -18,7 +18,10 @@ fn evidence_summary(evidence: &Value) -> String {
 	if map.is_empty() {
 		return "none".to_owned();
 	}
-	map.iter()
+	let mut entries: Vec<(&str, &Value)> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+	entries.sort_by_key(|(k, _)| *k);
+	entries
+		.into_iter()
 		.map(|(key, value)| format!("{key} = {}", scalar(value)))
 		.collect::<Vec<_>>()
 		.join(", ")
@@ -29,8 +32,11 @@ fn scalar(value: &Value) -> String {
 		Value::Null => NOT_MEASURED.to_owned(),
 		Value::String(text) => text.clone(),
 		Value::Object(map) => {
-			let inner: Vec<String> = map
-				.iter()
+			let mut entries: Vec<(&str, &Value)> =
+				map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+			entries.sort_by_key(|(k, _)| *k);
+			let inner: Vec<String> = entries
+				.into_iter()
 				.map(|(k, v)| format!("{k} = {}", scalar(v)))
 				.collect();
 			format!("({})", inner.join(", "))
