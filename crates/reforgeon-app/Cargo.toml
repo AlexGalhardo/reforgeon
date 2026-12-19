@@ -3,11 +3,9 @@ name = "reforgeon-app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# Slint is used under its GPLv3 option only (ADR-0001); the application is GPL-3.0-only (EPIC-008 D-3).
-license = "GPL-3.0-only"
+license.workspace = true
 repository.workspace = true
 publish = false
-build = "build.rs"
 
 [lib]
 name = "reforgeon_app"
@@ -17,28 +15,15 @@ path = "src/lib.rs"
 name = "reforgeon-app"
 path = "src/main.rs"
 
-# ADR-0010: the code Slint generates carries its own `allow(unsafe_code)`, which `forbid` rejects.
-# A crate cannot combine `workspace = true` with an override, so the clippy table below is a copy
-# of the workspace table and `tests/layering.rs` compares the two.
-[lints.rust]
-unsafe_code = "deny"
-
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
-todo = "deny"
+[lints]
+workspace = true
 
 [dependencies]
+gpui-kit = "=1.0.0"
 reforgeon-core = { path = "../reforgeon-core" }
-serde_json = "=1.0.154"
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
-
-[build-dependencies]
-slint-build = "=1.19.1"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 
 [dev-dependencies]
-i-slint-backend-testing = "=1.19.1"
-reforgeon-disc = { path = "../reforgeon-disc", features = ["test-support"] }
 reforgeon-analysis = { path = "../reforgeon-analysis", features = ["test-support"] }
+reforgeon-disc = { path = "../reforgeon-disc", features = ["test-support"] }

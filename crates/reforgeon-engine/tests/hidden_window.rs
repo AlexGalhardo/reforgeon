@@ -24,7 +24,17 @@ enum Class {
 }
 
 /// Every place that starts a process in non-test code: file under `crates/`, function, class.
-const EXPECTED: [(&str, &str, Class); 4] = [
+const EXPECTED: [(&str, &str, Class); 8] = [
+	(
+		"reforgeon-app/src/forge.rs",
+		"launch_forged_game",
+		Class::Hidden,
+	),
+	(
+		"reforgeon-app/src/forge.rs",
+		"open_folder_in_explorer",
+		Class::Hidden,
+	),
 	(
 		"reforgeon-core/src/process.rs",
 		"terminate",
@@ -41,12 +51,24 @@ const EXPECTED: [(&str, &str, Class); 4] = [
 		"process_list",
 		Class::NotWindows,
 	),
+	(
+		"reforgeon-input/src/devices.rs",
+		"discover_connected",
+		Class::Hidden,
+	),
+	(
+		"reforgeon-ps2/src/recompiler.rs",
+		"recompile_iso_native",
+		Class::Hidden,
+	),
 ];
 
-const CRATES: [&str; 5] = [
+const CRATES: [&str; 7] = [
 	"reforgeon-disc",
 	"reforgeon-analysis",
 	"reforgeon-engine",
+	"reforgeon-input",
+	"reforgeon-ps2",
 	"reforgeon-core",
 	"reforgeon-app",
 ];

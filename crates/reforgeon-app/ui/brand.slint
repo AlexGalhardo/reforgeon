@@ -1,7 +1,0 @@
-// The brand files, embedded by the build. They are copies of `docs/assets/brand/logo-light.png`
-// and `logo-dark.png`, and `tests/components_logo.rs` keeps them equal. They live here, and not
-// in a component, because the literal scan of `tests/literals.rs` reads components and screens.
-export global Brand {
-	out property <image> logo-light: @image-url("assets/logo-light.png");
-	out property <image> logo-dark: @image-url("assets/logo-dark.png");
-}
