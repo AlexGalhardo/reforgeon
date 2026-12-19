@@ -6,6 +6,9 @@ Reusable procedures for agents working on this repository. Each skill is `<name>
 
 | Skill | Purpose |
 | --- | --- |
+| `rust-best-practices` | **Mandatory (BeautifulRust, MIT):** idiomatic, robust, maintainable Rust guidelines & 6 reference digests; load at session start and apply continuously |
+| `rust-review` | **Mandatory (BeautifulRust, MIT):** structured Rust code/diff review with cited rules and concrete fixes; load at session start and run before every hand-off |
+| `rust-port` | **(BeautifulRust, MIT):** port C/C++/Python/Go/JS to idiomatic Rust with test parity (subject to ADR-0001 / ADR-0013 provenance rules) |
 | `epic-loop` | Senior loop for one epic, task by task, to a verified hand-off |
 | `orchestrator-loop` | Dispatch, review, integration and checkpoint loop of the orchestrator |
 | `integrate-agent-work` | Verify and integrate an approved branch with linear history |

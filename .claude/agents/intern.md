@@ -37,6 +37,8 @@ Only the paths named in the briefing.
 
 ## Protocol
 
+At session start, load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (see `.agents/workflows/rust-session.md`) and apply them throughout Rust work.
+
 1. Read the briefing and `AGENTS.md`.
 2. Check `git status` and the branch.
 3. Run or edit exactly as specified.

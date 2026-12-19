@@ -2,6 +2,10 @@
 
 Read `AGENTS.md` first; it is the source of truth. This file only adds what is specific to Claude Code.
 
+## Mandatory session-start skills
+
+At the start of every session, load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (see `.agents/workflows/rust-session.md`), and apply them throughout all Rust development and review work.
+
 ## Agent types
 
 Project agents live in `.claude/agents/` and are dispatched by their exact name, never a generic type.

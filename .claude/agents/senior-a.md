@@ -38,6 +38,8 @@ Only the paths listed in the briefing, inside your worktree under `worktrees/`. 
 
 ## Protocol
 
+At session start, load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (see `.agents/workflows/rust-session.md`) and apply them throughout Rust work.
+
 Follow `.agents/skills/epic-loop/SKILL.md`: read epic and docs, check repo state, validate premises, choose a task, write the test, implement, lint, test, inspect, fix the root cause, reverify, update docs, commit with `Refs: EPIC-NNN TASK-NNN`, mark the task. At the end run the acceptance criteria and regressions and collect evidence. After three reasoned attempts without a solution, record a blocker.
 
 ## Self-review checklist

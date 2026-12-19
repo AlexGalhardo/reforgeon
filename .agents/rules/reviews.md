@@ -1,5 +1,6 @@
 # Reviews
 
+- **Mandatory Rust review skill:** For any diff touching Rust code, load and apply `.agents/skills/rust-review/SKILL.md` alongside `.agents/skills/rust-best-practices/SKILL.md` so correctness, soundness, error handling, API design, idioms, docs and tests are checked systematically.
 - Review is independent: the reviewer receives only the epic, acceptance criteria, contracts, the diff and the commit. It does not receive the implementer's opinion or conclusions.
 - The reviewer reruns tests, validates every criterion, and looks for regressions and violations of architecture, security, licensing and performance rules.
 - Severities: BLOCKER, CRITICAL, HIGH, MEDIUM, LOW, NIT, PRE-EXISTING (a problem that predates the diff; report it, do not block on it).
