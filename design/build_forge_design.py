@@ -577,7 +577,7 @@ class ForgeDesign:
             path_row, "PathBox", layout="horizontal", pad=(0, 14), h=44,
             sh="fill", sv="fixed", fill="bg/sunken", radius=10, stroke="border/strong", sw=1, cross="center",
         )
-        self.text(path_box, "C:\\Games\\Reforged\\GameTitle01\\", size=13, weight="Medium", color="text/primary", mono=True, lh=18)
+        self.text(path_box, "C:\\Games\\Reforgeon\\GameTitle01\\", size=13, weight="Medium", color="text/primary", mono=True, lh=18)
         self.button(path_row, "Change Folder", variant="secondary", h=44, pad_x=16)
 
         # Step 3 Prominent Start Forge Bar
@@ -604,7 +604,7 @@ class ForgeDesign:
         hdr_l = self.frame(hdr_row, "HdrL", layout="vertical", gap=6)
         self.pill(hdr_l, "FORGING IN BACKGROUND  •  STAGE 4 OF 6", bg="accent/soft", fg="accent/text", stroke="accent/border", size=11)
         self.text(hdr_l, "Forging Game Title 01", size=28, weight="Bold", color="text/primary", lh=36, ls=-0.5)
-        self.text(hdr_l, "Output: C:\\Games\\Reforged\\GameTitle01\\GameTitle01.exe", size=13, weight="Regular", color="text/muted", mono=True, lh=18)
+        self.text(hdr_l, "Output: C:\\Games\\Reforgeon\\GameTitle01\\GameTitle01.exe", size=13, weight="Regular", color="text/muted", mono=True, lh=18)
 
         hdr_r = self.frame(hdr_row, "HdrR", layout="horizontal", gap=12, cross="center")
         elapsed = self.frame(hdr_r, "Elapsed", layout="vertical", gap=2, pad=(8, 14),
@@ -720,7 +720,7 @@ class ForgeDesign:
             # Card body
             cbody = self.frame(card, "CBody", layout="vertical", gap=14, pad=20, sh="fill")
             self.text(cbody, meta, size=13, weight="Medium", color="text/secondary", lh=18)
-            self.text(cbody, "C:\\Games\\Reforged\\" + title.replace(" ", "") + "\\", size=11, weight="Regular", color="text/muted", mono=True, lh=16)
+            self.text(cbody, "C:\\Games\\Reforgeon\\" + title.replace(" ", "") + "\\", size=11, weight="Regular", color="text/muted", mono=True, lh=16)
 
             actions = self.frame(cbody, "Actions", layout="horizontal", gap=10, sh="fill")
             if ready:
