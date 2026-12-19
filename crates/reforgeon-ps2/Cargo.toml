@@ -1,0 +1,18 @@
+[package]
+name = "reforgeon-ps2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+reforgeon-disc = { path = "../reforgeon-disc" }
+reforgeon-input = { path = "../reforgeon-input" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.18"
