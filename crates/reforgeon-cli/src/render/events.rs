@@ -79,7 +79,8 @@ impl<W: Write> EventWriter<W> {
 		if self.quiet && QUIET_DROPS.contains(&name) {
 			return Ok(());
 		}
-		let mut line = serde_json::to_vec(event).map_err(|e| EventError::Io(e.into()))?;
+		let canonical = super::json::canonical_value(event);
+		let mut line = serde_json::to_vec(&canonical).map_err(|e| EventError::Io(e.into()))?;
 		line.push(b'\n');
 		self.out.write_all(&line)?;
 		self.out.flush()?;
