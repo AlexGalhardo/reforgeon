@@ -184,10 +184,13 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
 pub fn value_text(value: &Value) -> String {
 	match value {
 		Value::Object(map) => {
-			let pairs: Vec<(&str, String)> = map
+			let mut pairs: Vec<(&str, String)> = map
 				.iter()
 				.map(|(k, v)| (k.as_str(), scalar_text(v)))
 				.collect();
+			// Sort keys explicitly so output stays deterministic even when another
+			// workspace crate enables `serde_json/preserve_order`.
+			pairs.sort_by_key(|(k, _)| *k);
 			key_value_block(&pairs)
 		}
 		Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_object) => {
@@ -536,6 +539,7 @@ fn scalar_text(value: &Value) -> String {
 	match value {
 		Value::String(s) => s.clone(),
 		Value::Null => "-".to_owned(),
+		Value::Object(_) | Value::Array(_) => super::json::canonical_value(value).to_string(),
 		other => other.to_string(),
 	}
 }

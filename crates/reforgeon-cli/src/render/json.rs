@@ -7,12 +7,33 @@ use serde_json::{Value, json};
 
 use super::{ErrorReport, SCHEMA_VERSION};
 
+/// Recursively sorts JSON object keys so serialized output stays canonical even when
+/// another workspace crate enables `serde_json/preserve_order`.
+#[must_use]
+pub(crate) fn canonical_value(value: &Value) -> Value {
+	match value {
+		Value::Object(map) => {
+			let mut entries: Vec<(&str, &Value)> =
+				map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+			entries.sort_by_key(|(k, _)| *k);
+			let mut sorted = serde_json::Map::with_capacity(entries.len());
+			for (k, v) in entries {
+				sorted.insert(k.to_owned(), canonical_value(v));
+			}
+			Value::Object(sorted)
+		}
+		Value::Array(items) => Value::Array(items.iter().map(canonical_value).collect()),
+		other => other.clone(),
+	}
+}
+
 /// Writes one document as a single line and flushes once.
 ///
 /// `serde_json` escapes quotes, backslashes and every control character, so a hostile message
 /// cannot add a line break or break out of its string.
 fn write_document(out: &mut (impl Write + ?Sized), document: &Value) -> io::Result<()> {
-	serde_json::to_writer(&mut *out, document).map_err(io::Error::from)?;
+	let canonical = canonical_value(document);
+	serde_json::to_writer(&mut *out, &canonical).map_err(io::Error::from)?;
 	out.write_all(b"\n")?;
 	out.flush()
 }
