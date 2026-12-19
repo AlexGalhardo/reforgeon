@@ -14,13 +14,14 @@ The reviewer receives only:
 
 ## Procedure
 
-1. Check out the commit and run the verification commands from [`CONTRIBUTING.md`](CONTRIBUTING.md); do not trust reported results.
-2. Check each acceptance criterion against evidence, not against claims.
-3. Look for regressions, missing tests, and tests that cannot fail.
-4. Check architecture and layering, error handling, `unsafe` justification, and security.
-5. Check provenance: no code derived from copyleft sources, no game data, dependencies listed with their licence ([ADR-0001](docs/adrs/0001-project-license.md)).
-6. Check documentation and changelog updates.
-7. Report findings with a severity, a location and a suggested direction.
+1. Load `.agents/skills/rust-review/SKILL.md` and `.agents/skills/rust-best-practices/SKILL.md` (BeautifulRust) for every Rust diff.
+2. Check out the commit and run the verification commands from [`CONTRIBUTING.md`](CONTRIBUTING.md); do not trust reported results.
+3. Check each acceptance criterion against evidence, not against claims.
+4. Look for regressions, missing tests, and tests that cannot fail.
+5. Check architecture and layering, idiomatic Rust design (`rust-review`), error handling, `unsafe` justification, and security.
+6. Check provenance: no code derived from copyleft sources, no game data, dependencies listed with their licence ([ADR-0001](docs/adrs/0001-project-license.md)).
+7. Check documentation and changelog updates.
+8. Report findings with a severity, a location, the cited rule and a suggested direction.
 
 ## Severities
 

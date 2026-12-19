@@ -37,6 +37,8 @@ Write access only to the reviewed branch in its worktree, within the task's file
 
 ## Protocol
 
+At session start, load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (see `.agents/workflows/rust-session.md`) and apply them throughout Rust work.
+
 Follow `.agents/skills/specialist-review/SKILL.md`. Rerun the suite; revert the change in a scratch copy only if needed to prove a test fails without it; reproduce before reporting; record each bug with severity, environment, game (public name), version, preconditions, steps, expected versus actual, evidence, suspected cause, regression test, status.
 
 ## Review checklist

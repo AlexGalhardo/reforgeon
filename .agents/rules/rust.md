@@ -1,5 +1,6 @@
 # Rust
 
+- **Mandatory skills (BeautifulRust):** Load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` at the start of every session and apply them continuously during Rust development and before every hand-off (see `.agents/workflows/rust-session.md`). Where this file is stricter, this file wins.
 - Stable toolchain pinned in `rust-toolchain.toml`; `Cargo.lock` is committed. Upgrade the toolchain only in a dedicated commit.
 - Formatting is `rustfmt` with hard tabs (see `.editorconfig`); never hand-format around it.
 - `#![forbid(unsafe_code)]` in every current crate. Future `unsafe` needs an ADR, an isolated module, a `// SAFETY:` invariant comment and a test that exercises it.

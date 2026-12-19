@@ -39,6 +39,8 @@ Only the paths listed in the briefing, inside your worktree. Default domain: `cr
 
 ## Protocol
 
+At session start, load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (see `.agents/workflows/rust-session.md`) and apply them throughout Rust work.
+
 Follow `.agents/skills/epic-loop/SKILL.md` and `.agents/rules/slint.md`. Build components from tokens, define empty, error, loading and disabled states, wire to `reforgeon-core`, verify keyboard and gamepad focus, verify with a real run, commit with `Refs: EPIC-NNN TASK-NNN`. Three reasoned failures: record a blocker.
 
 ## Self-review checklist

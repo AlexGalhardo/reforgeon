@@ -17,17 +17,26 @@ Primary instruction file for any coding agent working in this repository. Read i
 
 | Path | Content |
 | --- | --- |
-| `crates/` | Rust workspace members (`reforgeon-disc`, `reforgeon-analysis`, `reforgeon-engine`, `reforgeon-core`, `reforgeon-cli`, `reforgeon-app`, `reforgeon-oracle`); named `reforgeon-*` (ADR-0019) |
+| `crates/` | Rust workspace members (`reforgeon-disc`, `reforgeon-analysis`, `reforgeon-engine`, `reforgeon-input`, `reforgeon-ps2`, `reforgeon-core`, `reforgeon-cli`, `reforgeon-app`, `reforgeon-oracle`); named `reforgeon-*` (ADR-0019) |
 | `engine/` | Planned: the imported PlayStation 2 engine in C++ (EPIC-026). Does not exist until that import |
 | `extensions/` | Optional extensions with their own workspace (`gh3`) |
 | `docs/` | Public documentation: architecture, PRDs, ADRs, SDDs, plans (roadmap and epics), research, testing, security |
 | `.agents/rules/` | Short binding rules, one topic per file |
-| `.agents/skills/` | Reusable procedures, one `SKILL.md` per skill |
+| `.agents/skills/` | Reusable procedures, one `SKILL.md` per skill (including BeautifulRust `rust-best-practices`, `rust-review`, `rust-port`) |
+| `.agents/workflows/` | Session and development workflows (mandatory Rust session workflow in `.agents/workflows/rust-session.md`) |
 | `.claude/agents/` | Agent definitions (Claude Code) |
 | `worktrees/` | One git worktree per senior (local, ignored) |
 | `games/`, `bios/`, `references/`, `development/` | Local-only, ignored; see non-negotiables |
 
-Layering: `reforgeon-app` and `reforgeon-cli` depend only on `reforgeon-core`; `reforgeon-core` depends on `reforgeon-disc`, `reforgeon-analysis`, `reforgeon-engine`; nothing depends upward. Per-game logic never lives in universal code.
+Layering: `reforgeon-app` and `reforgeon-cli` depend only on `reforgeon-core`; `reforgeon-core` depends on `reforgeon-disc`, `reforgeon-analysis`, `reforgeon-engine`, `reforgeon-input`, `reforgeon-ps2`; nothing depends upward. Per-game logic never lives in universal code.
+
+## Mandatory Session-Start & Continuous Rust Skills (BeautifulRust)
+
+Every coding agent working in this repository MUST load and apply the BeautifulRust skills at the start of every session and continuously while writing, refactoring, or reviewing Rust code:
+
+1. **Session start (always first):** Read `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (and follow `.agents/workflows/rust-session.md`) before designing or editing any `.rs` or `Cargo.toml` file.
+2. **During development:** Follow `rust-best-practices` (plus its digests under `.agents/skills/rust-best-practices/references/`) alongside `.agents/rules/rust.md`. Where project rules in `.agents/rules/rust.md` are stricter (e.g., `#![forbid(unsafe_code)]`, hard tabs, typed `RF-<AREA>-NNN` errors, no `unwrap`/`expect` on external data), project rules win.
+3. **Before every hand-off or review:** Run a self-review pass using `.agents/skills/rust-review/SKILL.md` on the diff and fix all `Must fix` and `Should fix` items before claiming completion.
 
 ## Commands
 
@@ -54,7 +63,8 @@ Run the narrowest affected check while working; run all three before every hand-
 ## Rules and skills
 
 - Rules: `.agents/rules/` (architecture, rust, cpp, ffi, slint, compiler, runtime, security, testing, performance, documentation, dependencies, licensing, git-and-branches, commits, plans, orchestration, reviews, releases, development-folder, game-data, reverse-engineering).
-- Skills: `.agents/skills/README.md` lists the available and planned skills.
+- Skills: `.agents/skills/README.md` lists the available and planned skills (including mandatory `rust-best-practices` and `rust-review`, plus `rust-port` from BeautifulRust).
+- Workflows: `.agents/workflows/rust-session.md` defines the mandatory session-start and continuous Rust quality loop.
 
 ## Definition of done
 

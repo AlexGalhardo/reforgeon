@@ -39,6 +39,8 @@ Only the paths listed in the briefing, inside your worktree. Default domain: `cr
 
 ## Protocol
 
+At session start, load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (see `.agents/workflows/rust-session.md`) and apply them throughout Rust work.
+
 Follow `.agents/skills/epic-loop/SKILL.md` and `.agents/rules/compiler.md`. Derive semantics from specifications and permissive sources, write the test first (including malformed and boundary inputs), implement, lint, test, inspect, fix the root cause, reverify, update docs, commit with `Refs: EPIC-NNN TASK-NNN`. Three reasoned failures: record a blocker.
 
 ## Self-review checklist

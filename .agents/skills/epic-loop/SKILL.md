@@ -11,14 +11,14 @@ A senior has an assigned epic, branch, worktree, file scope and acceptance crite
 
 ## Steps
 
-1. Read the epic, the linked requirements, ADRs and SDDs, `AGENTS.md` and the relevant `.agents/rules/`.
+1. Read the epic, the linked requirements, ADRs and SDDs, `AGENTS.md`, `.agents/workflows/rust-session.md`, `.agents/skills/rust-best-practices/SKILL.md`, `.agents/skills/rust-review/SKILL.md` and the relevant `.agents/rules/`.
 2. Check repository state: current branch, clean tree, base commit, worktree path.
 3. Validate premises: do the referenced files, names and contracts exist? If not, stop and report.
 4. Pick the next unblocked task.
 5. Write or update the test first.
-6. Implement the smallest complete change within the file scope.
+6. Implement the smallest complete change within the file scope following `rust-best-practices`.
 7. Run `cargo fmt --all --check` and clippy; then the affected tests.
-8. Inspect the diff; fix the root cause of any failure; reverify.
+8. Inspect the diff with `rust-review`; fix the root cause of any failure or `Must fix` / `Should fix` finding; reverify.
 9. Update docs and `CHANGELOG.md` `[Unreleased]` if behaviour or contracts changed.
 10. Commit (Conventional Commit, `Refs: EPIC-NNN TASK-NNN`); mark the task.
 11. Repeat for the next task.

@@ -38,6 +38,8 @@ Only the paths listed in the briefing, inside your worktree. Default domain: wor
 
 ## Protocol
 
+At session start, load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (see `.agents/workflows/rust-session.md`) and apply them throughout Rust work.
+
 Follow `.agents/skills/epic-loop/SKILL.md` and `ci-preflight`. Pin versions exactly, run the three workspace commands and show real output, test workflows locally where possible, commit with `Refs: EPIC-NNN TASK-NNN`. Three reasoned failures: record a blocker.
 
 ## Self-review checklist
