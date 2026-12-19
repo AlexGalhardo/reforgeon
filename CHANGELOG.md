@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-18
+
+### Added
+
+- **input:** Add clean-room native Rust controller crate (`reforgeon-input`) supporting PlayStation 4 (DualShock 4), PlayStation 5 (DualSense and DualSense Edge), and Xbox (360, One, Series) mapped to DualShock 2 ports 1–4 ([e9083b4](https://github.com/AlexGalhardo/reforgeon/commit/e9083b481ff83cc06943af987c98a61914694a8b))
+- **ps2:** Add clean-room native Rust PS2 static recompiler and runtime (`reforgeon-ps2`) with ELF32 MIPS loading, R5900 decoding, CFG function lifting, EE/Kernel HLE, 10 desktop monitor aspect ratios, and `F1`/`F10`/`F11` HUD overlays ([47a5261](https://github.com/AlexGalhardo/reforgeon/commit/47a52614bf663dbf4480e7f950f8e4f1163f4dc7))
+- **app:** Rebuild the desktop launcher (`reforgeon-app`) on GPUI Kit 1.0.0 with a fire-orange Dark/Light theme, native Rust background forge, live controller indicator, and Library launcher ([2cc22b2](https://github.com/AlexGalhardo/reforgeon/commit/2cc22b20b0420e62fcab382ff96d37b2a1d4450d))
+- **core:** Expose `reforgeon-ps2` and `reforgeon-input` through `reforgeon-core` and canonicalize compatibility report JSON key ordering ([a92c9c1](https://github.com/AlexGalhardo/reforgeon/commit/a92c9c167d12b4745dd30f0df34ca06b055c37c4))
+- **design:** Add FigCraft fire-orange desktop launcher design source and Dark/Light screen exports ([64a1046](https://github.com/AlexGalhardo/reforgeon/commit/64a1046e2b4493e78a6775282346599fae147f88))
+- **agents:** Install BeautifulRust skills (`rust-best-practices`, `rust-review`, `rust-port`) and wire mandatory Rust session workflow ([12ed062](https://github.com/AlexGalhardo/reforgeon/commit/12ed0629dd6edbb2ce3b106fa0c229e1f3bfe6c0))
+- **ide:** Add Zed IDE Windows shortcut guide ([6b3cc04](https://github.com/AlexGalhardo/reforgeon/commit/6b3cc0430259fdbd43b0d8e79ca5105558d16d61))
+
+### Changed
+
+- **deps:** Update `serde` to `1.0.230`, `serde_json` to `1.0.157`, and `sha2` to `0.11.3`, and refresh `deny.toml` and `THIRD_PARTY_NOTICES.md` for GPUI Kit ([8d2aa40](https://github.com/AlexGalhardo/reforgeon/commit/8d2aa40f29ef9d976b023c4b3ef364fe879cdaa6))
+- **git:** Ignore local disc images (`*.iso`, `*.chd`), `/out/`, and root test executables ([ab3d091](https://github.com/AlexGalhardo/reforgeon/commit/ab3d091602b1852c9a0331c92d75f80d59977d6b))
+
+### Fixed
+
+- **cli:** Sort JSON object keys deterministically across human, JSON, and JSON Lines event renderers ([960bb12](https://github.com/AlexGalhardo/reforgeon/commit/960bb12f3ab2e2e6b5e7cce46c484266866f6e7e))
+- **engine:** Unlock the engine lock before closing its file handle and harden lock tests ([464fa7d](https://github.com/AlexGalhardo/reforgeon/commit/464fa7d))
+
 ## [0.7.0] - 2026-11-29
 
 ### Added
