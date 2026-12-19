@@ -9,43 +9,32 @@ allow = [
   "Unicode-3.0",
 ]
 
-# ADR-0001 rule 2: the desktop application links Slint under its GPLv3 option, so these crates
-# (and only these) may be GPL-3.0-only. Never a global allowance. Every `i-slint-*` crate is
-# listed because the lock file resolves the whole Slint family.
+# Narrow per-crate exceptions for transitive dependencies of GPUI Kit (`reforgeon-app`).
+# Never a global allowance for copyleft or unfamiliar licences.
 exceptions = [
-  { crate = "reforgeon-app", allow = ["GPL-3.0-only"] },
-  { crate = "slint", allow = ["GPL-3.0-only"] },
-  { crate = "slint-build", allow = ["GPL-3.0-only"] },
-  { crate = "slint-macros", allow = ["GPL-3.0-only"] },
-  { crate = "i-slint-backend-selector", allow = ["GPL-3.0-only"] },
-  { crate = "i-slint-backend-testing", allow = ["GPL-3.0-only"] },
-  { crate = "i-slint-backend-winit", allow = ["GPL-3.0-only"] },
-  { crate = "i-slint-common", allow = ["GPL-3.0-only"] },
-  { crate = "i-slint-compiler", allow = ["GPL-3.0-only"] },
-  { crate = "i-slint-core", allow = ["GPL-3.0-only"] },
-  { crate = "i-slint-core-macros", allow = ["GPL-3.0-only"] },
-  { crate = "i-slint-renderer-femtovg", allow = ["GPL-3.0-only"] },
-  { crate = "i-slint-renderer-skia", allow = ["GPL-3.0-only"] },
-  # BSL-1.0 (permissive, GPL-compatible) for the Windows clipboard that Slint's winit backend
-  # pulls in through arboard. Per crate so no other BSL code enters unreviewed.
-  { crate = "clipboard-win", allow = ["BSL-1.0"] },
-  { crate = "error-code", allow = ["BSL-1.0"] },
+  # BSL-1.0 (permissive): hashing crate used by GPUI Kit.
+  { crate = "xxhash-rust", allow = ["BSL-1.0"] },
+  # 0BSD / CC0-1.0 / NCSA (permissive): transitive utilities under GPUI Kit.
+  { crate = "enum-iterator", allow = ["0BSD"] },
+  { crate = "enum-iterator-derive", allow = ["0BSD"] },
+  { crate = "notify", allow = ["CC0-1.0"] },
+  { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+  { crate = "libfuzzer-sys", allow = ["NCSA"] },
+  # MPL-2.0 (file-level weak copyleft): DirectWrite, optional-ext, and build-time cbindgen under GPUI.
+  { crate = "dwrote", allow = ["MPL-2.0"] },
+  { crate = "option-ext", allow = ["MPL-2.0"] },
+  { crate = "cbindgen", allow = ["MPL-2.0"] },
 ]
 
 # Unmaintained notices only (`informational = "unmaintained"`, no patched version, no known
-# vulnerability). Each crate is reached only through Slint 1.19.1 under `reforgeon-app`; no other
-# workspace crate depends on it, and Slint 1.19.1 is the newest stable release. Approved on
-# 2026-11-28 under the owner's standing instruction to follow the security review's recommendation
-# (EPIC-008). Review at every Slint update and
-# by 2027-05-31 at the latest; drop an entry as soon as `cargo deny` reports it unmatched.
+# vulnerability). Reached transitively through GPUI Kit under `reforgeon-app`.
 [advisories]
 ignore = [
-  { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25.1 unmaintained; parses only the fonts embedded in the binary, through owned_ttf_parser, ab_glyph and sctk-adwaita (winit window decorations on Wayland)" },
-  { id = "RUSTSEC-2026-0370", reason = "zvariant 5.x unmaintained (merged into zbus 6); Linux accessibility only, through zbus 5, atspi and accesskit_unix, which have no zbus 6 release" },
-  { id = "RUSTSEC-2026-0371", reason = "zbus_names 4.x unmaintained (merged into zbus 6); Linux accessibility only, same path as RUSTSEC-2026-0370" },
-  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5.x unmaintained (merged into zbus 6); proc macro of zvariant, same path as RUSTSEC-2026-0370" },
-  { id = "RUSTSEC-2026-0441", reason = "pin-utils 0.1.1 unmaintained (repository archived); used only by spin_on inside slint-build and slint-macros (build time)" },
-  { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 unmaintained; direct dependency of i-slint-core only (its date and time helpers and timing code); the launcher passes it no untrusted date text" },
+  { id = "RUSTSEC-2024-0436", reason = "paste 1.0.15 unmaintained proc-macro; compile-time only, reached transitively through GPUI Kit" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25.1 unmaintained; parses only fonts bundled in the launcher UI" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant 5.x unmaintained (merged into zbus 6); Linux accessibility/desktop integration only" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names 4.x unmaintained (merged into zbus 6); Linux accessibility/desktop integration only" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5.x unmaintained (merged into zbus 6); proc macro of zvariant" },
 ]
 
 [sources]

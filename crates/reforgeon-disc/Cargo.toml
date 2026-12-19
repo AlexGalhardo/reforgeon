@@ -16,7 +16,7 @@ test-support = []
 
 [dependencies]
 chd = { version = "=0.4.0", default-features = false, features = ["std", "cd_full", "verify_block_crc"] }
-sha2 = { version = "=0.11.2", default-features = false }
+sha2 = { version = "=0.11.3", default-features = false }
 
 [dev-dependencies]
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
