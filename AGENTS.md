@@ -12,6 +12,7 @@ Primary instruction file for any coding agent working in this repository. Read i
 - The project never distributes disc images, BIOS, firmware, keys, game assets, generated game code or recompiled binaries. Decryption keys always come from the user (ADR-0016).
 - Nothing is implemented unless code and tests exist. Documents say "shall" for requirements and "planned" for the rest.
 - Canonical names, entities, commands and paths: `docs/sdds/000-shared-definitions.md`.
+- Clean-room native Rust PlayStation 2 engine architecture, EE/MMI/Kernel/SIF ABI invariants, and `trace_boot` bring-up workflow: `docs/sdds/060-ps2-native-engine.md` (read before editing `crates/reforgeon-ps2`).
 
 ## Repository map
 

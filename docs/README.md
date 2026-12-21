@@ -18,7 +18,9 @@
 | [`adrs/`](adrs/0001-project-license.md) | Architecture decision records, `ADR-NNNN`. ADR-0001 is the licence decision; ADR-0002 to ADR-0009 cover the other significant decisions | Present (0001); 0002 to 0009 being written |
 | [`architecture/overview.md`](architecture/overview.md) | Context, components, deployment, sequence and data flow diagrams; layering rule; process isolation; engine fork boundary; the gate for an own Rust engine | Present |
 | [`sdds/000-shared-definitions.md`](sdds/000-shared-definitions.md) | Single source of truth for entities, identifiers, states, commands, events, error codes, configuration, file formats, versioning and crate interfaces | Present |
-| `sdds/010` to `050` | Software design documents for the main modules, building on the shared definitions | Being written |
+| `sdds/010` to `050` | Software design documents for the main modules, building on the shared definitions | Present |
+| [`sdds/060-ps2-native-engine.md`](sdds/060-ps2-native-engine.md) | Clean-room native Rust PlayStation 2 engine (`reforgeon-ps2`): module map, EE/MMI/Kernel ABI invariants, SIF/CDVD/PADMAN protocol, `trace_boot` workflow, and roadmap for future contributors and AI agents | Present |
+| [`sdds/070-recompilation-kit.md`](sdds/070-recompilation-kit.md) | Planned MIPS recompilation kit design record (EPIC-036) | Proposed |
 | `prds/` | Product requirements with stable IDs (`FR-<AREA>-NNN`, `NFR-<AREA>-NNN`), each traceable to an epic and an acceptance criterion | Being written |
 | `compatibility/` | Compatibility matrix and one page per test title (levels C0 to C9, evidence, issues, next steps) | Being written |
 | `testing/` | Test strategy, differential testing against an oracle, fixtures, benchmark protocol | Being written |
