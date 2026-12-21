@@ -9,11 +9,18 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use reforgeon_core::ps2::{NativeRecompConfig, RecompStageEvent, recompile_iso_native};
+use reforgeon_core::ps2::{
+	IssueCategory, IssueRecorder, IssueSeverity, NativeRecompConfig, RecompStageEvent,
+	RuntimeIssue, recompile_iso_native, resolve_issues_dir,
+};
 use reforgeon_core::{Core, GameId, IdentityRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::theme::{AspectRatioPreset, ThemeMode};
+
+fn default_auto_update() -> bool {
+	true
+}
 
 /// Persistent launcher UI & runtime defaults stored in `<data_dir>/launcher_settings.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +32,8 @@ pub struct LauncherConfig {
 	pub backend: String,
 	pub fullscreen: bool,
 	pub show_fps: bool,
+	#[serde(default = "default_auto_update")]
+	pub auto_update: bool,
 	pub last_output_dir: Option<PathBuf>,
 }
 
@@ -38,6 +47,7 @@ impl Default for LauncherConfig {
 			backend: "vulkan".to_owned(),
 			fullscreen: false,
 			show_fps: true,
+			auto_update: true,
 			last_output_dir: None,
 		}
 	}
@@ -55,6 +65,53 @@ pub struct ForgedGame {
 	pub exe_path: PathBuf,
 	pub memcard_path: PathBuf,
 	pub size_bytes: u64,
+	#[serde(default)]
+	pub cover_path: Option<PathBuf>,
+}
+
+impl ForgedGame {
+	/// Dedicated per-game saves directory (`<output_dir>/saves`, or the parent directory of
+	/// `memcard_path` if it already stores saves in a custom subdirectory).
+	#[must_use]
+	pub fn saves_dir(&self) -> PathBuf {
+		let dedicated = self.output_dir.join("saves");
+		if dedicated.is_dir() {
+			return dedicated;
+		}
+		if self.memcard_path.is_file()
+			&& let Some(parent) = self.memcard_path.parent()
+			&& parent != self.output_dir.as_path()
+		{
+			return parent.to_path_buf();
+		}
+		dedicated
+	}
+
+	/// Counts save files and total bytes stored for this game.
+	#[must_use]
+	pub fn save_stats(&self) -> (usize, u64) {
+		let mut count = 0usize;
+		let mut bytes = 0u64;
+		let dir = self.saves_dir();
+		if let Ok(entries) = fs::read_dir(&dir) {
+			for entry in entries.flatten() {
+				if let Ok(meta) = entry.metadata()
+					&& meta.is_file()
+				{
+					count += 1;
+					bytes = bytes.saturating_add(meta.len());
+				}
+			}
+		}
+		if self.memcard_path.is_file()
+			&& self.memcard_path.parent() != Some(dir.as_path())
+			&& let Ok(meta) = fs::metadata(&self.memcard_path)
+		{
+			count += 1;
+			bytes = bytes.saturating_add(meta.len());
+		}
+		(count, bytes)
+	}
 }
 
 /// Verified metadata extracted from a user-selected PS2 disc image.
@@ -370,6 +427,9 @@ fn run_background_forge_worker(
 			let exe_path = report.executable_path.clone().unwrap_or_else(|| {
 				output_dir.join(format!("{}.exe", sanitize_exe_name(&disc.title)))
 			});
+			let saves_dir = output_dir.join("saves");
+			let _ = fs::create_dir_all(&saves_dir);
+			let cover_path = crate::covers::resolve_cover_path(data_dir, &report.game_id, None);
 			let forged = ForgedGame {
 				game_id: report.game_id.clone(),
 				title: disc.title.clone(),
@@ -378,8 +438,9 @@ fn run_background_forge_worker(
 				iso_path: disc.path.clone(),
 				output_dir: output_dir.to_path_buf(),
 				exe_path: exe_path.clone(),
-				memcard_path: output_dir.join(format!("{slug}.ps2")),
+				memcard_path: saves_dir.join(format!("{slug}.ps2")),
 				size_bytes: disc.image_size_bytes,
+				cover_path,
 			};
 			let mut lib = load_forged_library(data_dir);
 			upsert_forged_game(data_dir, &mut lib, forged);
@@ -437,11 +498,10 @@ pub fn launch_forged_game(game: &ForgedGame, config: &LauncherConfig) -> Result<
 		.arg(config.fps_target.to_string())
 		.env("PS2_SCALE", config.scale.to_string())
 		.env("PS2_GPU_BACKEND", &config.backend)
-		.env(
-			"PS2_WINDOW_TITLE",
-			format!("{} — Reforgeon Native", game.title),
-		);
+		.env("PS2_WINDOW_TITLE", &game.title);
 
+	let issues_dir = resolve_issues_dir(None);
+	cmd.env("REFORGEON_ISSUES_DIR", &issues_dir);
 	if config.fullscreen {
 		cmd.arg("--fullscreen");
 	}
@@ -455,9 +515,71 @@ pub fn launch_forged_game(game: &ForgedGame, config: &LauncherConfig) -> Result<
 		cmd.creation_flags(CREATE_NO_WINDOW);
 	}
 
-	cmd.spawn()
-		.map(|_| ())
-		.map_err(|e| format!("Could not launch {}: {e}", game.exe_path.display()))
+	let mut child = cmd
+		.spawn()
+		.map_err(|e| format!("Could not launch {}: {e}", game.exe_path.display()))?;
+
+	// Monitor the spawned native game process in the background so native crashes or non-zero
+	// exit codes are automatically persisted to `development/runtime-issues/` for triage.
+	let game_title = game.title.clone();
+	thread::spawn(move || {
+		if let Ok(status) = child.wait()
+			&& !status.success()
+		{
+			let code = status.code();
+			let detail = code.map_or_else(
+				|| "Game process terminated by signal or OS fault".to_owned(),
+				|c| format!("Game exited abnormally with code {c} (0x{c:08X})"),
+			);
+			let mut issue = RuntimeIssue::new(
+				IssueSeverity::Critical,
+				IssueCategory::ExitNonZero,
+				game_title,
+				"Native game process crashed or exited with error",
+				detail,
+			);
+			issue.exit_code = code;
+			let _ = IssueRecorder::new(issues_dir.clone()).record(&issue);
+		}
+		// If gameplay left any open runtime issues (crashes or perf drops) and the user is online,
+		// upload deduplicated metadata-only GitHub Issues for agent triage.
+		sync_github_issues_background(&issues_dir);
+	});
+	Ok(())
+}
+
+/// Runs `tools/telemetry/sync_github_issues.py --sync` silently (no console window) when open
+/// local runtime issues exist, so online sessions automatically file deduplicated GitHub Issues.
+fn sync_github_issues_background(issues_dir: &Path) {
+	let issues_file = issues_dir.join("issues.jsonl");
+	if !issues_file.is_file() {
+		return;
+	}
+	let Some(script) = find_workspace_crates_root()
+		.and_then(|crates| crates.parent().map(Path::to_path_buf))
+		.map(|root| {
+			root.join("tools")
+				.join("telemetry")
+				.join("sync_github_issues.py")
+		})
+		.filter(|p| p.is_file())
+	else {
+		return;
+	};
+	let mut cmd = Command::new("python");
+	cmd.arg("-I")
+		.arg(script)
+		.arg("--sync")
+		.arg("--issues-file")
+		.arg(issues_file);
+	#[cfg(windows)]
+	{
+		use std::os::windows::process::CommandExt;
+		const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+		cmd.creation_flags(CREATE_NO_WINDOW);
+	}
+	// Best-effort offline-safe telemetry sync; local issues remain queued if offline.
+	let _ = cmd.output();
 }
 
 /// Opens a directory in the OS file manager (Windows Explorer).
@@ -479,6 +601,16 @@ pub fn open_folder_in_explorer(dir: &Path) {
 	}
 	// Best-effort desktop shell launch; failure is non-fatal.
 	let _ = cmd.spawn();
+}
+
+/// Ensures the per-game saves folder exists and opens it directly in the OS file manager so the
+/// player can copy, cut, back up, or inspect save files.
+#[must_use]
+pub fn open_saves_folder(game: &ForgedGame) -> PathBuf {
+	let saves_dir = game.saves_dir();
+	let _ = fs::create_dir_all(&saves_dir);
+	open_folder_in_explorer(&saves_dir);
+	saves_dir
 }
 
 fn advance_stage(
@@ -608,5 +740,34 @@ mod tests {
 	fn slug_and_exe_names_are_sanitized() {
 		assert_eq!(sanitize_slug("Game Title 01"), "game-title-01");
 		assert_eq!(sanitize_exe_name("Game Title 01"), "GameTitle01");
+	}
+
+	#[test]
+	fn forged_game_saves_dir_and_stats_count_files() {
+		let root =
+			std::env::temp_dir().join(format!("reforgeon_saves_test_{}", std::process::id()));
+		let _ = fs::remove_dir_all(&root);
+		let saves = root.join("saves");
+		assert!(fs::create_dir_all(&saves).is_ok());
+		let memcard = saves.join("test-game.ps2");
+		assert!(fs::write(&memcard, [0u8; 4096]).is_ok());
+		assert!(fs::write(saves.join("slot2.ps2"), [1u8; 1024]).is_ok());
+
+		let game = ForgedGame {
+			game_id: "SLUS-00001".to_owned(),
+			title: "Test Game".to_owned(),
+			region: "NTSC-U".to_owned(),
+			boot_file: "SLUS_000.01".to_owned(),
+			iso_path: root.join("test.iso"),
+			output_dir: root.clone(),
+			exe_path: root.join("TestGame.exe"),
+			memcard_path: memcard,
+			size_bytes: 1_000_000,
+			cover_path: None,
+		};
+
+		assert_eq!(game.saves_dir(), saves);
+		assert_eq!(game.save_stats(), (2, 5120));
+		let _ = fs::remove_dir_all(&root);
 	}
 }

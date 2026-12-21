@@ -1,26 +1,35 @@
 //! Native GPU-accelerated desktop launcher for REFORGEON built with GPUI Kit (`gpui-kit.com`).
 //! Implements the approved `FigCraft` molten fire-orange design (Dark & Light modes).
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::Root;
 use gpui_kit::{
-	App, AppContext, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-	PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions,
-	Window, WindowBounds, WindowOptions, div, px, size,
+	App, AppContext, Bounds, Context, FontWeight, Image, ImageFormat, ImageSource,
+	InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render,
+	SharedString, StatefulInteractiveElement, Styled, StyledImage, TitlebarOptions, Window,
+	WindowBounds, WindowOptions, div, img, px, size,
 };
 use reforgeon_core::Core;
 use reforgeon_core::input::{ConnectedController, discover_connected};
 
+use crate::covers::{import_user_cover, load_gpui_image, resolve_cover_path, spawn_cover_fetch};
 use crate::forge::{
 	ActiveForgeJob, ForgeJobSnapshot, ForgeJobState, ForgedGame, IdentifiedDisc, LauncherConfig,
 	STAGE_LABELS, StageProgress, find_workspace_crates_root, format_bytes, format_elapsed,
 	identify_disc_sync, launch_forged_game, load_config, load_forged_library,
-	open_folder_in_explorer, save_config, save_forged_library, start_background_forge,
+	open_folder_in_explorer, open_saves_folder, save_config, save_forged_library,
+	start_background_forge,
 };
 use crate::theme::{AspectRatioPreset, ForgePalette, ThemeMode};
+use crate::updater::{AUTO_UPDATE_INTERVAL, GITHUB_RELEASES_URL, UpdateStatus, spawn_update_check};
+
+/// Minimum supported desktop window dimensions so no UI panel clips or breaks.
+const MIN_WINDOW_WIDTH: f32 = 960.0;
+const MIN_WINDOW_HEIGHT: f32 = 640.0;
 
 /// Top-level workspace sections shown in the left navigation rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +37,7 @@ enum NavTab {
 	Forge,
 	Library,
 	Jobs,
+	Shortcuts,
 	Settings,
 }
 
@@ -52,14 +62,20 @@ enum IdentifyState {
 pub struct ReforgeonApp {
 	core: Arc<Core>,
 	data_dir: PathBuf,
+	offline: bool,
 	crates_root: Option<PathBuf>,
 	config: LauncherConfig,
+	brand_icon: Arc<Image>,
+	logo_dark: Arc<Image>,
+	logo_light: Arc<Image>,
 	active_tab: NavTab,
 	library_filter: LibraryFilter,
 	library: Vec<ForgedGame>,
 	selected_game_idx: usize,
 	identify_state: Arc<Mutex<IdentifyState>>,
 	controllers: Arc<Mutex<Vec<ConnectedController>>>,
+	update_status: Arc<Mutex<UpdateStatus>>,
+	cover_cache: Arc<Mutex<HashMap<PathBuf, Arc<Image>>>>,
 	output_dir: Option<PathBuf>,
 	active_job: Option<ActiveForgeJob>,
 	banner_notice: Option<(String, bool)>,
@@ -67,7 +83,7 @@ pub struct ReforgeonApp {
 
 impl ReforgeonApp {
 	#[must_use]
-	pub fn new(core: Arc<Core>, data_dir: PathBuf, cx: &mut Context<Self>) -> Self {
+	pub fn new(core: Arc<Core>, data_dir: PathBuf, offline: bool, cx: &mut Context<Self>) -> Self {
 		let crates_root = find_workspace_crates_root();
 		let config = load_config(&data_dir);
 		let mut library = load_forged_library(&data_dir);
@@ -75,6 +91,48 @@ impl ReforgeonApp {
 		let output_dir = config.last_output_dir.clone();
 		let controllers = Arc::new(Mutex::new(Vec::new()));
 		spawn_controller_scan(Arc::clone(&controllers));
+
+		let initial_update = if offline {
+			UpdateStatus::Offline
+		} else if config.auto_update {
+			UpdateStatus::Checking
+		} else {
+			UpdateStatus::Disabled
+		};
+		let update_status = Arc::new(Mutex::new(initial_update));
+		if !offline && config.auto_update {
+			spawn_update_check(Arc::clone(&update_status), env!("CARGO_PKG_VERSION"));
+		}
+
+		// Ensure standard PS2 covers are cached locally for every library title when online.
+		if !offline {
+			for game in &library {
+				if resolve_cover_path(&data_dir, &game.game_id, game.cover_path.as_deref())
+					.is_none()
+				{
+					spawn_cover_fetch(data_dir.clone(), game.game_id.clone());
+				}
+			}
+		}
+
+		// Hourly auto-update poll checking GitHub Releases `latest` every 1 hour (3600 s).
+		cx.spawn(async move |this, cx| {
+			loop {
+				cx.background_executor().timer(AUTO_UPDATE_INTERVAL).await;
+				let keep_going = this.update(cx, |view, _| {
+					if !view.offline && view.config.auto_update {
+						spawn_update_check(
+							Arc::clone(&view.update_status),
+							env!("CARGO_PKG_VERSION"),
+						);
+					}
+				});
+				if keep_going.is_err() {
+					break;
+				}
+			}
+		})
+		.detach();
 
 		// Periodic lightweight UI tick (250 ms) to refresh elapsed build timers, background logs,
 		// controller hot-plug results, and async disc identification without blocking the GPU thread.
@@ -94,17 +152,36 @@ impl ReforgeonApp {
 		})
 		.detach();
 
+		let brand_icon = Arc::new(Image::from_bytes(
+			ImageFormat::Png,
+			include_bytes!("../../../docs/assets/brand/icon-512.png").to_vec(),
+		));
+		let logo_dark = Arc::new(Image::from_bytes(
+			ImageFormat::Png,
+			include_bytes!("../../../docs/assets/brand/logo-dark.png").to_vec(),
+		));
+		let logo_light = Arc::new(Image::from_bytes(
+			ImageFormat::Png,
+			include_bytes!("../../../docs/assets/brand/logo-light.png").to_vec(),
+		));
+
 		Self {
 			core,
 			data_dir,
+			offline,
 			crates_root,
 			config,
+			brand_icon,
+			logo_dark,
+			logo_light,
 			active_tab: NavTab::Forge,
 			library_filter: LibraryFilter::All,
 			library,
 			selected_game_idx: 0,
 			identify_state: Arc::new(Mutex::new(IdentifyState::Idle)),
 			controllers,
+			update_status,
+			cover_cache: Arc::new(Mutex::new(HashMap::new())),
 			output_dir,
 			active_job: None,
 			banner_notice: None,
@@ -131,6 +208,67 @@ impl ReforgeonApp {
 		}
 	}
 
+	fn cover_image_for(&self, game_id: &str, custom: Option<&Path>) -> Option<Arc<Image>> {
+		let path = resolve_cover_path(&self.data_dir, game_id, custom)?;
+		if let Ok(cache) = self.cover_cache.lock()
+			&& let Some(img) = cache.get(&path)
+		{
+			return Some(Arc::clone(img));
+		}
+		let loaded = load_gpui_image(&path)?;
+		if let Ok(mut cache) = self.cover_cache.lock() {
+			cache.insert(path, Arc::clone(&loaded));
+		}
+		Some(loaded)
+	}
+
+	fn pick_cover_for_game(&mut self, game_idx: usize, cx: &mut Context<Self>) {
+		let Some(game) = self.library.get(game_idx) else {
+			return;
+		};
+		let game_id = game.game_id.clone();
+		let title = game.title.clone();
+		let data_dir = self.data_dir.clone();
+		let rx = cx.prompt_for_paths(PathPromptOptions {
+			files: true,
+			directories: false,
+			multiple: false,
+			prompt: Some(SharedString::from(format!(
+				"Select Cover Image for {title} (.png / .jpg / .webp)"
+			))),
+		});
+
+		cx.spawn(async move |this, cx| {
+			if let Ok(Ok(Some(paths))) = rx.await
+				&& let Some(src_path) = paths.into_iter().next()
+			{
+				let res = import_user_cover(&data_dir, &game_id, &src_path);
+				let _ = this.update(cx, |view, cx| {
+					match res {
+						Ok(saved_path) => {
+							if let Ok(mut cache) = view.cover_cache.lock() {
+								cache.remove(&saved_path);
+							}
+							if let Some(entry) =
+								view.library.iter_mut().find(|g| g.game_id == game_id)
+							{
+								entry.cover_path = Some(saved_path);
+							}
+							save_forged_library(&view.data_dir, &view.library);
+							view.banner_notice =
+								Some((format!("Updated cover image for {title}"), false));
+						}
+						Err(err) => {
+							view.banner_notice = Some((err, true));
+						}
+					}
+					cx.notify();
+				});
+			}
+		})
+		.detach();
+	}
+
 	fn pick_iso_file(&mut self, cx: &mut Context<Self>) {
 		let rx = cx.prompt_for_paths(PathPromptOptions {
 			files: true,
@@ -142,6 +280,8 @@ impl ReforgeonApp {
 		});
 		let core = Arc::clone(&self.core);
 		let slot = Arc::clone(&self.identify_state);
+		let data_dir = self.data_dir.clone();
+		let offline = self.offline;
 
 		cx.spawn(async move |this, cx| {
 			if let Ok(Ok(Some(paths))) = rx.await
@@ -158,7 +298,18 @@ impl ReforgeonApp {
 				let slot_done = Arc::clone(&slot);
 				std::thread::spawn(move || {
 					let next = match identify_disc_sync(&core, &iso_for_thread) {
-						Ok(disc) => IdentifyState::Ready(disc),
+						Ok(disc) => {
+							if !offline
+								&& resolve_cover_path(&data_dir, disc.game_id.as_str(), None)
+									.is_none()
+							{
+								spawn_cover_fetch(
+									data_dir.clone(),
+									disc.game_id.as_str().to_owned(),
+								);
+							}
+							IdentifyState::Ready(disc)
+						}
 						Err(msg) => IdentifyState::Error(msg),
 					};
 					if let Ok(mut g) = slot_done.lock() {
@@ -256,15 +407,50 @@ impl ReforgeonApp {
 		};
 		let status_text = "Native Rust PS2 Engine";
 		let status_dot = p.status_ok;
+		let available_update = self.update_status.lock().ok().and_then(|g| match &*g {
+			UpdateStatus::UpdateAvailable { info, .. } => Some(info.clone()),
+			_ => None,
+		});
+
+		let mut right_bar = div().flex().flex_row().items_center().gap(px(12.0));
+
+		if let Some(upd) = available_update {
+			let dl_url = upd.download_url.clone();
+			let label = format!("Update v{}", upd.version);
+			right_bar = right_bar.child(
+				div()
+					.id("topbar-update-btn")
+					.px(px(12.0))
+					.py(px(6.0))
+					.rounded(px(999.0))
+					.bg(p.accent_primary)
+					.cursor_pointer()
+					.flex()
+					.flex_row()
+					.items_center()
+					.gap(px(6.0))
+					.text_size(px(12.0))
+					.font_weight(FontWeight::BOLD)
+					.text_color(p.accent_on)
+					.on_click(cx.listener(move |_, _, _, cx| {
+						cx.open_url(&dl_url);
+					}))
+					.child(label),
+			);
+		}
 
 		div()
 			.h(px(56.0))
 			.w_full()
-			.px(px(20.0))
+			.min_w_0()
+			.flex_shrink_0()
+			.px(px(16.0))
 			.flex()
 			.flex_row()
 			.items_center()
 			.justify_between()
+			.gap(px(10.0))
+			.overflow_hidden()
 			.bg(p.bg_rail)
 			.border_b_1()
 			.border_color(p.border_subtle)
@@ -275,32 +461,16 @@ impl ReforgeonApp {
 					.items_center()
 					.gap(px(14.0))
 					.child(
-						div()
-							.flex()
-							.flex_row()
-							.items_center()
-							.gap(px(8.0))
-							.child(
-								div()
-									.w(px(26.0))
-									.h(px(26.0))
-									.rounded(px(7.0))
-									.bg(p.accent_primary)
-									.flex()
-									.items_center()
-									.justify_center()
-									.text_size(px(13.0))
-									.font_weight(FontWeight::EXTRA_BOLD)
-									.text_color(p.accent_on)
-									.child("R"),
-							)
-							.child(
-								div()
-									.text_size(px(15.0))
-									.font_weight(FontWeight::EXTRA_BOLD)
-									.text_color(p.text_primary)
-									.child("REFORGEON"),
-							),
+						div().flex().flex_row().items_center().child(
+							img(ImageSource::Image(if is_dark {
+								Arc::clone(&self.logo_dark)
+							} else {
+								Arc::clone(&self.logo_light)
+							}))
+							.h(px(28.0))
+							.w(px(126.0))
+							.object_fit(ObjectFit::Contain),
+						),
 					)
 					.child(div().w(px(1.0)).h(px(20.0)).bg(p.border_subtle))
 					.child(
@@ -318,11 +488,7 @@ impl ReforgeonApp {
 					),
 			)
 			.child(
-				div()
-					.flex()
-					.flex_row()
-					.items_center()
-					.gap(px(12.0))
+				right_bar
 					.child(
 						div()
 							.px(px(12.0))
@@ -527,7 +693,8 @@ impl ReforgeonApp {
 			};
 
 		div()
-			.w(px(232.0))
+			.w(px(216.0))
+			.flex_shrink_0()
 			.h_full()
 			.px(px(14.0))
 			.py(px(20.0))
@@ -561,6 +728,13 @@ impl ReforgeonApp {
 					))
 					.child(nav_row("nav-jobs", NavTab::Jobs, "Jobs", job_badge, cx))
 					.child(nav_row(
+						"nav-shortcuts",
+						NavTab::Shortcuts,
+						"Shortcuts",
+						None,
+						cx,
+					))
+					.child(nav_row(
 						"nav-settings",
 						NavTab::Settings,
 						"Settings",
@@ -570,24 +744,47 @@ impl ReforgeonApp {
 			)
 			.child(
 				div()
-					.p(px(14.0))
-					.rounded(px(12.0))
+					.px(px(12.0))
+					.py(px(10.0))
+					.rounded(px(10.0))
 					.bg(p.bg_surface)
 					.border_1()
 					.border_color(p.border_subtle)
 					.flex()
 					.flex_col()
-					.gap(px(10.0))
+					.gap(px(2.0))
+					.child(
+						div()
+							.flex()
+							.flex_row()
+							.items_center()
+							.justify_between()
+							.child(
+								div()
+									.text_size(px(12.0))
+									.font_weight(FontWeight::BOLD)
+									.text_color(p.text_primary)
+									.child(format!("Release v{}", env!("CARGO_PKG_VERSION"))),
+							)
+							.child(
+								div()
+									.px(px(6.0))
+									.py(px(1.0))
+									.rounded(px(999.0))
+									.bg(p.accent_soft)
+									.text_size(px(10.0))
+									.font_weight(FontWeight::SEMIBOLD)
+									.text_color(p.accent_text)
+									.child("PS2"),
+							),
+					)
 					.child(
 						div()
 							.text_size(px(10.0))
-							.font_weight(FontWeight::SEMIBOLD)
+							.font_weight(FontWeight::MEDIUM)
 							.text_color(p.text_muted)
-							.child("IN-GAME HOTKEYS"),
-					)
-					.child(hotkey_row(p, "F1", "FPS Counter"))
-					.child(hotkey_row(p, "F10", "Tech HUD Menu"))
-					.child(hotkey_row(p, "F11", "Fullscreen")),
+							.child("REFORGEON  •  Native x64"),
+					),
 			)
 	}
 
@@ -607,7 +804,8 @@ impl ReforgeonApp {
 		let step3_state = i32::from(can_start);
 
 		let mut container = div()
-			.w(px(860.0))
+			.w_full()
+			.max_w(px(860.0))
 			.flex()
 			.flex_col()
 			.gap(px(22.0))
@@ -702,146 +900,167 @@ impl ReforgeonApp {
 
 		// Step 1 Card: Select / Identified ISO
 		let step1_card = match &id_state {
-			IdentifyState::Ready(disc) => div()
-				.w_full()
-				.p(px(22.0))
-				.rounded(px(16.0))
-				.bg(p.bg_surface)
-				.border_1()
-				.border_color(p.accent_border)
-				.flex()
-				.flex_col()
-				.gap(px(14.0))
-				.child(
+			IdentifyState::Ready(disc) => {
+				let disc_cover = self.cover_image_for(disc.game_id.as_str(), None);
+				let cover_thumb = if let Some(cover_img) = disc_cover {
 					div()
-						.w_full()
+						.w(px(58.0))
+						.h(px(82.0))
+						.flex_shrink_0()
+						.rounded(px(8.0))
+						.overflow_hidden()
+						.border_1()
+						.border_color(p.accent_border)
+						.child(
+							img(ImageSource::Image(cover_img))
+								.size_full()
+								.object_fit(ObjectFit::Cover),
+						)
+				} else {
+					div()
+						.w(px(58.0))
+						.h(px(82.0))
+						.flex_shrink_0()
+						.rounded(px(10.0))
+						.bg(p.accent_soft)
+						.border_1()
+						.border_color(p.accent_primary)
 						.flex()
-						.flex_row()
+						.flex_col()
 						.items_center()
-						.justify_between()
+						.justify_center()
 						.child(
 							div()
-								.flex()
-								.flex_row()
-								.items_center()
-								.gap(px(16.0))
-								.child(
-									div()
-										.w(px(58.0))
-										.h(px(58.0))
-										.rounded(px(14.0))
-										.bg(p.accent_soft)
-										.border_1()
-										.border_color(p.accent_primary)
-										.flex()
-										.flex_col()
-										.items_center()
-										.justify_center()
-										.child(
-											div()
-												.text_size(px(15.0))
-												.font_weight(FontWeight::BOLD)
-												.text_color(p.accent_text)
-												.child("PS2"),
-										)
-										.child(
-											div()
-												.text_size(px(10.0))
-												.font_weight(FontWeight::SEMIBOLD)
-												.text_color(p.text_muted)
-												.child(disc.format.to_uppercase()),
-										),
-								)
-								.child(
-									div()
-										.flex()
-										.flex_col()
-										.gap(px(4.0))
-										.child(
-											div()
-												.flex()
-												.flex_row()
-												.items_center()
-												.gap(px(10.0))
-												.child(
-													div()
-														.text_size(px(18.0))
-														.font_weight(FontWeight::BOLD)
-														.text_color(p.text_primary)
-														.child(disc.title.clone()),
-												)
-												.child(
-													div()
-														.px(px(10.0))
-														.py(px(3.0))
-														.rounded(px(999.0))
-														.bg(p.status_ok_soft)
-														.text_size(px(11.0))
-														.font_weight(FontWeight::SEMIBOLD)
-														.text_color(p.status_ok)
-														.child("Verified ISO"),
-												),
-										)
-										.child(
-											div()
-												.text_size(px(12.0))
-												.text_color(p.text_secondary)
-												.child(format!(
-													"{}   •   {}   •   {} ({})",
-													disc.path.display(),
-													format_bytes(disc.image_size_bytes),
-													disc.game_id,
-													disc.region
-												)),
-										),
-								),
+								.text_size(px(15.0))
+								.font_weight(FontWeight::BOLD)
+								.text_color(p.accent_text)
+								.child("PS2"),
 						)
 						.child(
 							div()
-								.id("change-iso-btn")
-								.px(px(14.0))
-								.h(px(38.0))
-								.rounded(px(10.0))
-								.bg(p.bg_elevated)
-								.border_1()
-								.border_color(p.border_strong)
-								.cursor_pointer()
-								.flex()
-								.items_center()
-								.justify_center()
-								.text_size(px(13.0))
+								.text_size(px(10.0))
 								.font_weight(FontWeight::SEMIBOLD)
-								.text_color(p.text_primary)
-								.on_click(cx.listener(|this, _, _, cx| this.pick_iso_file(cx)))
-								.child("Change ISO"),
-						),
-				)
-				.child(
-					div()
-						.w_full()
-						.flex()
-						.flex_row()
-						.gap(px(10.0))
-						.child(meta_chip(
-							p,
-							"Main ELF",
-							format!(
-								"{} ({})",
-								disc.boot_file,
-								format_bytes(disc.boot_size_bytes)
+								.text_color(p.text_muted)
+								.child(disc.format.to_uppercase()),
+						)
+				};
+				div()
+					.w_full()
+					.p(px(22.0))
+					.rounded(px(16.0))
+					.bg(p.bg_surface)
+					.border_1()
+					.border_color(p.accent_border)
+					.flex()
+					.flex_col()
+					.gap(px(14.0))
+					.child(
+						div()
+							.w_full()
+							.flex()
+							.flex_row()
+							.flex_wrap()
+							.items_center()
+							.justify_between()
+							.gap(px(12.0))
+							.child(
+								div()
+									.flex()
+									.flex_row()
+									.items_center()
+									.gap(px(16.0))
+									.child(cover_thumb)
+									.child(
+										div()
+											.flex()
+											.flex_col()
+											.gap(px(4.0))
+											.child(
+												div()
+													.flex()
+													.flex_row()
+													.items_center()
+													.gap(px(10.0))
+													.child(
+														div()
+															.text_size(px(18.0))
+															.font_weight(FontWeight::BOLD)
+															.text_color(p.text_primary)
+															.child(disc.title.clone()),
+													)
+													.child(
+														div()
+															.px(px(10.0))
+															.py(px(3.0))
+															.rounded(px(999.0))
+															.bg(p.status_ok_soft)
+															.text_size(px(11.0))
+															.font_weight(FontWeight::SEMIBOLD)
+															.text_color(p.status_ok)
+															.child("Verified ISO"),
+													),
+											)
+											.child(
+												div()
+													.text_size(px(12.0))
+													.text_color(p.text_secondary)
+													.child(format!(
+														"{}   •   {}   •   {}",
+														disc.path.display(),
+														format_bytes(disc.image_size_bytes),
+														disc.region
+													)),
+											),
+									),
+							)
+							.child(
+								div()
+									.id("change-iso-btn")
+									.px(px(14.0))
+									.h(px(38.0))
+									.rounded(px(10.0))
+									.bg(p.bg_elevated)
+									.border_1()
+									.border_color(p.border_strong)
+									.cursor_pointer()
+									.flex()
+									.items_center()
+									.justify_center()
+									.text_size(px(13.0))
+									.font_weight(FontWeight::SEMIBOLD)
+									.text_color(p.text_primary)
+									.on_click(cx.listener(|this, _, _, cx| this.pick_iso_file(cx)))
+									.child("Change ISO"),
 							),
-						))
-						.child(meta_chip(
-							p,
-							"Architecture",
-							"MIPS R5900 + VU0/VU1".to_owned(),
-						))
-						.child(meta_chip(
-							p,
-							"Video Standard",
-							format!("{} • 60 FPS target", disc.video_mode),
-						)),
-				),
+					)
+					.child(
+						div()
+							.w_full()
+							.flex()
+							.flex_row()
+							.flex_wrap()
+							.gap(px(10.0))
+							.child(meta_chip(
+								p,
+								"Main ELF",
+								format!(
+									"{} ({})",
+									disc.boot_file,
+									format_bytes(disc.boot_size_bytes)
+								),
+							))
+							.child(meta_chip(
+								p,
+								"Architecture",
+								"MIPS R5900 + VU0/VU1".to_owned(),
+							))
+							.child(meta_chip(
+								p,
+								"Video Standard",
+								format!("{} • 60 FPS target", disc.video_mode),
+							)),
+					)
+			}
 			other => {
 				let (headline, subline) = match other {
 					IdentifyState::Scanning(path) => (
@@ -907,8 +1126,8 @@ impl ReforgeonApp {
 							.on_click(cx.listener(|this, _, _, cx| this.pick_iso_file(cx)))
 							.child(
 								div()
-									.w(px(50.0))
-									.h(px(50.0))
+									.w(px(52.0))
+									.h(px(52.0))
 									.rounded(px(14.0))
 									.bg(p.accent_soft)
 									.border_1()
@@ -916,10 +1135,13 @@ impl ReforgeonApp {
 									.flex()
 									.items_center()
 									.justify_center()
-									.text_size(px(14.0))
-									.font_weight(FontWeight::BOLD)
-									.text_color(p.accent_text)
-									.child("ISO"),
+									.child(
+										img(ImageSource::Image(Arc::clone(&self.brand_icon)))
+											.w(px(36.0))
+											.h(px(36.0))
+											.rounded(px(8.0))
+											.object_fit(ObjectFit::Contain),
+									),
 							)
 							.child(
 								div()
@@ -1384,7 +1606,8 @@ impl ReforgeonApp {
 		};
 
 		div()
-			.w(px(860.0))
+			.w_full()
+			.max_w(px(860.0))
 			.flex()
 			.flex_col()
 			.gap(px(20.0))
@@ -1555,12 +1778,79 @@ impl ReforgeonApp {
 			}
 			let selected = idx == self.selected_game_idx;
 			let game_for_play = game.clone();
+			let game_for_saves_link = game.clone();
+			let game_for_saves_btn = game.clone();
 			let folder_for_open = game.output_dir.clone();
+			let saves_dir = game.saves_dir();
+			let (save_count, save_bytes) = game.save_stats();
+			let saves_label = if save_count == 0 {
+				format!("Saves: {}", saves_dir.display())
+			} else {
+				format!(
+					"Saves ({save_count} • {}): {}",
+					format_bytes(save_bytes),
+					saves_dir.display()
+				)
+			};
+			let cover_img = self.cover_image_for(&game.game_id, game.cover_path.as_deref());
+			let cover_box = if let Some(img_arc) = cover_img {
+				div()
+					.id(("cover-thumb-btn", idx))
+					.w(px(86.0))
+					.h(px(122.0))
+					.flex_shrink_0()
+					.rounded(px(8.0))
+					.overflow_hidden()
+					.border_1()
+					.border_color(p.accent_border)
+					.cursor_pointer()
+					.on_click(cx.listener(move |this, _, _, cx| {
+						this.pick_cover_for_game(idx, cx);
+					}))
+					.child(
+						img(ImageSource::Image(img_arc))
+							.size_full()
+							.object_fit(ObjectFit::Cover),
+					)
+			} else {
+				div()
+					.id(("cover-thumb-btn", idx))
+					.w(px(86.0))
+					.h(px(122.0))
+					.flex_shrink_0()
+					.rounded(px(8.0))
+					.bg(p.bg_surface)
+					.border_1()
+					.border_color(p.border_strong)
+					.cursor_pointer()
+					.flex()
+					.flex_col()
+					.items_center()
+					.justify_center()
+					.gap(px(4.0))
+					.on_click(cx.listener(move |this, _, _, cx| {
+						this.pick_cover_for_game(idx, cx);
+					}))
+					.child(
+						div()
+							.text_size(px(15.0))
+							.font_weight(FontWeight::BOLD)
+							.text_color(p.accent_text)
+							.child("PS2"),
+					)
+					.child(
+						div()
+							.text_size(px(10.0))
+							.font_weight(FontWeight::MEDIUM)
+							.text_color(p.text_muted)
+							.child("+ Cover"),
+					)
+			};
 
 			grid = grid.child(
 				div()
 					.id(("game-card", idx))
-					.w(px(330.0))
+					.w(px(320.0))
 					.rounded(px(16.0))
 					.bg(p.bg_surface)
 					.border_2()
@@ -1579,74 +1869,101 @@ impl ReforgeonApp {
 					.child(
 						div()
 							.w_full()
-							.h(px(164.0))
-							.p(px(18.0))
+							.min_h(px(164.0))
+							.p(px(16.0))
 							.bg(p.cover_tint)
 							.flex()
-							.flex_col()
-							.justify_between()
+							.flex_row()
+							.items_center()
+							.gap(px(14.0))
+							.child(cover_box)
 							.child(
 								div()
-									.w_full()
+									.flex_1()
+									.min_w_0()
+									.h(px(122.0))
 									.flex()
-									.flex_row()
-									.items_center()
+									.flex_col()
 									.justify_between()
 									.child(
 										div()
+											.w_full()
+											.flex()
+											.flex_row()
+											.flex_wrap()
+											.items_center()
+											.gap(px(6.0))
+											.child(
+												div()
+													.px(px(8.0))
+													.py(px(2.0))
+													.rounded(px(999.0))
+													.bg(p.bg_surface)
+													.border_1()
+													.border_color(p.border_subtle)
+													.text_size(px(10.0))
+													.font_weight(FontWeight::SEMIBOLD)
+													.text_color(p.text_primary)
+													.child("PS2"),
+											)
+											.child(
+												div()
+													.px(px(8.0))
+													.py(px(2.0))
+													.rounded(px(999.0))
+													.bg(if ready {
+														p.status_ok_soft
+													} else {
+														p.status_warn_soft
+													})
+													.text_size(px(10.0))
+													.font_weight(FontWeight::SEMIBOLD)
+													.text_color(if ready {
+														p.status_ok
+													} else {
+														p.status_warn
+													})
+													.child(if ready { "Ready" } else { "Missing" }),
+											),
+									)
+									.child(
+										div()
+											.flex()
+											.flex_col()
+											.gap(px(3.0))
+											.child(
+												div()
+													.text_size(px(11.0))
+													.font_weight(FontWeight::SEMIBOLD)
+													.text_color(p.accent_text)
+													.child("PlayStation 2  •  Native"),
+											)
+											.child(
+												div()
+													.text_size(px(17.0))
+													.font_weight(FontWeight::BOLD)
+													.text_color(p.text_primary)
+													.child(game.title.clone()),
+											),
+									)
+									.child(
+										div()
+											.id(("upload-cover-btn", idx))
+											.self_start()
 											.px(px(9.0))
 											.py(px(3.0))
-											.rounded(px(999.0))
+											.rounded(px(6.0))
 											.bg(p.bg_surface)
 											.border_1()
-											.border_color(p.border_subtle)
+											.border_color(p.border_strong)
+											.cursor_pointer()
 											.text_size(px(11.0))
 											.font_weight(FontWeight::SEMIBOLD)
-											.text_color(p.text_primary)
-											.child("PS2"),
-									)
-									.child(
-										div()
-											.px(px(9.0))
-											.py(px(3.0))
-											.rounded(px(999.0))
-											.bg(if ready {
-												p.status_ok_soft
-											} else {
-												p.status_warn_soft
-											})
-											.text_size(px(11.0))
-											.font_weight(FontWeight::SEMIBOLD)
-											.text_color(if ready {
-												p.status_ok
-											} else {
-												p.status_warn
-											})
-											.child(if ready {
-												"Ready to Play"
-											} else {
-												"Binary Missing"
-											}),
-									),
-							)
-							.child(
-								div()
-									.flex()
-									.flex_col()
-									.gap(px(2.0))
-									.child(
-										div()
-											.text_size(px(11.0))
-											.font_weight(FontWeight::SEMIBOLD)
-											.text_color(p.accent_text)
-											.child(game.game_id.clone()),
-									)
-									.child(
-										div()
-											.text_size(px(19.0))
-											.font_weight(FontWeight::BOLD)
-											.text_color(p.text_primary)
-											.child(game.title.clone()),
+											.text_color(p.text_secondary)
+											.on_click(cx.listener(move |this, _, _, cx| {
+												this.pick_cover_for_game(idx, cx);
+											}))
+											.child("Upload Cover"),
 									),
 							),
 					)
@@ -1674,16 +1991,27 @@ impl ReforgeonApp {
 							)
 							.child(
 								div()
+									.id(("open-saves-link", idx))
+									.cursor_pointer()
 									.text_size(px(11.0))
-									.text_color(p.text_muted)
-									.child(game.output_dir.display().to_string()),
+									.font_weight(FontWeight::MEDIUM)
+									.text_color(p.accent_text)
+									.on_click(cx.listener(move |this, _, _, cx| {
+										let dir = open_saves_folder(&game_for_saves_link);
+										this.banner_notice = Some((
+											format!("Opened saves folder: {}", dir.display()),
+											false,
+										));
+										cx.notify();
+									}))
+									.child(saves_label),
 							)
 							.child(
 								div()
 									.w_full()
 									.flex()
 									.flex_row()
-									.gap(px(10.0))
+									.gap(px(8.0))
 									.child(
 										div()
 											.id(("play-game-btn", idx))
@@ -1722,8 +2050,37 @@ impl ReforgeonApp {
 									)
 									.child(
 										div()
+											.id(("open-saves-btn", idx))
+											.px(px(12.0))
+											.h(px(40.0))
+											.rounded(px(10.0))
+											.bg(p.accent_soft)
+											.border_1()
+											.border_color(p.accent_border)
+											.cursor_pointer()
+											.flex()
+											.items_center()
+											.justify_center()
+											.text_size(px(13.0))
+											.font_weight(FontWeight::SEMIBOLD)
+											.text_color(p.accent_text)
+											.on_click(cx.listener(move |this, _, _, cx| {
+												let dir = open_saves_folder(&game_for_saves_btn);
+												this.banner_notice = Some((
+													format!(
+														"Opened saves folder: {}",
+														dir.display()
+													),
+													false,
+												));
+												cx.notify();
+											}))
+											.child("Saves"),
+									)
+									.child(
+										div()
 											.id(("open-folder-btn", idx))
-											.px(px(14.0))
+											.px(px(12.0))
 											.h(px(40.0))
 											.rounded(px(10.0))
 											.bg(p.bg_elevated)
@@ -1878,61 +2235,7 @@ impl ReforgeonApp {
 			page = page.child(grid);
 		}
 
-		page.child(
-			div()
-				.w_full()
-				.px(px(22.0))
-				.py(px(16.0))
-				.rounded(px(14.0))
-				.bg(p.bg_surface)
-				.border_1()
-				.border_color(p.border_subtle)
-				.flex()
-				.flex_row()
-				.items_center()
-				.justify_between()
-				.child(
-					div()
-						.flex()
-						.flex_col()
-						.gap(px(3.0))
-						.child(
-							div()
-								.text_size(px(14.0))
-								.font_weight(FontWeight::SEMIBOLD)
-								.text_color(p.text_primary)
-								.child("Native Runtime Controls"),
-						)
-						.child(
-							div()
-								.text_size(px(12.0))
-								.text_color(p.text_secondary)
-								.child("60 FPS frame pacing • 10 aspect ratios (16:9, 21:9, 32:9, 16:10, 4:3, 5:4, 3:2, 24:10, 32:10, 17:9) • F10 HUD • F11 Fullscreen • F1 FPS"),
-						),
-				)
-				.child(
-					div()
-						.id("lib-open-settings-btn")
-						.px(px(16.0))
-						.h(px(38.0))
-						.rounded(px(10.0))
-						.bg(p.bg_elevated)
-						.border_1()
-						.border_color(p.border_strong)
-						.cursor_pointer()
-						.flex()
-						.items_center()
-						.justify_center()
-						.text_size(px(13.0))
-						.font_weight(FontWeight::SEMIBOLD)
-						.text_color(p.text_primary)
-						.on_click(cx.listener(|this, _, _, cx| {
-							this.active_tab = NavTab::Settings;
-							cx.notify();
-						}))
-						.child("Open Settings"),
-				),
-		)
+		page
 	}
 
 	#[allow(clippy::too_many_lines)]
@@ -1975,7 +2278,7 @@ impl ReforgeonApp {
 			);
 		}
 
-		let mut fps_row = div().flex().flex_row().gap(px(8.0));
+		let mut fps_row = div().flex().flex_row().flex_wrap().gap(px(8.0));
 		for (i, (val, lbl)) in [
 			(60u32, "60 FPS (Default)"),
 			(30, "30 FPS"),
@@ -2021,7 +2324,7 @@ impl ReforgeonApp {
 			);
 		}
 
-		let mut scale_row = div().flex().flex_row().gap(px(8.0));
+		let mut scale_row = div().flex().flex_row().flex_wrap().gap(px(8.0));
 		for (i, (val, lbl)) in [
 			(1u32, "1x (480p • 60 FPS)"),
 			(2, "2x (720p)"),
@@ -2067,7 +2370,7 @@ impl ReforgeonApp {
 			);
 		}
 
-		let mut backend_row = div().flex().flex_row().gap(px(8.0));
+		let mut backend_row = div().flex().flex_row().flex_wrap().gap(px(8.0));
 		for (i, (val, lbl)) in [("vulkan", "Vulkan (Recommended)"), ("dx12", "Direct3D 12")]
 			.iter()
 			.enumerate()
@@ -2109,7 +2412,8 @@ impl ReforgeonApp {
 		}
 
 		div()
-			.w(px(860.0))
+			.w_full()
+			.max_w(px(860.0))
 			.flex()
 			.flex_col()
 			.gap(px(18.0))
@@ -2304,6 +2608,309 @@ impl ReforgeonApp {
 					),
 			)
 			.child(self.render_controllers_card(p, cx))
+			.child(self.render_auto_update_card(p, cx))
+	}
+
+	fn update_status_summary(&self) -> (String, Option<String>) {
+		let cur = env!("CARGO_PKG_VERSION");
+		let status = self
+			.update_status
+			.lock()
+			.map_or(UpdateStatus::Disabled, |g| g.clone());
+		match &status {
+			UpdateStatus::Disabled => (
+				format!(
+					"Current: v{cur}  •  Auto-check paused (enable to poll GitHub every 1 hour)"
+				),
+				None,
+			),
+			UpdateStatus::Offline => (
+				format!(
+					"Current: v{cur}  •  Offline mode (--offline): network update checks disabled"
+				),
+				None,
+			),
+			UpdateStatus::Checking => (
+				format!("Current: v{cur}  •  Checking GitHub Releases latest..."),
+				None,
+			),
+			UpdateStatus::UpToDate { .. } => (
+				format!(
+					"Current: v{cur}  •  Up to date (checked against GitHub Releases latest; checks every 1h)"
+				),
+				None,
+			),
+			UpdateStatus::UpdateAvailable { info, .. } => (
+				format!(
+					"New release v{} available! (Installed: v{cur})",
+					info.version
+				),
+				Some(info.download_url.clone()),
+			),
+			UpdateStatus::Error { message, .. } => (format!("Current: v{cur}  •  {message}"), None),
+		}
+	}
+
+	fn render_update_link_button(
+		p: &ForgePalette,
+		download_url: Option<String>,
+		cx: &mut Context<Self>,
+	) -> impl IntoElement {
+		if let Some(url) = download_url {
+			div()
+				.id("settings-download-update-btn")
+				.px(px(14.0))
+				.py(px(7.0))
+				.rounded(px(8.0))
+				.bg(p.accent_primary)
+				.cursor_pointer()
+				.text_size(px(12.0))
+				.font_weight(FontWeight::BOLD)
+				.text_color(p.accent_on)
+				.on_click(cx.listener(move |_, _, _, cx| {
+					cx.open_url(&url);
+				}))
+				.child("Download Installer (.exe)")
+		} else {
+			div()
+				.id("settings-open-releases-btn")
+				.px(px(14.0))
+				.py(px(7.0))
+				.rounded(px(8.0))
+				.bg(p.bg_elevated)
+				.border_1()
+				.border_color(p.border_subtle)
+				.cursor_pointer()
+				.text_size(px(12.0))
+				.font_weight(FontWeight::MEDIUM)
+				.text_color(p.text_secondary)
+				.on_click(cx.listener(|_, _, _, cx| {
+					cx.open_url(GITHUB_RELEASES_URL);
+				}))
+				.child("GitHub Releases")
+		}
+	}
+
+	fn render_auto_update_actions(
+		&self,
+		p: &ForgePalette,
+		download_url: Option<String>,
+		cx: &mut Context<Self>,
+	) -> impl IntoElement {
+		div()
+			.flex()
+			.flex_row()
+			.flex_wrap()
+			.items_center()
+			.gap(px(10.0))
+			.child(
+				div()
+					.id("toggle-auto-update-btn")
+					.px(px(14.0))
+					.py(px(7.0))
+					.rounded(px(8.0))
+					.cursor_pointer()
+					.bg(if self.config.auto_update {
+						p.accent_soft
+					} else {
+						p.bg_elevated
+					})
+					.border_1()
+					.border_color(if self.config.auto_update {
+						p.accent_border
+					} else {
+						p.border_subtle
+					})
+					.text_size(px(12.0))
+					.font_weight(FontWeight::SEMIBOLD)
+					.text_color(if self.config.auto_update {
+						p.accent_text
+					} else {
+						p.text_secondary
+					})
+					.on_click(cx.listener(|this, _, _, cx| {
+						this.config.auto_update = !this.config.auto_update;
+						save_config(&this.data_dir, &this.config);
+						if !this.offline && this.config.auto_update {
+							spawn_update_check(
+								Arc::clone(&this.update_status),
+								env!("CARGO_PKG_VERSION"),
+							);
+						} else if !this.config.auto_update
+							&& let Ok(mut g) = this.update_status.lock()
+						{
+							*g = UpdateStatus::Disabled;
+						}
+						cx.notify();
+					}))
+					.child(if self.config.auto_update {
+						"Auto-Check (1h): ON"
+					} else {
+						"Auto-Check (1h): OFF"
+					}),
+			)
+			.child(
+				div()
+					.id("check-updates-now-btn")
+					.px(px(14.0))
+					.py(px(7.0))
+					.rounded(px(8.0))
+					.bg(p.bg_elevated)
+					.border_1()
+					.border_color(p.border_strong)
+					.cursor_pointer()
+					.text_size(px(12.0))
+					.font_weight(FontWeight::SEMIBOLD)
+					.text_color(p.text_primary)
+					.on_click(cx.listener(|this, _, _, cx| {
+						if !this.offline {
+							spawn_update_check(
+								Arc::clone(&this.update_status),
+								env!("CARGO_PKG_VERSION"),
+							);
+							cx.notify();
+						}
+					}))
+					.child("Check Now"),
+			)
+			.child(Self::render_update_link_button(p, download_url, cx))
+	}
+
+	fn render_auto_update_card(
+		&self,
+		p: &ForgePalette,
+		cx: &mut Context<Self>,
+	) -> impl IntoElement {
+		let (status_line, download_url) = self.update_status_summary();
+		div()
+			.w_full()
+			.p(px(20.0))
+			.rounded(px(16.0))
+			.bg(p.bg_surface)
+			.border_1()
+			.border_color(p.border_subtle)
+			.flex()
+			.flex_col()
+			.gap(px(12.0))
+			.child(
+				div()
+					.text_size(px(15.0))
+					.font_weight(FontWeight::SEMIBOLD)
+					.text_color(p.text_primary)
+					.child("Auto-Update (GitHub Open-Source Releases)"),
+			)
+			.child(
+				div()
+					.text_size(px(13.0))
+					.text_color(p.text_secondary)
+					.child(status_line),
+			)
+			.child(self.render_auto_update_actions(p, download_url, cx))
+	}
+
+	fn render_shortcut_section(
+		p: &ForgePalette,
+		title: &'static str,
+		rows: &[(&'static str, &'static str)],
+	) -> impl IntoElement {
+		let mut card = div()
+			.w_full()
+			.p(px(20.0))
+			.rounded(px(16.0))
+			.bg(p.bg_surface)
+			.border_1()
+			.border_color(p.border_subtle)
+			.flex()
+			.flex_col()
+			.gap(px(12.0))
+			.child(
+				div()
+					.text_size(px(15.0))
+					.font_weight(FontWeight::SEMIBOLD)
+					.text_color(p.text_primary)
+					.child(title),
+			);
+		for &(key, desc) in rows {
+			card = card.child(hotkey_row(p, key, desc));
+		}
+		card
+	}
+
+	fn render_shortcuts_screen(&self, p: &ForgePalette) -> impl IntoElement {
+		let _ = self;
+		div()
+			.w_full()
+			.max_w(px(860.0))
+			.flex()
+			.flex_col()
+			.gap(px(18.0))
+			.child(
+				div()
+					.flex()
+					.flex_col()
+					.gap(px(4.0))
+					.child(
+						div()
+							.text_size(px(28.0))
+							.font_weight(FontWeight::BOLD)
+							.text_color(p.text_primary)
+							.child("Shortcuts"),
+					)
+					.child(
+						div()
+							.text_size(px(14.0))
+							.text_color(p.text_secondary)
+							.child(
+								"In-game hotkeys, native controller mappings, and quick launcher actions.",
+							),
+					),
+			)
+			.child(Self::render_shortcut_section(
+				p,
+				"In-Game Hotkeys",
+				&[
+					("F1", "Toggle live FPS & frame-time counter"),
+					(
+						"F10",
+						"Open / close In-Game Technical HUD menu (aspect, FPS, scale)",
+					),
+					("F11", "Toggle Fullscreen / Windowed mode"),
+					("Alt + Enter", "Alternate Fullscreen toggle"),
+					("Esc", "Close active overlay or exit game window"),
+				],
+			))
+			.child(Self::render_shortcut_section(
+				p,
+				"Native Controller Mapping (PS4 • PS5 • Xbox -> DualShock 2)",
+				&[
+					("Cross / A", "PS2 Cross (Confirm / Jump)"),
+					("Circle / B", "PS2 Circle (Back / Action)"),
+					("Square / X", "PS2 Square (Attack / Use)"),
+					("Triangle / Y", "PS2 Triangle (Special / Camera)"),
+					("L1 / R1 • LB / RB", "PS2 L1 / R1 shoulder buttons"),
+					("L2 / R2 • LT / RT", "PS2 L2 / R2 analog triggers"),
+					("Options / Menu", "PS2 Start"),
+					("Share / Create / View", "PS2 Select"),
+				],
+			))
+			.child(Self::render_shortcut_section(
+				p,
+				"Library & Launcher Shortcuts",
+				&[
+					(
+						"Saves Button",
+						"Opens the game's dedicated saves folder in File Explorer",
+					),
+					(
+						"Upload Cover",
+						"Replaces a game's Library cover with your own PNG, JPG, or WebP",
+					),
+					(
+						"Auto-Update",
+						"Checks GitHub Releases latest automatically every 1 hour",
+					),
+				],
+			))
 	}
 
 	fn render_controllers_card(
@@ -2421,33 +3028,56 @@ impl Render for ReforgeonApp {
 
 		let main_content = match self.active_tab {
 			NavTab::Forge => div()
+				.id("main-scroll-forge")
 				.flex_1()
+				.min_w_0()
 				.h_full()
-				.p(px(36.0))
+				.overflow_y_scroll()
+				.p(px(28.0))
 				.flex()
 				.flex_col()
 				.items_center()
 				.child(self.render_forge_screen(&p, cx)),
 			NavTab::Jobs => div()
+				.id("main-scroll-jobs")
 				.flex_1()
+				.min_w_0()
 				.h_full()
-				.p(px(36.0))
+				.overflow_y_scroll()
+				.p(px(28.0))
 				.flex()
 				.flex_col()
 				.items_center()
 				.child(self.render_jobs_screen(&p, cx)),
 			NavTab::Library => div()
+				.id("main-scroll-library")
 				.flex_1()
+				.min_w_0()
 				.h_full()
-				.p(px(36.0))
+				.overflow_y_scroll()
+				.p(px(28.0))
 				.flex()
 				.flex_col()
 				.items_start()
 				.child(self.render_library_screen(&p, cx)),
-			NavTab::Settings => div()
+			NavTab::Shortcuts => div()
+				.id("main-scroll-shortcuts")
 				.flex_1()
+				.min_w_0()
 				.h_full()
-				.p(px(36.0))
+				.overflow_y_scroll()
+				.p(px(28.0))
+				.flex()
+				.flex_col()
+				.items_center()
+				.child(self.render_shortcuts_screen(&p)),
+			NavTab::Settings => div()
+				.id("main-scroll-settings")
+				.flex_1()
+				.min_w_0()
+				.h_full()
+				.overflow_y_scroll()
+				.p(px(28.0))
 				.flex()
 				.flex_col()
 				.items_center()
@@ -2458,6 +3088,7 @@ impl Render for ReforgeonApp {
 			.size_full()
 			.flex()
 			.flex_col()
+			.overflow_hidden()
 			.bg(p.bg_base)
 			.text_color(p.text_primary)
 			.child(self.render_topbar(&p, cx))
@@ -2465,8 +3096,10 @@ impl Render for ReforgeonApp {
 				div()
 					.flex_1()
 					.w_full()
+					.min_h_0()
 					.flex()
 					.flex_row()
+					.overflow_hidden()
 					.child(self.render_sidebar(&p, cx))
 					.child(main_content),
 			)
@@ -2573,7 +3206,7 @@ fn meta_chip(p: &ForgePalette, key: &'static str, val: String) -> impl IntoEleme
 }
 
 /// Scans the local `out/` folder (if present) for any previously forged native build manifest
-/// (`native-recomp-report.json`) when the launcher library is empty.
+/// (`reforgeon-native-build.json`) when the launcher library is empty.
 fn auto_discover_existing_build(data_dir: &std::path::Path, library: &mut Vec<ForgedGame>) {
 	if !library.is_empty() {
 		return;
@@ -2590,7 +3223,7 @@ fn auto_discover_existing_build(data_dir: &std::path::Path, library: &mut Vec<Fo
 		if !dir.is_dir() {
 			continue;
 		}
-		let report_path = dir.join("native-recomp-report.json");
+		let report_path = dir.join("reforgeon-native-build.json");
 		let Ok(raw) = std::fs::read_to_string(&report_path) else {
 			continue;
 		};
@@ -2607,6 +3240,7 @@ fn auto_discover_existing_build(data_dir: &std::path::Path, library: &mut Vec<Fo
 			.unwrap_or(&report.game_id)
 			.to_owned();
 		let memcard_path = dir.join(format!("{}.ps2", report.game_id.to_ascii_lowercase()));
+		let cover_path = resolve_cover_path(data_dir, &report.game_id, None);
 		library.push(ForgedGame {
 			game_id: report.game_id,
 			title,
@@ -2617,6 +3251,7 @@ fn auto_discover_existing_build(data_dir: &std::path::Path, library: &mut Vec<Fo
 			exe_path,
 			memcard_path,
 			size_bytes: 0,
+			cover_path,
 		});
 	}
 	if !library.is_empty() {
@@ -2625,7 +3260,7 @@ fn auto_discover_existing_build(data_dir: &std::path::Path, library: &mut Vec<Fo
 }
 
 /// Opens the native GPUI Kit window and runs the desktop event loop.
-pub fn run_launcher(core: Arc<Core>, data_dir: PathBuf) {
+pub fn run_launcher(core: Arc<Core>, data_dir: PathBuf, offline: bool) {
 	let app = gpui_kit::application();
 	app.run(move |cx: &mut App| {
 		gpui_kit::init(cx);
@@ -2633,6 +3268,7 @@ pub fn run_launcher(core: Arc<Core>, data_dir: PathBuf) {
 		cx.open_window(
 			WindowOptions {
 				window_bounds: Some(WindowBounds::Windowed(bounds)),
+				window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
 				titlebar: Some(TitlebarOptions {
 					title: Some(SharedString::from("REFORGEON — Native Console Recompiler")),
 					..Default::default()
@@ -2640,7 +3276,8 @@ pub fn run_launcher(core: Arc<Core>, data_dir: PathBuf) {
 				..Default::default()
 			},
 			move |window, cx| {
-				let view = cx.new(|cx| ReforgeonApp::new(Arc::clone(&core), data_dir.clone(), cx));
+				let view = cx
+					.new(|cx| ReforgeonApp::new(Arc::clone(&core), data_dir.clone(), offline, cx));
 				cx.new(|cx| Root::new(view, window, cx))
 			},
 		)

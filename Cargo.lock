@@ -5671,6 +5671,7 @@ dependencies = [
 name = "reforgeon-app"
 version = "0.8.0"
 dependencies = [
+ "embed-resource",
  "gpui-kit",
  "reforgeon-analysis",
  "reforgeon-core",

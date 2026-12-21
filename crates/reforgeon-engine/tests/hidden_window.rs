@@ -24,7 +24,12 @@ enum Class {
 }
 
 /// Every place that starts a process in non-test code: file under `crates/`, function, class.
-const EXPECTED: [(&str, &str, Class); 8] = [
+const EXPECTED: [(&str, &str, Class); 11] = [
+	(
+		"reforgeon-app/src/covers.rs",
+		"download_cover_file",
+		Class::Hidden,
+	),
 	(
 		"reforgeon-app/src/forge.rs",
 		"launch_forged_game",
@@ -33,6 +38,16 @@ const EXPECTED: [(&str, &str, Class); 8] = [
 	(
 		"reforgeon-app/src/forge.rs",
 		"open_folder_in_explorer",
+		Class::Hidden,
+	),
+	(
+		"reforgeon-app/src/forge.rs",
+		"sync_github_issues_background",
+		Class::Hidden,
+	),
+	(
+		"reforgeon-app/src/updater.rs",
+		"fetch_latest_release_json",
 		Class::Hidden,
 	),
 	(
