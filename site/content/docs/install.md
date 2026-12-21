@@ -1,20 +1,24 @@
 ---
 title: Install
-description: How to get the program today, as a portable Windows archive or built from source.
-updated: 2026-11-28
+description: How to install REFORGEON on Windows x64 via the Inno Setup installer, portable archive, or source build.
+updated: 2026-12-18
 ---
 
-You can use the portable Windows archive or build from source. **No game is playable yet.**
+You can install REFORGEON with the Windows x64 Inno Setup installer (`.exe`), unpack the portable archive (`.zip`), or build from source.
+
+## Windows x64 installer (recommended)
+
+1. Open the [releases page](https://github.com/AlexGalhardo/reforgeon/releases) (or click the **Windows x64** download button on the home page) and download `reforgeon-X.Y.Z-windows-x64-setup.exe`, together with `SHA256SUMS`.
+2. Optionally verify the checksum in PowerShell: `Get-FileHash <file>.exe -Algorithm SHA256`.
+3. Run the installer. It installs per user under `%LOCALAPPDATA%\Programs\reforgeon` without administrator rights, creates a Start menu entry (and optional Desktop shortcut), and never modifies or deletes your data directory.
 
 ## Portable archive (Windows x64)
 
-1. Open the [releases page](https://github.com/AlexGalhardo/reforgeon/releases) and download the `windows-x64-portable.zip` file of the newest release that has one, together with its `SHA256SUMS`.
-2. Compare the checksum. In PowerShell: `Get-FileHash <file>.zip -Algorithm SHA256`.
-3. Extract the archive to a new folder. It holds `reforgeon-app.exe` (the launcher), `reforgeon.exe` (the command line) and the licence texts.
+1. Download `reforgeon-X.Y.Z-windows-x64-portable.zip` and `SHA256SUMS` from the [releases page](https://github.com/AlexGalhardo/reforgeon/releases).
+2. Compare the checksum in PowerShell: `Get-FileHash <file>.zip -Algorithm SHA256`.
+3. Extract the archive to a new folder. It holds `reforgeon-app.exe` (the GPUI Kit launcher), `reforgeon.exe` (the command line) and the licence texts.
 
-The files are **not signed**, so Windows may show a SmartScreen warning. The archive has not been tested on a clean Windows profile yet. No game, BIOS or engine is inside it: the engine is a separate, verified download that you start ([Getting started](../getting-started/), step 4).
-
-An installer is planned, but it is not available to download. So far it has been built and tested only by the project's automated checks.
+The files are **not signed**, so Windows may show a SmartScreen warning. No game, BIOS or keys are ever included.
 
 ## Build from source
 

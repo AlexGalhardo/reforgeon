@@ -1,8 +1,8 @@
 // The copy of the landing page. Every claim follows the code and docs/plans/00-roadmap.md:
 // what has not shipped is listed only in `roadmap`.
 import type { ImageMetadata } from "astro";
-import libraryDark from "@/assets/launcher/library-dark.png";
-import libraryLight from "@/assets/launcher/library-light.png";
+import launcherHomeDark from "@/assets/launcher/launcher-home-dark.png";
+import launcherHomeLight from "@/assets/launcher/launcher-home-light.png";
 
 /** The part of a capture to show: its left edge, top edge and width, in pixels of the 1280x800 original. */
 export interface Crop {
@@ -33,39 +33,41 @@ export interface Step {
 }
 
 export const library: Screen = {
-	dark: libraryDark,
-	light: libraryLight,
-	alt: "The launcher's library: sample games with a title and a serial on each card, a search box, an Add disc button, and filters in the sidebar.",
-	phone: { x: 258, y: 8, w: 608 },
+	dark: launcherHomeDark,
+	light: launcherHomeLight,
+	alt: "The REFORGEON desktop launcher built with GPUI Kit: select a PlayStation 2 ISO, choose an output folder, and start native Rust recompilation with Dark and Light themes.",
+	phone: { x: 350, y: 180, w: 680 },
 };
 
 /**
- * The flow we want. The launcher does not work like this yet: it has no drag and drop and no output folder.
- * When it does, change all of `flow` and add a `capture` to each step.
+ * The three-step Forge flow implemented in the GPUI Kit launcher.
  */
 export const flow = {
-	status: "Planned: not in the launcher yet",
-	title: "Your disc, a folder, and Build",
-	lead: "This is the simple path we are working towards. The launcher does not work this way yet, and no game is playable yet.",
-	sketchNote: "Drawing, not a screenshot",
+	status: "Live in the GPUI Kit launcher",
+	title: "Your disc, a folder, and Start",
+	lead: "Pick your PlayStation 2 .iso, choose the destination folder on Windows 11, and click Start Recompilation to build in the background.",
+	sketchNote: "Screenshot of the GPUI Kit launcher",
 	steps: [
 		{
 			id: "disc",
-			title: "Add your disc",
-			text: "Drag in your game's .iso file, or click to choose it.",
+			title: "Select your disc",
+			text: "Choose your game's .iso or .chd file. REFORGEON reads it read-only and never modifies your original image.",
 			sketch: { art: "disc", label: "Drawing of a disc going into a tray" },
+			capture: { screen: library, crop: { x: 360, y: 220, w: 760 } },
 		},
 		{
 			id: "folder",
 			title: "Choose a folder",
-			text: "Pick where to save the finished program.",
+			text: "Pick where to save the native Windows 11 executable on your PC.",
 			sketch: { art: "folder", label: "Drawing of a chip going into a folder" },
+			capture: { screen: library, crop: { x: 360, y: 480, w: 760 } },
 		},
 		{
 			id: "build",
-			title: "Click Build",
-			text: "That's it. Everything else is automatic.",
+			title: "Click Start Recompilation",
+			text: "Recompile natively in Rust in the background, with 60 FPS pacing, 10 monitor aspect ratios, and F1/F10/F11 overlays.",
 			sketch: { art: "build", label: "Drawing of a hammer striking hot metal on an anvil" },
+			capture: { screen: library, crop: { x: 360, y: 580, w: 760 } },
 		},
 	] as readonly Step[],
 } as const;

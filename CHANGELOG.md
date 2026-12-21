@@ -6,13 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-18
+## [0.8.0] - 2026-12-21
 
 ### Added
 
 - **input:** Add clean-room native Rust controller crate (`reforgeon-input`) supporting PlayStation 4 (DualShock 4), PlayStation 5 (DualSense and DualSense Edge), and Xbox (360, One, Series) mapped to DualShock 2 ports 1–4 ([e9083b4](https://github.com/AlexGalhardo/reforgeon/commit/e9083b481ff83cc06943af987c98a61914694a8b))
 - **ps2:** Add clean-room native Rust PS2 static recompiler and runtime (`reforgeon-ps2`) with ELF32 MIPS loading, R5900 decoding, CFG function lifting, EE/Kernel HLE, 10 desktop monitor aspect ratios, and `F1`/`F10`/`F11` HUD overlays ([47a5261](https://github.com/AlexGalhardo/reforgeon/commit/47a52614bf663dbf4480e7f950f8e4f1163f4dc7))
-- **app:** Rebuild the desktop launcher (`reforgeon-app`) on GPUI Kit 1.0.0 with a fire-orange Dark/Light theme, native Rust background forge, live controller indicator, and Library launcher ([2cc22b2](https://github.com/AlexGalhardo/reforgeon/commit/2cc22b20b0420e62fcab382ff96d37b2a1d4450d))
+- **ps2:** Add runtime crash & performance telemetry (`IssueRecorder`, `PerfMonitor`, panic hook), lock-free frame counters, EE MMIO status registers (`T0/T1`, `SIF_SMFLAG`, `GS_CSR`), and direct GUI window runner with zero console popup
+- **telemetry:** Add offline-safe, fingerprint-deduplicated GitHub Issues sync (`tools/telemetry/sync_github_issues.py`), supervised crash watchdog (`tools/telemetry/watch_game.py`), and session runtime triage workflow (`.agents/workflows/runtime-triage.md`)
+- **app:** Rebuild the desktop launcher (`reforgeon-app`) on GPUI Kit 1.0.0 with a fire-orange Dark/Light theme, official embedded Windows icon, native Rust background forge, live controller indicator, and Library launcher ([2cc22b2](https://github.com/AlexGalhardo/reforgeon/commit/2cc22b20b0420e62fcab382ff96d37b2a1d4450d))
+- **app:** Add per-game saves folder links and Explorer opener, custom cover upload (PNG/JPG/WebP) with automatic PS2 serial box-art cache, hourly GitHub Releases auto-update check, dedicated `Shortcuts` screen, responsive `960×640` minimum window size, and release version badge in the sidebar footer
+- **release:** Package and verify Windows Inno Setup `.exe` installer (`reforgeon-0.8.0-windows-x64-setup.exe`) with desktop icon/shortcut, refreshed GPUI Kit licence notices, updated website download links, and GPUI Kit screenshots in `README.md` and `site/`
 - **core:** Expose `reforgeon-ps2` and `reforgeon-input` through `reforgeon-core` and canonicalize compatibility report JSON key ordering ([a92c9c1](https://github.com/AlexGalhardo/reforgeon/commit/a92c9c167d12b4745dd30f0df34ca06b055c37c4))
 - **design:** Add FigCraft fire-orange desktop launcher design source and Dark/Light screen exports ([64a1046](https://github.com/AlexGalhardo/reforgeon/commit/64a1046e2b4493e78a6775282346599fae147f88))
 - **agents:** Install BeautifulRust skills (`rust-best-practices`, `rust-review`, `rust-port`) and wire mandatory Rust session workflow ([12ed062](https://github.com/AlexGalhardo/reforgeon/commit/12ed0629dd6edbb2ce3b106fa0c229e1f3bfe6c0))
@@ -25,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **ps2:** Eliminate false `PERF_DROP` (#17) and `FRAME_SPIKE` (#18) telemetry alerts caused by Windows DWM background throttling and OS minimize/resume pauses
 - **cli:** Sort JSON object keys deterministically across human, JSON, and JSON Lines event renderers ([960bb12](https://github.com/AlexGalhardo/reforgeon/commit/960bb12f3ab2e2e6b5e7cce46c484266866f6e7e))
 - **engine:** Unlock the engine lock before closing its file handle and harden lock tests ([464fa7d](https://github.com/AlexGalhardo/reforgeon/commit/464fa7d))
 
@@ -852,7 +857,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **engine:** Refuse a helper tool with no trusted location ([30dac87](https://github.com/AlexGalhardo/ps2-reforge/commit/30dac8714aac47f46be38b07d55efd7dbf593b41))
 - **engine:** Keep the error when the kill utility cannot be located ([38564c4](https://github.com/AlexGalhardo/ps2-reforge/commit/38564c4e44e7ffde19833b2d53eeb02c03707c9a))
 
-[Unreleased]: https://github.com/AlexGalhardo/reforgeon/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/AlexGalhardo/reforgeon/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/AlexGalhardo/reforgeon/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/AlexGalhardo/reforgeon/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/AlexGalhardo/reforgeon/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/AlexGalhardo/PS2-REFORGE/compare/v0.4.0...v0.5.0

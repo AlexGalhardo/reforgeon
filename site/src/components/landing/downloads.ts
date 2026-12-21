@@ -1,7 +1,7 @@
 // The downloads of the hero. A new release changes `version`; a new platform changes its entry here. Nothing else.
 import { site } from "@/lib/site";
 
-const version = "0.7.0";
+const version = "0.8.0";
 
 /** Releases up to 0.6.0 were published under the old project name and keep it (ADR-0019 rule 4). */
 function assetStem(v: string): string {
@@ -24,7 +24,7 @@ export const systems: readonly System[] = [
 		name: "Windows",
 		icon: "monitor",
 		builds: [
-			{ arch: "x64", status: "available", asset: `${assetStem(version)}-${version}-windows-x64-portable.zip`, kind: "portable zip" },
+			{ arch: "x64", status: "available", asset: `${assetStem(version)}-${version}-windows-x64-setup.exe`, kind: "Windows installer (.exe)" },
 			{ arch: "ARM64", status: "not available yet" },
 		],
 	},

@@ -10,13 +10,20 @@
 <p align="center">
   <a href="https://github.com/AlexGalhardo/reforgeon/actions/workflows/ci.yml"><img src="https://github.com/AlexGalhardo/reforgeon/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/status-experimental-orange" alt="Status: experimental">
-  <a href="https://github.com/AlexGalhardo/reforgeon/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/release-v0.7.0-blue" alt="Release: v0.7.0"></a>
+  <a href="https://github.com/AlexGalhardo/reforgeon/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/release-v0.8.0-blue" alt="Release: v0.8.0"></a>
   <img src="https://img.shields.io/badge/target-Windows%2010%2F11%20x64-informational" alt="Target platform: Windows 10/11 x64">
   <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green" alt="License: MIT OR Apache-2.0"></a>
   <img src="https://img.shields.io/badge/rust-1.100.1-b7410e" alt="Rust toolchain 1.100.1">
 </p>
 
 <p align="center"><a href="https://alexgalhardo.github.io/reforgeon/">Website and documentation</a></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/launcher/launcher-home-dark.png">
+    <img src="docs/assets/launcher/launcher-home-light.png" alt="REFORGEON desktop launcher built with GPUI Kit" width="880">
+  </picture>
+</p>
 
 ---
 
@@ -34,7 +41,7 @@ PlayStation 2 is the first console and the only one with any code today. The pla
 
 ## Install
 
-REFORGEON is experimental and nothing is playable yet. For Windows x64 there is a portable archive with the desktop launcher and the `reforgeon` command line on the [releases page](https://github.com/AlexGalhardo/reforgeon/releases). It is unsigned and has not been tested on a clean Windows profile yet. There is no installer; you can also build from source. See the [installation guide](https://alexgalhardo.github.io/reforgeon/docs/install/) and the [command line reference](https://alexgalhardo.github.io/reforgeon/docs/cli/).
+For Windows x64, download the per-user Inno Setup installer (`reforgeon-X.Y.Z-windows-x64-setup.exe`) or the portable archive (`reforgeon-X.Y.Z-windows-x64-portable.zip`) from the [releases page](https://github.com/AlexGalhardo/reforgeon/releases). Binaries are unsigned; you can also build from source. See the [installation guide](https://alexgalhardo.github.io/reforgeon/docs/install/) and the [command line reference](https://alexgalhardo.github.io/reforgeon/docs/cli/).
 
 New here? Start with the [introduction](https://alexgalhardo.github.io/reforgeon/docs/introduction/) and the [getting started guide](https://alexgalhardo.github.io/reforgeon/docs/getting-started/).
 
