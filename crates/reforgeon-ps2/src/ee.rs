@@ -390,6 +390,26 @@ impl EeState {
 
 	#[must_use]
 	pub fn read_u32(&self, addr: u32) -> u32 {
+		let phys = addr & 0x1FFF_FFFF;
+		match phys {
+			// EE Hardware Timers T0_COUNT / T1_COUNT (prevents busy-wait loops from stalling)
+			0x1000_0000 | 0x1000_0800 => {
+				#[allow(clippy::cast_possible_truncation, reason = "16-bit EE timer counter")]
+				let tick = (self.cycles & 0xFFFF) as u32;
+				return tick;
+			}
+			// SIF_SMFLAG: report IOP boot & RPC server ready bits
+			0x1000_F230 => return 0x0006_0000,
+			// GS_CSR: alternate VSync/HBlank status bits so VSync waits progress cleanly
+			0x1200_1000 => {
+				return if (self.cycles >> 8) & 1 == 1 {
+					0x0008
+				} else {
+					0x0004
+				};
+			}
+			_ => {}
+		}
 		u32::from_le_bytes([
 			self.read_u8(addr),
 			self.read_u8(addr.wrapping_add(1)),
@@ -849,5 +869,16 @@ mod tests {
 		assert_eq!(ee.gpr_u32(8), 42);
 		assert_eq!(ee.step(), StepOutcome::Continue);
 		assert_eq!(ee.step(), StepOutcome::Halt);
+	}
+
+	#[test]
+	fn mmio_status_registers_report_timers_sif_and_gs_csr() {
+		let mut ee = EeState::new();
+		ee.cycles = 0x0123;
+		assert_eq!(ee.read_u32(0x1000_0000), 0x0123);
+		assert_eq!(ee.read_u32(0x1000_F230), 0x0006_0000);
+		assert_eq!(ee.read_u32(0x1200_1000), 0x0008);
+		ee.cycles = 0x0023;
+		assert_eq!(ee.read_u32(0x1200_1000), 0x0004);
 	}
 }
