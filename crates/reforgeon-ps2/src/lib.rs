@@ -19,20 +19,24 @@ pub mod hw;
 pub mod r5900;
 pub mod recompiler;
 pub mod sif;
+pub mod spu2;
 pub mod telemetry;
 pub mod video;
+pub mod vif;
+pub mod vu;
 
 pub use dmac::DmacState;
 pub use ee::{EeState, KernelHle, StepOutcome};
 pub use elf::{ElfError, ElfImage, ElfSegment};
 pub use gs::{GS_DEFAULT_HEIGHT, GS_DEFAULT_WIDTH, GS_VRAM_SIZE, GsState};
-pub use hw::{Ps2Machine, Spu2State};
+pub use hw::{Ps2Machine, SPU2_RAM_SIZE, SPU2_VOICE_COUNT, Spu2State};
 pub use r5900::{Instr, decode};
 pub use recompiler::{
 	NativeRecompConfig, NativeRecompReport, RecompError, RecompStageEvent, discover_functions,
 	load_boot_elf_from_iso, open_disc_and_boot_elf, recompile_iso_native,
 };
 pub use sif::SifState;
+pub use spu2::{AdsrPhase, SPU2_SAMPLE_RATE, Spu2Voice, decode_adpcm_block};
 pub use telemetry::{
 	IssueCategory, IssueRecorder, IssueSeverity, PerfMonitor, RuntimeIssue, install_panic_hook,
 	resolve_issues_dir,
@@ -40,3 +44,5 @@ pub use telemetry::{
 pub use video::{
 	AspectPreset, HudOverlay, ViewportRect, compute_viewport, render_fps_hud, render_tech_hud,
 };
+pub use vif::Vif1State;
+pub use vu::Vu1State;

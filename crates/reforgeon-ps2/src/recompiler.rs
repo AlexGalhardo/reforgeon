@@ -530,18 +530,21 @@ fn emit_standalone_crate(
 mod units;
 
 use std::path::PathBuf;
-use std::sync::atomic::{{AtomicBool, AtomicU32, AtomicU64, Ordering}};
+use std::sync::atomic::{{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering}};
 use std::sync::{{Arc, Mutex}};
 use std::thread;
 use std::time::{{Duration, Instant}};
 
 use gpui_kit::{{
 	App, AppContext, Bounds, Context, FocusHandle, FontWeight, Image, ImageFormat, ImageSource,
-	InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, Render, SharedString,
-	StatefulInteractiveElement, Styled, StyledImage, TitlebarOptions, Window, WindowBounds,
-	WindowOptions, div, img, px, rgb, rgba, size,
+	InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, ObjectFit, ParentElement, Render,
+	SharedString, StatefulInteractiveElement, Styled, StyledImage, TitlebarOptions, Window,
+	WindowBounds, WindowOptions, div, img, px, rgb, rgba, size,
 }};
-use reforgeon_input::discover_connected;
+use reforgeon_input::{{
+	DS2_CIRCLE, DS2_CROSS, DS2_DOWN, DS2_L1, DS2_L2, DS2_LEFT, DS2_R1, DS2_R2, DS2_RIGHT,
+	DS2_SELECT, DS2_SQUARE, DS2_START, DS2_TRIANGLE, DS2_UP, PadState, discover_connected,
+}};
 use reforgeon_ps2::{{
 	AspectPreset, IssueCategory, IssueRecorder, IssueSeverity, PerfMonitor, Ps2Machine,
 	RuntimeIssue, StepOutcome, compute_viewport, install_panic_hook, open_disc_and_boot_elf,
@@ -575,10 +578,13 @@ struct LiveCounters {{
 	frames_rendered: AtomicU64,
 	window_frames: AtomicU64,
 	dma_gif: AtomicU64,
+	dma_vif1: AtomicU64,
+	vu1_xgkick: AtomicU64,
 	gif_qwords: AtomicU64,
 	gs_prims: AtomicU64,
 	vram_uploads: AtomicU64,
 	sif_rpcs: AtomicU64,
+	pad_buttons: AtomicU16,
 }}
 
 impl Default for LiveCounters {{
@@ -592,11 +598,34 @@ impl Default for LiveCounters {{
 			frames_rendered: AtomicU64::new(0),
 			window_frames: AtomicU64::new(0),
 			dma_gif: AtomicU64::new(0),
+			dma_vif1: AtomicU64::new(0),
+			vu1_xgkick: AtomicU64::new(0),
 			gif_qwords: AtomicU64::new(0),
 			gs_prims: AtomicU64::new(0),
 			vram_uploads: AtomicU64::new(0),
 			sif_rpcs: AtomicU64::new(0),
+			pad_buttons: AtomicU16::new(0),
 		}}
+	}}
+}}
+
+fn key_to_ds2_button(key: &str) -> u16 {{
+	match key {{
+		"w" | "up" => DS2_UP,
+		"s" | "down" => DS2_DOWN,
+		"a" | "left" => DS2_LEFT,
+		"d" | "right" => DS2_RIGHT,
+		"z" | "j" | "space" => DS2_CROSS,
+		"x" | "k" => DS2_CIRCLE,
+		"c" | "u" => DS2_SQUARE,
+		"v" | "i" => DS2_TRIANGLE,
+		"enter" => DS2_START,
+		"backspace" | "tab" => DS2_SELECT,
+		"q" => DS2_L1,
+		"e" => DS2_R1,
+		"1" => DS2_L2,
+		"3" => DS2_R2,
+		_ => 0,
 	}}
 }}
 
@@ -708,7 +737,6 @@ struct GameWindow {{
 	recorder: IssueRecorder,
 	perf_monitor: PerfMonitor,
 	aspect: AspectPreset,
-	fps_target: u32,
 	scale: u32,
 	show_fps: bool,
 	show_hud: bool,
@@ -840,6 +868,9 @@ impl GameWindow {{
 			const STEPS_PER_FRAME: u64 = 32_768;
 			let mut next_tick = Instant::now();
 			loop {{
+				let buttons = cnt_worker.pad_buttons.load(Ordering::Relaxed);
+				machine.update_controller(0, PadState {{ buttons, ..PadState::default() }});
+				machine.sync_pad_buffers();
 				let mut executed = 0u64;
 				for _ in 0..STEPS_PER_FRAME {{
 					let out = if let Some(f) = units::lookup(machine.ee.pc) {{
@@ -853,6 +884,7 @@ impl GameWindow {{
 					}}
 				}}
 				machine.ee.tick_vsync();
+				let _ = machine.spu2.mix_frames(800);
 				if machine.ee.gs.has_visual_output() && machine.ee.gs.dirty {{
 					machine.ee.gs.scanout_vram();
 					let bmp = machine.ee.gs.encode_display_bmp();
@@ -872,6 +904,12 @@ impl GameWindow {{
 				cnt_worker
 					.dma_gif
 					.store(machine.ee.dmac.gif_transfers, Ordering::Relaxed);
+				cnt_worker
+					.dma_vif1
+					.store(machine.ee.dmac.vif1_transfers, Ordering::Relaxed);
+				cnt_worker
+					.vu1_xgkick
+					.store(machine.ee.vu1.xgkick_count, Ordering::Relaxed);
 				cnt_worker
 					.gif_qwords
 					.store(machine.ee.gs.gif_qwords, Ordering::Relaxed);
@@ -911,7 +949,6 @@ impl GameWindow {{
 			recorder,
 			perf_monitor: PerfMonitor::new(fps_target),
 			aspect: opts.aspect,
-			fps_target,
 			scale: opts.scale,
 			show_fps: opts.show_fps,
 			show_hud: false,
@@ -962,6 +999,8 @@ impl Render for GameWindow {{
 		let syscalls_handled = self.counters.syscalls_handled.load(Ordering::Relaxed);
 		let frames_rendered = self.counters.frames_rendered.load(Ordering::Relaxed);
 		let dma_gif = self.counters.dma_gif.load(Ordering::Relaxed);
+		let dma_vif1 = self.counters.dma_vif1.load(Ordering::Relaxed);
+		let vu1_xgkick = self.counters.vu1_xgkick.load(Ordering::Relaxed);
 		let gif_qwords = self.counters.gif_qwords.load(Ordering::Relaxed);
 		let gs_prims = self.counters.gs_prims.load(Ordering::Relaxed);
 		let vram_uploads = self.counters.vram_uploads.load(Ordering::Relaxed);
@@ -1015,6 +1054,10 @@ impl Render for GameWindow {{
 			.items_center()
 			.justify_center()
 			.on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {{
+				let bit = key_to_ds2_button(ev.keystroke.key.as_str());
+				if bit != 0 {{
+					this.counters.pad_buttons.fetch_or(bit, Ordering::Relaxed);
+				}}
 				match ev.keystroke.key.as_str() {{
 					"f1" => {{
 						this.show_fps = !this.show_fps;
@@ -1035,6 +1078,12 @@ impl Render for GameWindow {{
 						}}
 					}}
 					_ => {{}}
+				}}
+			}}))
+			.on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| {{
+				let bit = key_to_ds2_button(ev.keystroke.key.as_str());
+				if bit != 0 {{
+					this.counters.pad_buttons.fetch_and(!bit, Ordering::Relaxed);
 				}}
 			}}))
 			.child(if let Some(frame_img) = live_gs_img {{
@@ -1087,8 +1136,8 @@ impl Render for GameWindow {{
 							.text_size(px(12.0))
 							.text_color(rgb(0x82807C))
 							.child(format!(
-								"DMA GIF: {{}}  •  GIF QWs: {{}}  •  GS Prims: {{}}  •  VRAM Uploads: {{}}",
-								dma_gif, gif_qwords, gs_prims, vram_uploads
+								"DMA GIF: {{}}  •  VIF1: {{}}  •  VU1 Kick: {{}}  •  GIF QWs: {{}}  •  GS Prims: {{}}  •  VRAM: {{}}",
+								dma_gif, dma_vif1, vu1_xgkick, gif_qwords, gs_prims, vram_uploads
 							)),
 					)
 					.child(
@@ -1293,8 +1342,8 @@ impl Render for GameWindow {{
 							.text_size(px(11.0))
 							.text_color(rgb(0x82807C))
 							.child(format!(
-								"PC: 0x{{:08X}} • Steps: {{}} • Sys: {{}} • DMA: {{}} • GS: {{}} • SIF: {{}}",
-								current_pc, steps_executed, syscalls_handled, dma_gif, gs_prims, sif_rpcs
+								"PC: 0x{{:08X}} • Steps: {{}} • Sys: {{}} • GIF: {{}} • VIF1: {{}} • VU1: {{}} • GS: {{}} • SIF: {{}}",
+								current_pc, steps_executed, syscalls_handled, dma_gif, dma_vif1, vu1_xgkick, gs_prims, sif_rpcs
 							)),
 					),
 			);

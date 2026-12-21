@@ -1,39 +1,15 @@
-//! Clean-room PlayStation 2 Machine container wiring `EE` (with `DMAC`, `GS`, `SIF`/`CDVD`),
-//! `SPU2` 48 kHz audio mixer, `MCMAN` 8 MiB memory card, and `PADMAN` (`reforgeon-input`).
+//! Clean-room PlayStation 2 Machine container wiring `EE` (with `DMAC`, `GS`, `VIF1`, `VU1`,
+//! `SIF`/`CDVD`), `SPU2` 48-voice ADPCM mixer, `MCMAN` 8 MiB memory card, and `PADMAN`
+//! (`reforgeon-input`).
 
 use reforgeon_disc::DiscImage;
 use reforgeon_input::{DualShock2State, PadBank, PadState};
 
 pub use crate::gs::{GS_DEFAULT_HEIGHT, GS_DEFAULT_WIDTH, GsState};
+pub use crate::spu2::{SPU2_RAM_SIZE, SPU2_VOICE_COUNT, Spu2State};
 
-/// Clean-room `SPU2` stereo 48 kHz audio output ring buffer.
-#[derive(Debug, Clone, Default)]
-pub struct Spu2State {
-	pub sample_rate: u32,
-	pub pcm_stereo: Vec<i16>,
-	pub voices_active: u32,
-}
-
-impl Spu2State {
-	#[must_use]
-	pub fn new() -> Self {
-		Self {
-			sample_rate: 48_000,
-			pcm_stereo: Vec::with_capacity(4096),
-			voices_active: 0,
-		}
-	}
-
-	pub fn push_stereo(&mut self, left: i16, right: i16) {
-		if self.pcm_stereo.len() < 48_000 * 2 {
-			self.pcm_stereo.push(left);
-			self.pcm_stereo.push(right);
-		}
-	}
-}
-
-/// Complete clean-room PlayStation 2 machine combining EE (CPU + DMAC + GS + SIF/CDVD), SPU2,
-/// 8 MiB Memory Card, and Native Controllers.
+/// Complete clean-room PlayStation 2 machine combining EE (CPU + DMAC + VIF1 + VU1 + GS + SIF/CDVD),
+/// SPU2 (48-voice ADPCM mixer), 8 MiB Memory Card, and Native Controllers.
 pub struct Ps2Machine {
 	pub ee: crate::ee::EeState,
 	pub spu2: Spu2State,
@@ -84,6 +60,15 @@ impl Ps2Machine {
 	#[must_use]
 	pub fn read_ps2_pad(&self, port: usize) -> DualShock2State {
 		self.pads.dualshock2(port)
+	}
+
+	/// Injects the live `DualShock 2` state for all connected ports directly into any `PADMAN`
+	/// DMA buffers registered in EE RAM by the running guest game.
+	pub fn sync_pad_buffers(&mut self) {
+		for port in 0..4 {
+			let ds2 = self.pads.dualshock2(port);
+			self.ee.sif.write_pad_state(&mut self.ee.ram, port, ds2);
+		}
 	}
 }
 
