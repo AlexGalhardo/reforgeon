@@ -187,6 +187,59 @@ impl DiscImage {
 		self.read_entry(&entry, max_len)
 	}
 
+	/// Locates a file on the disc and returns its ISO 9660 `(lsn, size_bytes)` without reading
+	/// its contents.
+	///
+	/// # Errors
+	///
+	/// `RF-DISC-001` when absent or a directory, `RF-DISC-004` for malformed structures,
+	/// `RF-DISC-007` when a limit is exceeded.
+	pub fn locate_file(&self, path: &str) -> Result<(u32, u32), DiscError> {
+		let entry = self
+			.find(path)?
+			.filter(|e| !e.is_dir)
+			.ok_or_else(not_found)?;
+		Ok((entry.extent.lba, entry.extent.len))
+	}
+
+	/// Reads up to `count` sequential 2048-byte logical sectors starting at `lsn` directly into
+	/// `dst`, bounded by `dst.len()`, `limits.max_read_file_bytes`, and `logical_sectors()`.
+	/// Returns the number of bytes written to `dst`.
+	///
+	/// # Errors
+	///
+	/// `RF-DISC-001` on I/O error, `RF-DISC-004` when `lsn` is past the end of the image,
+	/// `RF-DISC-007` when the requested read exceeds `limits.max_read_file_bytes`.
+	pub fn read_sectors(&self, lsn: u32, count: u32, dst: &mut [u8]) -> Result<usize, DiscError> {
+		let requested_bytes = u64::from(count).saturating_mul(SECTOR as u64);
+		if requested_bytes > self.limits.max_read_file_bytes {
+			return Err(DiscError::LimitExceeded(
+				"sector read exceeds the read limit",
+			));
+		}
+		let mut source = self.source.borrow_mut();
+		let total_sectors = source.logical_sectors();
+		if u64::from(lsn) >= total_sectors {
+			return Err(DiscError::MalformedIso("sector lies beyond the disc image"));
+		}
+		let mut buf = [0u8; SECTOR];
+		let mut written = 0usize;
+		for i in 0..u64::from(count) {
+			if written >= dst.len() {
+				break;
+			}
+			let sec = u64::from(lsn).saturating_add(i);
+			if sec >= total_sectors {
+				break;
+			}
+			source.read_sector(sec, &mut buf)?;
+			let take = SECTOR.min(dst.len() - written);
+			dst[written..written + take].copy_from_slice(&buf[..take]);
+			written += take;
+		}
+		Ok(written)
+	}
+
 	fn find(&self, path: &str) -> Result<Option<RawEntry>, DiscError> {
 		let mut source = self.source.borrow_mut();
 		resolve(source.as_mut(), self.pvd.root, path, &self.limits)
@@ -789,5 +842,21 @@ mod tests {
 		} else {
 			assert_eq!(result.unwrap_err().code(), Some("RF-DISC-001"));
 		}
+	}
+
+	#[test]
+	fn locate_file_and_read_sectors_return_exact_payload() {
+		let dir = tempfile::tempdir().unwrap();
+		let payload = b"REFORGEON_CLEAN_ROOM_CDVD_TEST";
+		let iso = IsoBuilder::new().file("DATA.BIN", payload.to_vec()).build();
+		let p = write(dir.path(), "lsn.iso", &iso);
+		let d = DiscImage::open(&p, &DiscLimits::default()).unwrap();
+		let (lsn, size) = d.locate_file("DATA.BIN").unwrap();
+		assert!(lsn >= 16);
+		assert_eq!(size, 30);
+		let mut sector_buf = vec![0u8; 2048];
+		let n = d.read_sectors(lsn, 1, &mut sector_buf).unwrap();
+		assert_eq!(n, 2048);
+		assert_eq!(&sector_buf[..30], payload);
 	}
 }
