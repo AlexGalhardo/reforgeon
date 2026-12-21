@@ -1,10 +1,16 @@
-//! Clean-room PlayStation 2 Subsystem Interface (`SIF`) + `IOP` RPC HLE (`CDVDFSV`, `FILEIO`,
-//! `PADMAN`, `MCMAN`) backed directly by `reforgeon-disc` for read-only `.iso` / `.chd` access.
+//! Clean-room PlayStation 2 Subsystem Interface (`SIF`) + `IOP` 2 MiB RAM + `IOP` RPC HLE
+//! (`CDVDFSV`, `FILEIO`, `LOADFILE`, `IOPHEAP`, `PADMAN`, `MCMAN`) backed directly by
+//! `reforgeon-disc` for read-only `.iso` / `.chd` access.
 
 use std::collections::BTreeMap;
 
 use reforgeon_disc::DiscImage;
 use reforgeon_input::DualShock2State;
+
+use crate::elf::ElfImage;
+
+/// Size of PlayStation 2 IOP local RAM (2 MiB).
+pub const IOP_RAM_SIZE: usize = 2 * 1024 * 1024;
 
 /// Well-known PS2 IOP RPC service IDs.
 pub const SID_FILEIO: u32 = 0x8000_0001;
@@ -20,6 +26,11 @@ pub const SID_CDVD_SEARCHFILE: u32 = 0x8000_0597;
 pub const SID_CDVD_DISKREADY: u32 = 0x8000_059A;
 
 /// SIF command IDs exchanged between EE and IOP.
+const SIF_CMD_CHANGE_SADDR: u32 = 0x8000_0000;
+const SIF_CMD_SET_SREG: u32 = 0x8000_0001;
+const SIF_CMD_INIT: u32 = 0x8000_0002;
+const SIF_CMD_RESET: u32 = 0x8000_0003;
+const SIF_CMD_REND: u32 = 0x8000_0008;
 const SIF_CMD_BIND: u32 = 0x8000_0009;
 const SIF_CMD_CALL: u32 = 0x8000_000A;
 
@@ -30,7 +41,7 @@ struct OpenFile {
 	cursor: usize,
 }
 
-/// Clean-room `SIF` register bank + `IOP` RPC & `CDVD` HLE.
+/// Clean-room `SIF` register bank + 2 MiB IOP RAM + `IOP` RPC & `CDVD` HLE.
 pub struct SifState {
 	pub mscom: u32,
 	pub smcom: u32,
@@ -40,15 +51,27 @@ pub struct SifState {
 	pub bd6: u32,
 	/// Kernel SIF system registers (`0x8000_0000..=0x8000_0003`: SUBADDR, MAINADDR, RPCINIT, ...).
 	pub sys_regs: [u32; 4],
+	/// 2 MiB IOP RAM receiving `SifSetDma` data payloads before `SIF_CMD_CALL`.
+	pub iop_ram: Vec<u8>,
 	pub rpc_binds: u64,
 	pub rpc_calls: u64,
 	pub disc_reads: u64,
 	pub seen_sids: Vec<u32>,
+	/// Recent SIF command IDs received from EE (metadata telemetry).
+	pub seen_cids: Vec<u32>,
 	/// Pending `SifRpcClientData_t.end_function(end_param)` callbacks to invoke on EE.
 	pub pending_callbacks: Vec<(u32, u32)>,
+	/// Set when IOP wrote a `SIF_CMD_REND` reply into the EE SIF0 ring buffer (`sys_regs[1]`).
+	sif0_irq_pending: bool,
 	/// Live `PADMAN` DMA buffer addresses registered by guest games for controller injection.
 	pub pad_dma_buffers: Vec<u32>,
+	/// Last non-command DMA payload sent from EE to IOP (`sdd[0]` in `sceSifCallRpc`).
+	last_send_payload: Vec<u8>,
 	iop_heap_cursor: u32,
+	next_mod_id: u32,
+	next_server_handle: u32,
+	/// Maps synthetic IOP `server` pointer handles -> exact 32-bit `sid` (preserving bit 0!).
+	server_handles: BTreeMap<u32, u32>,
 	disc: Option<DiscImage>,
 	open_files: BTreeMap<i32, OpenFile>,
 	next_fd: i32,
@@ -73,13 +96,20 @@ impl SifState {
 			bd6: 0,
 			// SUBADDR=0x0001_0000, MAINADDR=0, RPCINIT=1 (IOP RPC server ready)
 			sys_regs: [0x0001_0000, 0, 1, 0],
+			iop_ram: vec![0u8; IOP_RAM_SIZE],
 			rpc_binds: 0,
 			rpc_calls: 0,
 			disc_reads: 0,
 			seen_sids: Vec::new(),
+			seen_cids: Vec::new(),
 			pending_callbacks: Vec::new(),
+			sif0_irq_pending: false,
 			pad_dma_buffers: Vec::new(),
+			last_send_payload: Vec::new(),
 			iop_heap_cursor: 0x0008_0000,
+			next_mod_id: 1,
+			next_server_handle: 0x0004_0000,
+			server_handles: BTreeMap::new(),
 			disc: None,
 			open_files: BTreeMap::new(),
 			next_fd: 3,
@@ -112,7 +142,6 @@ impl SifState {
 			0x1000_F210 => self.smcom = val,
 			0x1000_F220 => self.msflag |= val,
 			0x1000_F230 => {
-				// Keep IOP ready bits alive when guest resets flag bits
 				self.smflag = (self.smflag & !val) | 0x0006_0000;
 			}
 			0x1000_F240 => self.ctrl = val,
@@ -146,8 +175,11 @@ impl SifState {
 		}
 	}
 
-	/// Executes a `SifSetDma` (`syscall 0x77`) transfer descriptor array in EE RAM, delivering
-	/// packets directly into the clean-room IOP/SIF RPC HLE.
+	/// Executes a `SifSetDma` (`syscall 0x77`) transfer descriptor array in EE RAM.
+	///
+	/// Real PS2 `sceSifCallRpc` transfers either 2 descriptors (`[send_buf -> iop_dst, call_pkt -> sub_addr]`)
+	/// or 2 back-to-back 1-descriptor calls. Data transfers are mirrored into 2 MiB `iop_ram` and
+	/// preserved in `last_send_payload` so `handle_rpc_call` reads the real RPC arguments!
 	pub fn execute_sif_set_dma(&mut self, sdd_ptr: u32, count: u32, ram: &mut [u8]) -> u32 {
 		let total = count.min(32);
 		for i in 0..total {
@@ -157,22 +189,94 @@ impl SifState {
 				break;
 			}
 			let src = read_le_u32(ram, phys);
-			let size = read_le_u32(ram, phys + 8).min(64 * 1024);
+			let dst = read_le_u32(ram, phys + 4);
+			let size = read_le_u32(ram, phys + 8).min(256 * 1024);
 			let src_phys = (src & 0x01FF_FFFF) as usize;
-			let qwc = (size as usize).div_ceil(16);
-			if src_phys + qwc * 16 > ram.len() {
+			let byte_len = size as usize;
+			if byte_len == 0 || src_phys >= ram.len() {
 				continue;
 			}
-			let mut qws = Vec::with_capacity(qwc);
-			for q in 0..qwc {
-				let off = src_phys + q * 16;
-				let mut arr = [0u8; 16];
-				arr.copy_from_slice(&ram[off..off + 16]);
-				qws.push(u128::from_le_bytes(arr));
+			let copy_len = byte_len.min(ram.len() - src_phys);
+			let payload = ram[src_phys..src_phys + copy_len].to_vec();
+
+			// Always mirror into 2 MiB IOP RAM at `dst`
+			let iop_off = (dst as usize) & (IOP_RAM_SIZE - 1);
+			let iop_len = copy_len.min(IOP_RAM_SIZE - iop_off);
+			if iop_len > 0 {
+				self.iop_ram[iop_off..iop_off + iop_len].copy_from_slice(&payload[..iop_len]);
 			}
-			self.receive_ee_qwords(&qws, ram);
+
+			// Detect SIF system command packet (`cid` in `0x8000_0000..=0x8000_0020`) vs raw RPC data
+			let cid = if payload.len() >= 12 {
+				read_le_u32(&payload, 8)
+			} else {
+				0
+			};
+			let is_sys_cmd = (0x8000_0000..=0x8000_0020).contains(&cid);
+			if is_sys_cmd {
+				self.process_sif_packet(&payload, ram);
+			} else {
+				self.last_send_payload = payload;
+			}
 		}
 		1
+	}
+
+	/// Returns true and clears the pending flag if IOP posted a `SIF0` reply packet to EE RAM.
+	pub const fn take_sif0_irq_pending(&mut self) -> bool {
+		let was = self.sif0_irq_pending;
+		self.sif0_irq_pending = false;
+		was
+	}
+
+	/// Writes a 48-byte `SIF_CMD_REND (0x8000_0008)` completion packet into the EE `SIF0`
+	/// receive buffer (`sys_regs[1]`, `SIF_SYSREG_MAINADDR`) so guest `DMAC 5` handlers process
+	/// the RPC completion natively.
+	fn post_sif0_rend(
+		&mut self,
+		ram: &mut [u8],
+		pkt: &[u8],
+		client_ptr: u32,
+		orig_cid: u32,
+		server_handle: u32,
+	) {
+		let main_addr = self.sys_regs[1];
+		if !(0x0001_0000..0x0200_0000).contains(&(main_addr & 0x01FF_FFFF)) {
+			return;
+		}
+		let pkt_addr = read_le_u32(pkt, 16);
+		let rpc_id = read_le_u32(pkt, 20);
+		let mut rend = [0u8; 48];
+		rend[0..4].copy_from_slice(&48u32.to_le_bytes()); // psize
+		rend[4..8].copy_from_slice(&0u32.to_le_bytes()); // dsize
+		rend[8..12].copy_from_slice(&SIF_CMD_REND.to_le_bytes()); // cid
+		rend[12..16].copy_from_slice(&0u32.to_le_bytes()); // opt
+		rend[16..20].copy_from_slice(&pkt_addr.to_le_bytes());
+		rend[20..24].copy_from_slice(&rpc_id.to_le_bytes());
+		rend[24..28].copy_from_slice(&client_ptr.to_le_bytes());
+		rend[28..32].copy_from_slice(&orig_cid.to_le_bytes());
+		rend[32..36].copy_from_slice(&server_handle.to_le_bytes());
+		write_ram_bytes(ram, main_addr, &rend);
+		self.sif0_irq_pending = true;
+	}
+
+	/// Writes a 24-byte `SIF_CMD_SET_SREG (0x8000_0001)` packet into EE `SIF0` buffer
+	/// (`sys_regs[1]`) so the guest `DMAC 5` handler updates `sreg[index] = value` natively
+	/// (required by `sceSifInitCmd` after IOP reset!).
+	fn post_sif0_set_sreg(&mut self, ram: &mut [u8], index: u32, value: u32) {
+		let main_addr = self.sys_regs[1];
+		if !(0x0001_0000..0x0200_0000).contains(&(main_addr & 0x01FF_FFFF)) {
+			return;
+		}
+		let mut pkt = [0u8; 32];
+		pkt[0..4].copy_from_slice(&24u32.to_le_bytes()); // psize
+		pkt[4..8].copy_from_slice(&0u32.to_le_bytes()); // dsize
+		pkt[8..12].copy_from_slice(&SIF_CMD_SET_SREG.to_le_bytes()); // cid
+		pkt[12..16].copy_from_slice(&0u32.to_le_bytes()); // opt
+		pkt[16..20].copy_from_slice(&index.to_le_bytes());
+		pkt[20..24].copy_from_slice(&value.to_le_bytes());
+		write_ram_bytes(ram, main_addr, &pkt);
+		self.sif0_irq_pending = true;
 	}
 
 	/// Handles a burst of 128-bit quadwords sent over DMAC Channel 6 (`SIF1`, EE -> IOP).
@@ -184,13 +288,52 @@ impl SifState {
 		for qw in qwords {
 			bytes.extend_from_slice(&qw.to_le_bytes());
 		}
+		self.process_sif_packet(&bytes, ram);
+	}
+
+	fn process_sif_packet(&mut self, bytes: &[u8], ram: &mut [u8]) {
 		if bytes.len() < 16 {
 			return;
 		}
-		let cid = read_le_u32(&bytes, 8);
+		let cid = read_le_u32(bytes, 8);
+		if !self.seen_cids.contains(&cid) && self.seen_cids.len() < 32 {
+			self.seen_cids.push(cid);
+		}
 		match cid {
-			SIF_CMD_BIND => self.handle_rpc_bind(&bytes, ram),
-			SIF_CMD_CALL => self.handle_rpc_call(&bytes, ram),
+			SIF_CMD_CHANGE_SADDR => {
+				let addr = read_le_u32(bytes, 16);
+				if (0x0001_0000..0x0200_0000).contains(&(addr & 0x01FF_FFFF)) {
+					self.sys_regs[1] = addr;
+				}
+			}
+			SIF_CMD_INIT => {
+				let addr = read_le_u32(bytes, 16);
+				if (0x0001_0000..0x0200_0000).contains(&(addr & 0x01FF_FFFF)) {
+					self.sys_regs[1] = addr;
+				}
+				// Ensure IOP SUBADDR & RPCINIT are live and acknowledge `sceSifInitCmd` via
+				// `SIF_CMD_SET_SREG(0, 1)` on SIF0 so `while (!sceSifGetSreg(0))` unblocks!
+				if self.sys_regs[0] == 0 {
+					self.sys_regs[0] = 0x0001_0000;
+				}
+				self.sys_regs[2] = 1;
+				self.smflag |= 0x0006_0000;
+				self.post_sif0_set_sreg(ram, 0, 1);
+			}
+			SIF_CMD_SET_SREG => {
+				let idx = read_le_u32(bytes, 16);
+				let val = read_le_u32(bytes, 20);
+				if idx < 4 {
+					self.sys_regs[idx as usize] = val;
+				}
+			}
+			SIF_CMD_RESET => {
+				// IOP rebooted cleanly: keep SMFLAG ready bits raised so sceSifSyncIop completes
+				self.smflag |= 0x0006_0000;
+				self.sys_regs[2] = 1;
+			}
+			SIF_CMD_BIND => self.handle_rpc_bind(bytes, ram),
+			SIF_CMD_CALL => self.handle_rpc_call(bytes, ram),
 			_ => {}
 		}
 	}
@@ -205,12 +348,12 @@ impl SifState {
 		if !self.seen_sids.contains(&sid) && self.seen_sids.len() < 32 {
 			self.seen_sids.push(sid);
 		}
-		// SifRpcClientData_t:
-		//   +0x00 hdr.pkt_addr = 0 (marks RPC complete for sceSifCheckStatRpc)
-		//   +0x1C end_function / +0x20 end_param
-		//   +0x24 server       = synthetic IOP server handle encoding `sid`
+		let server_handle = self.next_server_handle;
+		self.next_server_handle = self.next_server_handle.wrapping_add(0x0100);
+		self.server_handles.insert(server_handle, sid);
 		write_ram_u32(ram, client_ptr, 0);
-		write_ram_u32(ram, client_ptr.wrapping_add(0x24), sid | 0x0000_0001);
+		write_ram_u32(ram, client_ptr.wrapping_add(0x24), server_handle);
+		self.post_sif0_rend(ram, pkt, client_ptr, SIF_CMD_BIND, server_handle);
 		let cphys = (client_ptr & 0x01FF_FFFF) as usize;
 		if cphys + 0x24 <= ram.len() {
 			let end_fn = read_le_u32(ram, cphys + 0x1C);
@@ -226,26 +369,29 @@ impl SifState {
 			return;
 		}
 		self.rpc_calls = self.rpc_calls.saturating_add(1);
-		// SifRpcCallPkt_t layout:
-		//   +28 client, +32 rpc_number, +36 send_size, +40 receive, +44 recv_size, +48 rmode, +52 server
 		let client_ptr = read_le_u32(pkt, 28);
 		let rpc_number = read_le_u32(pkt, 32);
 		let recv_ptr = read_le_u32(pkt, 40);
 		let recv_size = read_le_u32(pkt, 44);
 		let pkt_server = read_le_u32(pkt, 52);
 		let client_phys = (client_ptr & 0x01FF_FFFF) as usize;
-		let sid = if pkt_server != 0 {
-			pkt_server & !1
+		let raw_server = if pkt_server != 0 {
+			pkt_server
 		} else if client_phys + 0x28 <= ram.len() {
-			read_le_u32(ram, client_phys + 0x24) & !1
+			read_le_u32(ram, client_phys + 0x24)
 		} else {
 			0
 		};
+		let sid = self
+			.server_handles
+			.get(&raw_server)
+			.copied()
+			.unwrap_or(raw_server);
 		if sid != 0 && !self.seen_sids.contains(&sid) && self.seen_sids.len() < 32 {
 			self.seen_sids.push(sid);
 		}
-		// Mark RPC complete (`client->hdr.pkt_addr = 0`) so sceSifCheckStatRpc unblocks immediately.
 		write_ram_u32(ram, client_ptr, 0);
+		self.post_sif0_rend(ram, pkt, client_ptr, SIF_CMD_CALL, raw_server);
 		if client_phys + 0x24 <= ram.len() {
 			let end_fn = read_le_u32(ram, client_phys + 0x1C);
 			let end_arg = read_le_u32(ram, client_phys + 0x20);
@@ -254,71 +400,39 @@ impl SifState {
 			}
 		}
 
+		// Prefer the dedicated `sdd[0]` send payload if present, otherwise inline bytes after 64B header.
+		let args = if !self.last_send_payload.is_empty() {
+			std::mem::take(&mut self.last_send_payload)
+		} else if pkt.len() > 64 {
+			pkt[64..].to_vec()
+		} else {
+			Vec::new()
+		};
+
 		match sid {
-			SID_IOPHEAP => {
-				// SifAllocIopHeap (rpc 1): bump-allocate inside 2 MiB IOP RAM
-				if recv_size >= 4 {
-					let ret = if rpc_number == 1 {
-						let addr = self.iop_heap_cursor;
-						self.iop_heap_cursor = self.iop_heap_cursor.wrapping_add(0x0001_0000);
-						addr
-					} else {
-						0
-					};
-					write_ram_u32(ram, recv_ptr, ret);
-				}
-			}
+			SID_IOPHEAP => self.handle_iopheap(rpc_number, &args, recv_ptr, recv_size, ram),
+			SID_LOADFILE => self.handle_loadfile(rpc_number, &args, recv_ptr, recv_size, ram),
 			SID_CDVD_INIT | SID_CDVD_DISKREADY => {
 				if recv_size >= 4 {
-					// Return SCECdComplete (2)
-					write_ram_u32(ram, recv_ptr, 2);
+					write_ram_u32(ram, recv_ptr, 2); // SCECdComplete
 				}
 			}
 			SID_CDVD_SCMD => {
-				// S-Commands: DiskType (0x03 -> 0x14 PS2DVD), ReadClock (0x01), Status (0x0B -> 0x02)
 				if recv_size >= 4 {
 					let val = match rpc_number {
 						0x03 => 0x14, // SCECdPS2DVD
-						0x0B => 0x02, // SCECdStatPause (ready)
+						0x0B => 0x02, // SCECdStatPause
 						_ => 1,
 					};
 					write_ram_u32(ram, recv_ptr, val);
 				}
 			}
-			SID_CDVD_NCMD => {
-				// N-Commands (sceCdRead / sceCdSync): report ready / success
-				if recv_size >= 4 {
-					write_ram_u32(ram, recv_ptr, 1);
-				}
-			}
-			SID_CDVD_SEARCHFILE => {
-				// Search a file path inside the mounted ISO and populate sceCdlFILE struct
-				let path = extract_cstr(pkt, 64);
-				if let Some(size) = self.lookup_disc_file_size(&path)
-					&& recv_size >= 16
-				{
-					write_ram_u32(ram, recv_ptr, 16); // lsn placeholder
-					write_ram_u32(ram, recv_ptr.wrapping_add(4), size);
-				}
-			}
-			SID_FILEIO => {
-				self.handle_fileio(rpc_number, pkt, recv_ptr, recv_size, ram);
-			}
+			SID_CDVD_NCMD => self.handle_cdvd_ncmd(rpc_number, &args, recv_ptr, recv_size, ram),
+			SID_CDVD_SEARCHFILE => self.handle_cdvd_searchfile(&args, recv_ptr, recv_size, ram),
+			SID_FILEIO => self.handle_fileio(rpc_number, &args, recv_ptr, recv_size, ram),
 			SID_PADMAN | SID_PADMAN_OLD => {
-				// Track pad DMA buffer if passed in payload (rpc 6 = padPortOpen)
-				let buf_ptr = read_le_u32(pkt, 76);
-				if (0x0001_0000..0x0200_0000).contains(&buf_ptr)
-					&& !self.pad_dma_buffers.contains(&buf_ptr)
-					&& self.pad_dma_buffers.len() < 4
-				{
-					self.pad_dma_buffers.push(buf_ptr);
-				}
-				if recv_size >= 4 {
-					write_ram_u32(ram, recv_ptr, 1);
-				}
+				self.handle_padman(&args, recv_ptr, recv_size, ram);
 			}
-			// SID_LOADFILE, SID_MCMAN, and other IOP services:
-			// return positive status (1) so RPC clients progress cleanly.
 			_ => {
 				if recv_size >= 4 {
 					write_ram_u32(ram, recv_ptr, 1);
@@ -327,18 +441,169 @@ impl SifState {
 		}
 	}
 
+	fn handle_iopheap(
+		&mut self,
+		rpc_number: u32,
+		args: &[u8],
+		recv_ptr: u32,
+		recv_size: u32,
+		ram: &mut [u8],
+	) {
+		if recv_size < 4 {
+			return;
+		}
+		let ret = if rpc_number == 1 {
+			let req_size = read_le_u32(args, 0).clamp(0x1000, 0x0008_0000);
+			let aligned = (req_size + 0xFF) & !0xFF;
+			let addr = self.iop_heap_cursor;
+			self.iop_heap_cursor = self.iop_heap_cursor.wrapping_add(aligned);
+			if self.iop_heap_cursor >= 0x001E_0000 {
+				self.iop_heap_cursor = 0x0008_0000;
+			}
+			addr
+		} else {
+			0
+		};
+		write_ram_u32(ram, recv_ptr, ret);
+	}
+
+	fn handle_loadfile(
+		&mut self,
+		rpc_number: u32,
+		args: &[u8],
+		recv_ptr: u32,
+		recv_size: u32,
+		ram: &mut [u8],
+	) {
+		if rpc_number == 1 {
+			// SifLoadElf: payload contains path at +8 (or +0); load ELF segments into EE RAM
+			let path = {
+				let p8 = extract_cstr(args, 8);
+				if p8.is_empty() {
+					extract_cstr(args, 0)
+				} else {
+					p8
+				}
+			};
+			let clean = normalize_cdrom_path(&path);
+			if let Some(disc) = &self.disc
+				&& let Ok(bytes) = disc.read_file(&clean, 32 * 1024 * 1024)
+				&& let Ok(elf) = ElfImage::parse(&bytes)
+			{
+				for seg in &elf.segments {
+					let base = (seg.vaddr & 0x01FF_FFFF) as usize;
+					let end = base.saturating_add(seg.data.len()).min(ram.len());
+					if base < ram.len() {
+						ram[base..end].copy_from_slice(&seg.data[..end - base]);
+					}
+				}
+				self.disc_reads = self.disc_reads.saturating_add(1);
+				if recv_size >= 8 {
+					write_ram_u32(ram, recv_ptr, elf.entry);
+					write_ram_u32(ram, recv_ptr.wrapping_add(4), 0);
+				}
+				return;
+			}
+			if recv_size >= 4 {
+				write_ram_u32(ram, recv_ptr, 0);
+			}
+		} else {
+			// SifLoadModule / SifLoadModuleBuffer: return positive synthetic module ID
+			let id = self.next_mod_id;
+			self.next_mod_id = self.next_mod_id.saturating_add(1);
+			if recv_size >= 4 {
+				write_ram_u32(ram, recv_ptr, id);
+			}
+			if recv_size >= 8 {
+				write_ram_u32(ram, recv_ptr.wrapping_add(4), 0);
+			}
+		}
+	}
+
+	fn handle_padman(&mut self, args: &[u8], recv_ptr: u32, recv_size: u32, ram: &mut [u8]) {
+		// Scan `padPortOpen` payload words for a 64-byte-aligned EE RAM DMA buffer pointer
+		for off in (0..args.len().min(32)).step_by(4) {
+			let ptr = read_le_u32(args, off);
+			if (0x0001_0000..0x0200_0000).contains(&ptr)
+				&& ptr.trailing_zeros() >= 6
+				&& !self.pad_dma_buffers.contains(&ptr)
+				&& self.pad_dma_buffers.len() < 4
+			{
+				self.pad_dma_buffers.push(ptr);
+				break;
+			}
+		}
+		if recv_size >= 4 {
+			write_ram_u32(ram, recv_ptr, 1);
+		}
+	}
+
+	fn handle_cdvd_ncmd(
+		&mut self,
+		rpc_number: u32,
+		args: &[u8],
+		recv_ptr: u32,
+		recv_size: u32,
+		ram: &mut [u8],
+	) {
+		if matches!(rpc_number, 1 | 0x0E) && args.len() >= 12 {
+			let lsn = read_le_u32(args, 0);
+			let sectors = read_le_u32(args, 4).min(4096);
+			let dst_ptr = read_le_u32(args, 8);
+			let phys = (dst_ptr & 0x01FF_FFFF) as usize;
+			let byte_len = (sectors as usize).saturating_mul(2048);
+			if let Some(disc) = &self.disc
+				&& phys < ram.len()
+				&& byte_len > 0
+			{
+				let end = phys.saturating_add(byte_len).min(ram.len());
+				if disc.read_sectors(lsn, sectors, &mut ram[phys..end]).is_ok() {
+					self.disc_reads = self.disc_reads.saturating_add(1);
+				}
+			}
+		}
+		if recv_size >= 4 {
+			write_ram_u32(ram, recv_ptr, 1);
+		}
+	}
+
+	fn handle_cdvd_searchfile(&self, args: &[u8], recv_ptr: u32, recv_size: u32, ram: &mut [u8]) {
+		// In `CDVDFSV`, filename starts at offset 0 (or +36 in older search structs)
+		let path = {
+			let p0 = extract_cstr(args, 0);
+			if p0.is_empty() {
+				extract_cstr(args, 36)
+			} else {
+				p0
+			}
+		};
+		if let Some((lsn, size)) = self.locate_disc_file(&path)
+			&& recv_size >= 8
+		{
+			write_ram_u32(ram, recv_ptr, lsn);
+			write_ram_u32(ram, recv_ptr.wrapping_add(4), size);
+			if recv_size >= 24 {
+				let name_bytes = path.as_bytes();
+				let n = name_bytes.len().min(15);
+				let mut padded = [0u8; 16];
+				padded[..n].copy_from_slice(&name_bytes[..n]);
+				write_ram_bytes(ram, recv_ptr.wrapping_add(8), &padded);
+			}
+		}
+	}
+
 	fn handle_fileio(
 		&mut self,
 		rpc_number: u32,
-		pkt: &[u8],
+		args: &[u8],
 		recv_ptr: u32,
 		recv_size: u32,
 		ram: &mut [u8],
 	) {
 		match rpc_number {
 			0 => {
-				// fioOpen
-				let path = extract_cstr(pkt, 68);
+				// fioOpen: +0 mode: i32, +4 path: cstr
+				let path = extract_cstr(args, 4);
 				let clean = normalize_cdrom_path(&path);
 				let fd = if let Some(disc) = &self.disc
 					&& let Ok(data) = disc.read_file(&clean, 32 * 1024 * 1024)
@@ -363,20 +628,20 @@ impl SifState {
 				}
 			}
 			1 => {
-				// fioClose
+				// fioClose: +0 fd
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 fd is signed i32")]
-				let fd = read_le_u32(pkt, 64) as i32;
+				let fd = read_le_u32(args, 0) as i32;
 				self.open_files.remove(&fd);
 				if recv_size >= 4 {
 					write_ram_u32(ram, recv_ptr, 0);
 				}
 			}
 			2 => {
-				// fioRead
+				// fioRead: +0 fd, +4 dst_ptr, +8 size
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 fd is signed i32")]
-				let fd = read_le_u32(pkt, 64) as i32;
-				let dst = read_le_u32(pkt, 68);
-				let len = read_le_u32(pkt, 72) as usize;
+				let fd = read_le_u32(args, 0) as i32;
+				let dst = read_le_u32(args, 4);
+				let len = read_le_u32(args, 8) as usize;
 				let mut n = 0usize;
 				if let Some(file) = self.open_files.get_mut(&fd) {
 					let avail = file.bytes.len().saturating_sub(file.cursor);
@@ -392,6 +657,38 @@ impl SifState {
 					write_ram_u32(ram, recv_ptr, n as u32);
 				}
 			}
+			3 => {
+				// fioWrite: +8 size -> report written bytes cleanly
+				let len = read_le_u32(args, 8);
+				if recv_size >= 4 {
+					write_ram_u32(ram, recv_ptr, len);
+				}
+			}
+			4 => {
+				// fioLseek: +0 fd, +4 offset, +8 whence
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 fd and offset are signed")]
+				let fd = read_le_u32(args, 0) as i32;
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 lseek offset is signed")]
+				let off = read_le_u32(args, 4) as i32;
+				let whence = read_le_u32(args, 8);
+				let pos = if let Some(file) = self.open_files.get_mut(&fd) {
+					let base = match whence {
+						1 => i64::try_from(file.cursor).unwrap_or(0),
+						2 => i64::try_from(file.bytes.len()).unwrap_or(0),
+						_ => 0,
+					};
+					let next = base.saturating_add(i64::from(off)).max(0);
+					file.cursor = usize::try_from(next)
+						.unwrap_or(file.bytes.len())
+						.min(file.bytes.len());
+					u32::try_from(file.cursor).unwrap_or(0)
+				} else {
+					0xFFFF_FFFF
+				};
+				if recv_size >= 4 {
+					write_ram_u32(ram, recv_ptr, pos);
+				}
+			}
 			_ => {
 				if recv_size >= 4 {
 					write_ram_u32(ram, recv_ptr, 0);
@@ -402,10 +699,6 @@ impl SifState {
 
 	/// Injects live `DualShock 2` button and analog stick bytes into the registered `PADMAN` DMA
 	/// buffer in EE RAM for `port` (`0..4`).
-	///
-	/// Writes the standard 32-byte PS2 `padButtonStatus` layout (status `0x00`, mode `0x79`,
-	/// active-low buttons, right stick, left stick, analog pressures) into both double-buffer
-	/// slots (`+0` and `+128`) so `libpad` and `libpad2` always read fresh controller input.
 	pub fn write_pad_state(&self, ram: &mut [u8], port: usize, ds2: DualShock2State) {
 		let Some(&buf_addr) = self.pad_dma_buffers.get(port) else {
 			return;
@@ -422,16 +715,14 @@ impl SifState {
 		packet[7] = ds2.ly;
 		packet[18] = ds2.l2_pressure;
 		packet[19] = ds2.r2_pressure;
-		// Populate both 128-byte libpad DMA double-buffer slots
 		write_ram_bytes(ram, buf_addr, &packet);
 		write_ram_bytes(ram, buf_addr.wrapping_add(128), &packet);
 	}
 
-	fn lookup_disc_file_size(&self, raw_path: &str) -> Option<u32> {
+	fn locate_disc_file(&self, raw_path: &str) -> Option<(u32, u32)> {
 		let disc = self.disc.as_ref()?;
 		let clean = normalize_cdrom_path(raw_path);
-		let bytes = disc.read_file(&clean, 32 * 1024 * 1024).ok()?;
-		u32::try_from(bytes.len()).ok()
+		disc.locate_file(&clean).ok()
 	}
 }
 
@@ -543,5 +834,34 @@ mod tests {
 			assert_eq!(ram[slot + 18], 180);
 			assert_eq!(ram[slot + 19], 240);
 		}
+	}
+
+	#[test]
+	fn sif_set_dma_two_descriptor_rpc_passes_send_payload_to_iopheap() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 32 * 1024 * 1024];
+		// sdd[0]: send_buf at 0x0010_0000 containing requested size 0x4000
+		write_ram_u32(&mut ram, 0x0010_0000, 0x4000);
+		// sdd[1]: SifRpcCallPkt_t at 0x0010_0100 calling SID_IOPHEAP rpc 1 (alloc) -> recv at 0x0010_0200
+		write_ram_u32(&mut ram, 0x0010_0108, SIF_CMD_CALL);
+		write_ram_u32(&mut ram, 0x0010_011C, 0x0010_0300); // client
+		write_ram_u32(&mut ram, 0x0010_0120, 1); // rpc_number = 1 (alloc)
+		write_ram_u32(&mut ram, 0x0010_0124, 4); // send_size
+		write_ram_u32(&mut ram, 0x0010_0128, 0x0010_0200); // receive
+		write_ram_u32(&mut ram, 0x0010_012C, 4); // recv_size
+		write_ram_u32(&mut ram, 0x0010_0134, SID_IOPHEAP); // server (direct SID or bound handle)
+		// Descriptor array at 0x0010_0400 (2 descriptors)
+		write_ram_u32(&mut ram, 0x0010_0400, 0x0010_0000); // src0
+		write_ram_u32(&mut ram, 0x0010_0404, 0x0002_0000); // dst0 (IOP RAM)
+		write_ram_u32(&mut ram, 0x0010_0408, 16); // size0
+		write_ram_u32(&mut ram, 0x0010_0410, 0x0010_0100); // src1
+		write_ram_u32(&mut ram, 0x0010_0414, 0x0001_0000); // dst1
+		write_ram_u32(&mut ram, 0x0010_0418, 64); // size1
+
+		sif.execute_sif_set_dma(0x0010_0400, 2, &mut ram);
+		assert_eq!(sif.rpc_calls, 1);
+		let alloc_ptr = read_le_u32(&ram, 0x0010_0200);
+		assert_eq!(alloc_ptr, 0x0008_0000);
+		assert_eq!(read_le_u32(&sif.iop_ram, 0x0002_0000), 0x4000);
 	}
 }
