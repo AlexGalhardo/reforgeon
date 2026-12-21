@@ -11,7 +11,8 @@ This workflow applies to **every** coding session that touches Rust code, `Cargo
 1. Read `AGENTS.md` and `.agents/rules/rust.md`.
 2. Load `.agents/skills/rust-best-practices/SKILL.md` (source: `https://github.com/morganlinton/BeautifulRust`, MIT).
 3. Load `.agents/skills/rust-review/SKILL.md` (source: `https://github.com/morganlinton/BeautifulRust`, MIT).
-4. Keep `.agents/skills/rust-best-practices/references/` available for deeper API, ownership, error-design, and style questions:
+4. Check `development/runtime-issues/LATEST_ISSUES.md` (per `.agents/workflows/runtime-triage.md`) for open runtime crashes, panics, or performance drops to triage before starting new feature work, and re-check it during the session after running any compiled game binary.
+5. Keep `.agents/skills/rust-best-practices/references/` available for deeper API, ownership, error-design, and style questions:
    - `rust-api-guidelines.md`
    - `effective-rust.md`
    - `rust-design-patterns.md`

@@ -4,7 +4,7 @@ Read `AGENTS.md` first; it is the source of truth. This file only adds what is s
 
 ## Mandatory session-start skills
 
-At the start of every session, load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (see `.agents/workflows/rust-session.md`), and apply them throughout all Rust development and review work.
+At the start of every session, load `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (see `.agents/workflows/rust-session.md`), check `development/runtime-issues/LATEST_ISSUES.md` (see `.agents/workflows/runtime-triage.md`) for open crashes or performance issues, and apply them throughout all Rust development and review work.
 
 ## Agent types
 

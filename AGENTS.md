@@ -34,8 +34,8 @@ Layering: `reforgeon-app` and `reforgeon-cli` depend only on `reforgeon-core`; `
 
 Every coding agent working in this repository MUST load and apply the BeautifulRust skills at the start of every session and continuously while writing, refactoring, or reviewing Rust code:
 
-1. **Session start (always first):** Read `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (and follow `.agents/workflows/rust-session.md`) before designing or editing any `.rs` or `Cargo.toml` file.
-2. **During development:** Follow `rust-best-practices` (plus its digests under `.agents/skills/rust-best-practices/references/`) alongside `.agents/rules/rust.md`. Where project rules in `.agents/rules/rust.md` are stricter (e.g., `#![forbid(unsafe_code)]`, hard tabs, typed `RF-<AREA>-NNN` errors, no `unwrap`/`expect` on external data), project rules win.
+1. **Session start (always first):** Read `.agents/skills/rust-best-practices/SKILL.md` and `.agents/skills/rust-review/SKILL.md` (and follow `.agents/workflows/rust-session.md`) before designing or editing any `.rs` or `Cargo.toml` file. Also check `development/runtime-issues/LATEST_ISSUES.md` per `.agents/workflows/runtime-triage.md` for any open game crashes or performance regressions to fix first.
+2. **During development:** Follow `rust-best-practices` (plus its digests under `.agents/skills/rust-best-practices/references/`) alongside `.agents/rules/rust.md`. After any game run or smoke test, re-check `development/runtime-issues/LATEST_ISSUES.md` and resolve captured crashes or FPS drops. Where project rules in `.agents/rules/rust.md` are stricter (e.g., `#![forbid(unsafe_code)]`, hard tabs, typed `RF-<AREA>-NNN` errors, no `unwrap`/`expect` on external data), project rules win.
 3. **Before every hand-off or review:** Run a self-review pass using `.agents/skills/rust-review/SKILL.md` on the diff and fix all `Must fix` and `Should fix` items before claiming completion.
 
 ## Commands
