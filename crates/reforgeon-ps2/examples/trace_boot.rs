@@ -71,8 +71,16 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		.map(|s| format!("0x{s:08X}"))
 		.collect();
 
+	let mut top: Vec<(u32, u64)> = hot_pcs.into_iter().collect();
+	top.sort_by_key(|a| std::cmp::Reverse(a.1));
+	top.truncate(4);
+	let hot_desc: Vec<String> = top
+		.into_iter()
+		.map(|(pc, cnt)| format!("0x{pc:08X}({cnt}x:{:?})", decode(machine.ee.read_u32(pc))))
+		.collect();
+
 	println!(
-		"{label}\n  entry=0x{:08X} pc=0x{:08X} steps={steps} halt={halted} v0=0x{:08X} v1=0x{:08X} a0=0x{:08X} ra=0x{:08X}\n  dma_gif={} dma_sif={} gif_qw={} gs_prims={} vram={} sif_rpc={} disc_reads={} sids=[{}]\n  syscalls=[{}]",
+		"{label}\n  entry=0x{:08X} pc=0x{:08X} steps={steps} halt={halted} v0=0x{:08X} v1=0x{:08X} a0=0x{:08X} ra=0x{:08X}\n  dma_gif={} dma_sif={} gif_qw={} gs_prims={} vram={} sif_rpc={} disc_reads={} sids=[{}]\n  hot=[{}]\n  syscalls=[{}]",
 		elf.entry,
 		machine.ee.pc,
 		machine.ee.gpr_u32(2),
@@ -87,6 +95,7 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		machine.ee.sif.rpc_binds + machine.ee.sif.rpc_calls,
 		machine.ee.sif.disc_reads,
 		sids.join(","),
+		hot_desc.join(", "),
 		sys_list.join(", ")
 	);
 }

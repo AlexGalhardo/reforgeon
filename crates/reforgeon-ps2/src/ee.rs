@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::dmac::DmacState;
+use crate::dmac::{DmaTargets, DmacState};
 use crate::elf::ElfImage;
 use crate::gs::GsState;
 use crate::r5900::{Instr, decode};
 use crate::sif::SifState;
+use crate::vif::Vif1State;
+use crate::vu::Vu1State;
 
 /// Size of PlayStation 2 Emotion Engine main RAM (32 MiB).
 pub const EE_RAM_SIZE: usize = 32 * 1024 * 1024;
@@ -22,7 +24,8 @@ pub enum StepOutcome {
 	Halt,
 }
 
-/// Thread control block tracked by the clean-room PS2 Kernel HLE.
+/// Thread control block tracked by the clean-room PS2 Kernel HLE with saved register context
+/// for cooperative multi-thread switching (`StartThread` / `SleepThread` / `RotateThreadReadyQueue`).
 #[derive(Debug, Clone)]
 pub struct HleThread {
 	pub id: i32,
@@ -31,6 +34,11 @@ pub struct HleThread {
 	pub gp: u32,
 	pub priority: i32,
 	pub active: bool,
+	pub sleeping: bool,
+	pub pc: u32,
+	pub gpr: [u128; 32],
+	pub hi: u64,
+	pub lo: u64,
 }
 
 /// Semaphore tracked by the clean-room PS2 Kernel HLE.
@@ -85,6 +93,11 @@ impl KernelHle {
 				gp: 0,
 				priority: 64,
 				active: true,
+				sleeping: false,
+				pc: 0,
+				gpr: [0; 32],
+				hi: 0,
+				lo: 0,
 			},
 		);
 		Self {
@@ -195,6 +208,11 @@ impl KernelHle {
 					reason = "PS2 thread priority is signed i32"
 				)]
 				let prio = ee.read_u32(param_addr.wrapping_add(20)) as i32;
+				let mut init_gpr = [0u128; 32];
+				let sp = stack.wrapping_add(stack_sz) & !0x0F;
+				init_gpr[28] = u128::from(gp);
+				init_gpr[29] = u128::from(if sp >= 0x0001_0000 { sp } else { 0x01FE_0000 });
+				init_gpr[31] = u128::from(0x0000_0FF4u32); // ExitThread return sentinel
 				self.threads.insert(
 					tid,
 					HleThread {
@@ -204,19 +222,80 @@ impl KernelHle {
 						gp,
 						priority: prio,
 						active: false,
+						sleeping: false,
+						pc: entry,
+						gpr: init_gpr,
+						hi: 0,
+						lo: 0,
 					},
 				);
 				#[allow(clippy::cast_sign_loss, reason = "positive thread id")]
 				ee.set_gpr_u32(2, tid as u32);
 				StepOutcome::Continue
 			}
+			0x21 => {
+				// DeleteThread
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
+				let tid = ee.gpr_u32(4) as i32;
+				if tid != self.current_thread {
+					self.threads.remove(&tid);
+				}
+				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
 			0x22 => {
-				// StartThread
+				// StartThread(tid, arg)
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
+				let tid = ee.gpr_u32(4) as i32;
+				let arg = ee.gpr_u32(5);
+				if let Some(t) = self.threads.get_mut(&tid) {
+					t.active = true;
+					t.sleeping = false;
+					t.pc = t.entry;
+					t.gpr[4] = u128::from(arg);
+				}
+				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
+			0x23 | 0x24 => {
+				// ExitThread / ExitDeleteThread
+				if let Some(cur) = self.threads.get_mut(&self.current_thread) {
+					cur.active = false;
+				}
+				self.switch_to_ready_thread(ee);
+				StepOutcome::Continue
+			}
+			0x25 => {
+				// TerminateThread
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
 				let tid = ee.gpr_u32(4) as i32;
 				if let Some(t) = self.threads.get_mut(&tid) {
-					t.active = true;
+					t.active = false;
 				}
+				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
+			0x29 => {
+				// ChangeThreadPriority(tid, prio)
+				#[allow(
+					clippy::cast_possible_wrap,
+					reason = "PS2 thread id and priority are i32"
+				)]
+				let tid = ee.gpr_u32(4) as i32;
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 priority is i32")]
+				let prio = ee.gpr_u32(5) as i32;
+				let old = self.threads.get_mut(&tid).map_or(64, |t| {
+					let prev = t.priority;
+					t.priority = prio;
+					prev
+				});
+				#[allow(clippy::cast_sign_loss, reason = "priority returned in $v0")]
+				ee.set_gpr_u32(2, old as u32);
+				StepOutcome::Continue
+			}
+			0x2B => {
+				// RotateThreadReadyQueue
+				self.switch_to_ready_thread(ee);
 				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
@@ -224,6 +303,36 @@ impl KernelHle {
 				// GetThreadId
 				#[allow(clippy::cast_sign_loss, reason = "positive thread id")]
 				ee.set_gpr_u32(2, self.current_thread as u32);
+				StepOutcome::Continue
+			}
+			0x30 => {
+				// ReferThreadStatus(tid, status_ptr)
+				let ptr = ee.gpr_u32(5);
+				if ptr >= 0x0001_0000 {
+					ee.write_u32(ptr, 1); // THS_RUN
+				}
+				ee.set_gpr_u32(2, 1);
+				StepOutcome::Continue
+			}
+			0x32 => {
+				// SleepThread: switch to another ready thread if available
+				if self.has_other_ready_thread() {
+					if let Some(cur) = self.threads.get_mut(&self.current_thread) {
+						cur.sleeping = true;
+					}
+					self.switch_to_ready_thread(ee);
+				}
+				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
+			0x33 => {
+				// WakeupThread(tid)
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
+				let tid = ee.gpr_u32(4) as i32;
+				if let Some(t) = self.threads.get_mut(&tid) {
+					t.sleeping = false;
+				}
+				ee.set_gpr_u32(2, 1);
 				StepOutcome::Continue
 			}
 			0x3C => {
@@ -364,6 +473,11 @@ impl KernelHle {
 				let len = ee.gpr_u32(5);
 				let id = ee.sif.execute_sif_set_dma(sdd, len, &mut ee.ram);
 				ee.set_gpr_u32(2, id);
+				// Invoke any registered SifRpcClientData_t.end_function callbacks cleanly
+				let cbs = std::mem::take(&mut ee.sif.pending_callbacks);
+				for (func, arg) in cbs {
+					ee.invoke_callback(func, arg, 0);
+				}
 				StepOutcome::Continue
 			}
 			0x78 => {
@@ -417,6 +531,43 @@ impl KernelHle {
 			}
 		}
 	}
+
+	fn has_other_ready_thread(&self) -> bool {
+		self.threads
+			.values()
+			.any(|t| t.id != self.current_thread && t.active && !t.sleeping && t.pc >= 0x0001_0000)
+	}
+
+	/// Cooperatively switches `ee` to the next active non-sleeping thread (round-robin).
+	pub fn switch_to_ready_thread(&mut self, ee: &mut EeState) {
+		let next_id = self
+			.threads
+			.values()
+			.find(|t| t.id > self.current_thread && t.active && !t.sleeping && t.pc >= 0x0001_0000)
+			.or_else(|| {
+				self.threads.values().find(|t| {
+					t.id != self.current_thread && t.active && !t.sleeping && t.pc >= 0x0001_0000
+				})
+			})
+			.map(|t| t.id);
+
+		let Some(target_id) = next_id else {
+			return;
+		};
+		if let Some(cur) = self.threads.get_mut(&self.current_thread) {
+			cur.pc = ee.pc;
+			cur.gpr = ee.gpr;
+			cur.hi = ee.hi;
+			cur.lo = ee.lo;
+		}
+		if let Some(next) = self.threads.get(&target_id) {
+			ee.pc = next.pc;
+			ee.gpr = next.gpr;
+			ee.hi = next.hi;
+			ee.lo = next.lo;
+			self.current_thread = target_id;
+		}
+	}
 }
 
 /// Complete PlayStation 2 Emotion Engine state with tightly-coupled MMIO (`DMAC`, `GS`, `SIF`).
@@ -441,6 +592,8 @@ pub struct EeState {
 	pub intc_mask: u32,
 	pub kernel: KernelHle,
 	pub dmac: DmacState,
+	pub vif1: Vif1State,
+	pub vu1: Vu1State,
 	pub gs: GsState,
 	pub sif: SifState,
 }
@@ -477,6 +630,8 @@ impl EeState {
 			intc_mask: 0,
 			kernel: KernelHle::new(),
 			dmac: DmacState::new(),
+			vif1: Vif1State::new(),
+			vu1: Vu1State::new(),
 			gs: GsState::default(),
 			sif: SifState::new(),
 		};
@@ -514,6 +669,10 @@ impl EeState {
 		for h in handlers {
 			self.invoke_callback(h.func, h.cause, h.arg);
 		}
+		// Cooperatively rotate between active EE threads once per VSync
+		let mut kernel = std::mem::take(&mut self.kernel);
+		kernel.switch_to_ready_thread(self);
+		self.kernel = kernel;
 	}
 
 	/// Safely invokes a guest interrupt callback (`func(cause, arg)`) on an isolated kernel
@@ -707,12 +866,21 @@ impl EeState {
 			if let Some(ch) = self.dmac.write_u32(phys, val) {
 				self.dmac.execute_channel(
 					ch,
-					&mut self.ram,
-					&self.scratchpad,
-					&mut self.gs,
-					&mut self.sif,
+					&mut DmaTargets {
+						ram: &mut self.ram,
+						scratchpad: &self.scratchpad,
+						vif1: &mut self.vif1,
+						vu1: &mut self.vu1,
+						gs: &mut self.gs,
+						sif: &mut self.sif,
+					},
 				);
 			}
+			return;
+		}
+		if phys == 0x1000_5000 {
+			// Direct VIF1 FIFO 32-bit word write
+			self.vif1.write_word(val, &mut self.vu1, &mut self.gs);
 			return;
 		}
 		if (0x1000_F200..=0x1000_F260).contains(&phys) {
@@ -753,6 +921,11 @@ impl EeState {
 
 	pub fn write_u128(&mut self, addr: u32, val: u128) {
 		let phys = addr & 0x1FFF_FFF0;
+		if phys == 0x1000_5000 {
+			// Direct VIF1 FIFO 128-bit quadword write
+			self.vif1.write_qword(val, &mut self.vu1, &mut self.gs);
+			return;
+		}
 		if phys == 0x1000_6000 {
 			// Direct GIF FIFO write
 			self.gs.write_gif_qword(val);
@@ -768,6 +941,15 @@ impl EeState {
 
 	/// Executes one instruction at `self.pc` (including delay slot for branches/jumps).
 	pub fn step(&mut self) -> StepOutcome {
+		if self.pc == 0x0000_0FF4 {
+			let mut kernel = std::mem::take(&mut self.kernel);
+			if let Some(cur) = kernel.threads.get_mut(&kernel.current_thread) {
+				cur.active = false;
+			}
+			kernel.switch_to_ready_thread(self);
+			self.kernel = kernel;
+			return StepOutcome::Continue;
+		}
 		let pc = self.pc;
 		let word = self.read_u32(pc);
 		let instr = decode(word);

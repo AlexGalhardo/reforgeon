@@ -7,6 +7,8 @@
 
 use crate::gs::GsState;
 use crate::sif::SifState;
+use crate::vif::Vif1State;
+use crate::vu::Vu1State;
 
 /// Maximum quadwords transferred in one DMA kick (guards against cyclic guest chains).
 const MAX_QWORDS_PER_KICK: usize = 65_536;
@@ -24,6 +26,16 @@ pub struct DmaChannel {
 	pub asr1: u32,
 }
 
+/// Mutable hardware targets passed to [`DmacState::execute_channel`].
+pub struct DmaTargets<'a> {
+	pub ram: &'a mut [u8],
+	pub scratchpad: &'a [u8],
+	pub vif1: &'a mut Vif1State,
+	pub vu1: &'a mut Vu1State,
+	pub gs: &'a mut GsState,
+	pub sif: &'a mut SifState,
+}
+
 /// All 10 Emotion Engine DMA channels + global DMAC control/status registers.
 #[derive(Debug, Clone)]
 pub struct DmacState {
@@ -31,6 +43,7 @@ pub struct DmacState {
 	pub d_ctrl: u32,
 	pub d_stat: u32,
 	pub d_pcr: u32,
+	pub vif1_transfers: u64,
 	pub gif_transfers: u64,
 	pub sif_transfers: u64,
 }
@@ -49,6 +62,7 @@ impl DmacState {
 			d_ctrl: 1,
 			d_stat: 0,
 			d_pcr: 0,
+			vif1_transfers: 0,
 			gif_transfers: 0,
 			sif_transfers: 0,
 		}
@@ -130,15 +144,8 @@ impl DmacState {
 	}
 
 	/// Executes a kicked DMA channel against EE `ram` / `scratchpad`, dispatching quadwords to
-	/// `gs` (Channel 2 GIF) or `sif` (Channel 6 SIF1).
-	pub fn execute_channel(
-		&mut self,
-		ch: usize,
-		ram: &mut [u8],
-		scratchpad: &[u8],
-		gs: &mut GsState,
-		sif: &mut SifState,
-	) {
+	/// `vif1` + `vu1` (Channel 1 VIF1), `gs` (Channel 2 GIF), or `sif` (Channel 6 SIF1).
+	pub fn execute_channel(&mut self, ch: usize, targets: &mut DmaTargets<'_>) {
 		if ch >= self.channels.len() {
 			return;
 		}
@@ -146,19 +153,48 @@ impl DmacState {
 		let tte = ((self.channels[ch].chcr >> 6) & 1) != 0;
 
 		match ch {
+			1 => {
+				self.vif1_transfers = self.vif1_transfers.saturating_add(1);
+				let mut qws = Vec::new();
+				self.collect_source_qwords(
+					ch,
+					mode,
+					tte,
+					targets.ram,
+					targets.scratchpad,
+					&mut qws,
+				);
+				for qw in qws {
+					targets.vif1.write_qword(qw, targets.vu1, targets.gs);
+				}
+			}
 			2 => {
 				self.gif_transfers = self.gif_transfers.saturating_add(1);
 				let mut qws = Vec::new();
-				self.collect_source_qwords(ch, mode, tte, ram, scratchpad, &mut qws);
+				self.collect_source_qwords(
+					ch,
+					mode,
+					tte,
+					targets.ram,
+					targets.scratchpad,
+					&mut qws,
+				);
 				for qw in qws {
-					gs.write_gif_qword(qw);
+					targets.gs.write_gif_qword(qw);
 				}
 			}
 			6 => {
 				self.sif_transfers = self.sif_transfers.saturating_add(1);
 				let mut qws = Vec::new();
-				self.collect_source_qwords(ch, mode, tte, ram, scratchpad, &mut qws);
-				sif.receive_ee_qwords(&qws, ram);
+				self.collect_source_qwords(
+					ch,
+					mode,
+					tte,
+					targets.ram,
+					targets.scratchpad,
+					&mut qws,
+				);
+				targets.sif.receive_ee_qwords(&qws, targets.ram);
 			}
 			_ => {}
 		}
@@ -296,6 +332,8 @@ mod tests {
 		let mut ram = vec![0u8; 32 * 1024 * 1024];
 		let spr = [0u8; 16 * 1024];
 		let mut dmac = DmacState::new();
+		let mut vif1 = Vif1State::new();
+		let mut vu1 = Vu1State::new();
 		let mut gs = GsState::new(64, 64);
 		let mut sif = SifState::new();
 
@@ -315,7 +353,17 @@ mod tests {
 		assert!(dmac.write_u32(0x1000_A030, 0x0010_0000).is_none()); // D2_TADR
 		let kicked = dmac.write_u32(0x1000_A000, 0x0000_0105); // Chain mode + STR=1
 		assert_eq!(kicked, Some(2));
-		dmac.execute_channel(2, &mut ram, &spr, &mut gs, &mut sif);
+		dmac.execute_channel(
+			2,
+			&mut DmaTargets {
+				ram: &mut ram,
+				scratchpad: &spr,
+				vif1: &mut vif1,
+				vu1: &mut vu1,
+				gs: &mut gs,
+				sif: &mut sif,
+			},
+		);
 
 		assert_eq!(dmac.gif_transfers, 1);
 		assert_eq!(gs.primitives_drawn, 1);
