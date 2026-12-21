@@ -427,10 +427,10 @@ class Script(unittest.TestCase):
 			self.assertIn(needle, info)
 		self.assertTrue(cs.contains_statement(info, cs.canonical_statement()))
 
-	def test_script_is_not_used_by_the_release_workflow(self):
+	def test_script_is_used_by_the_release_workflow(self):
 		release = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-		for word in ("setup.exe", "build_installer", "verify_installer", "reforgeon.iss"):
-			self.assertNotIn(word, release)
+		for word in ("setup.exe", "build_installer.py", "verify_installer.py"):
+			self.assertIn(word, release)
 
 
 if __name__ == "__main__":

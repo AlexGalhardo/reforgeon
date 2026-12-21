@@ -75,10 +75,15 @@ jobs:
         run: |
           python -I tools/release/package_windows.py --version "$VERSION" --target-dir target/release --out dist/
           python -I tools/release/check_content.py "dist/reforgeon-$VERSION-windows-x64-portable.zip"
+      - name: Build and verify the Windows Inno Setup installer
+        shell: bash
+        run: |
+          python -I tools/release/build_installer.py build --zip "dist/reforgeon-$VERSION-windows-x64-portable.zip" --work "$RUNNER_TEMP/installer-work" --out dist/
+          python -I tools/release/verify_installer.py --setup "dist/reforgeon-$VERSION-windows-x64-setup.exe" --payload "$RUNNER_TEMP/installer-work/payload/reforgeon-$VERSION" --work "$RUNNER_TEMP/installer-verify"
       - name: Record the hashes of what the build produced
         shell: bash
         run: |
-          python -I tools/release/write_checksums.py "dist/reforgeon-$VERSION-windows-x64-portable.zip" dist/SBOM.cdx.json --out dist/build.sha256
+          python -I tools/release/write_checksums.py "dist/reforgeon-$VERSION-windows-x64-setup.exe" "dist/reforgeon-$VERSION-windows-x64-portable.zip" dist/SBOM.cdx.json --out dist/build.sha256
           python -I tools/release/verify_checksums.py dist/build.sha256
       - name: Upload the build output for the later jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -102,10 +107,12 @@ jobs:
         with:
           name: release-build
           path: dist
-      - name: Attest the provenance of the portable archive (not a signature)
+      - name: Attest the provenance of the portable archive and installer (not a signature)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/reforgeon-*-portable.zip
+          subject-path: |
+            dist/reforgeon-*-portable.zip
+            dist/reforgeon-*-windows-x64-setup.exe
 
   publish:
     name: publish (draft only)
@@ -148,7 +155,7 @@ jobs:
         run: python -I tools/release/notes.py --version "$VERSION" --dist dist/ --provenance "$PROVENANCE" --out dist/RELEASE_NOTES.md
       - name: Checksums over the final files
         run: |
-          python -I tools/release/write_checksums.py "dist/reforgeon-$VERSION-windows-x64-portable.zip" dist/SBOM.cdx.json dist/RELEASE_NOTES.md --out dist/SHA256SUMS
+          python -I tools/release/write_checksums.py "dist/reforgeon-$VERSION-windows-x64-setup.exe" "dist/reforgeon-$VERSION-windows-x64-portable.zip" dist/SBOM.cdx.json dist/RELEASE_NOTES.md --out dist/SHA256SUMS
           python -I tools/release/verify_checksums.py dist/SHA256SUMS
           cd dist && sha256sum --check SHA256SUMS
       - name: Create the draft release
@@ -156,11 +163,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file dist/RELEASE_NOTES.md \
-            "dist/reforgeon-$VERSION-windows-x64-portable.zip" dist/SBOM.cdx.json dist/RELEASE_NOTES.md dist/SHA256SUMS
+            "dist/reforgeon-$VERSION-windows-x64-setup.exe" "dist/reforgeon-$VERSION-windows-x64-portable.zip" dist/SBOM.cdx.json dist/RELEASE_NOTES.md dist/SHA256SUMS
       - name: The release is a draft with the expected files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view "$TAG" --json tagName,isDraft,assets > release-view.json
           python -I tools/release/verify_draft.py release-view.json --tag "$TAG" \
-            --asset "reforgeon-$VERSION-windows-x64-portable.zip" --asset SBOM.cdx.json --asset RELEASE_NOTES.md --asset SHA256SUMS
+            --asset "reforgeon-$VERSION-windows-x64-setup.exe" --asset "reforgeon-$VERSION-windows-x64-portable.zip" --asset SBOM.cdx.json --asset RELEASE_NOTES.md --asset SHA256SUMS

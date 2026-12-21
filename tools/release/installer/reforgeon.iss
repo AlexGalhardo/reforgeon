@@ -33,6 +33,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
 OutputBaseFilename=reforgeon-{#AppVersion}-windows-x64-setup
+SetupIconFile=..\..\..\crates\reforgeon-app\assets\reforgeon.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -57,5 +58,9 @@ Source: "{#PayloadDir}\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignor
 Source: "{#PayloadDir}\SBOM.cdx.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\MANIFEST.json"; DestDir: "{app}"; Flags: ignoreversion
 
+[Tasks]
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+
 [Icons]
 Name: "{autoprograms}\REFORGEON"; Filename: "{app}\reforgeon-app.exe"
+Name: "{autodesktop}\REFORGEON"; Filename: "{app}\reforgeon-app.exe"; Tasks: desktopicon

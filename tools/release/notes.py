@@ -126,6 +126,8 @@ def artefacts(dist):
 	if len(zips) != 1:
 		raise NotesError(f"expected one portable zip in the dist directory, found {len(zips)}")
 	files = list(zips)
+	setups = sorted(dist.glob("reforgeon-*-windows-x64-setup.exe"))
+	files.extend(setups)
 	sbom = dist / "SBOM.cdx.json"
 	if sbom.is_file():
 		files.append(sbom)
