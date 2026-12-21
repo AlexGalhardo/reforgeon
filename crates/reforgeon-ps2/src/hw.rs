@@ -1,59 +1,10 @@
-//! Clean-room PlayStation 2 Hardware Subsystems: Graphics Synthesizer (`GS`), `DMAC`, `SIF`,
-//! `SPU2` 48 kHz audio mixer, `MCMAN` 8 MiB memory card, and `PADMAN` wired to `reforgeon-input`.
+//! Clean-room PlayStation 2 Machine container wiring `EE` (with `DMAC`, `GS`, `SIF`/`CDVD`),
+//! `SPU2` 48 kHz audio mixer, `MCMAN` 8 MiB memory card, and `PADMAN` (`reforgeon-input`).
 
+use reforgeon_disc::DiscImage;
 use reforgeon_input::{DualShock2State, PadBank, PadState};
 
-/// Default NTSC Graphics Synthesizer framebuffer dimensions.
-pub const GS_DEFAULT_WIDTH: u32 = 640;
-pub const GS_DEFAULT_HEIGHT: u32 = 448;
-
-/// Clean-room Graphics Synthesizer (`GS`) state and software RGBA framebuffer.
-#[derive(Debug, Clone)]
-pub struct GsState {
-	pub width: u32,
-	pub height: u32,
-	pub framebuffer: Vec<u32>,
-	pub primitives_drawn: u64,
-	pub frames_presented: u64,
-}
-
-impl Default for GsState {
-	fn default() -> Self {
-		Self::new(GS_DEFAULT_WIDTH, GS_DEFAULT_HEIGHT)
-	}
-}
-
-impl GsState {
-	#[must_use]
-	pub fn new(width: u32, height: u32) -> Self {
-		let pixels = (width as usize).saturating_mul(height as usize);
-		Self {
-			width,
-			height,
-			framebuffer: vec![0xFF00_0000; pixels],
-			primitives_drawn: 0,
-			frames_presented: 0,
-		}
-	}
-
-	/// Clears the GS display buffer to `rgba` (`0xAABBGGRR`).
-	pub fn clear(&mut self, rgba: u32) {
-		self.framebuffer.fill(rgba);
-	}
-
-	/// Draws an axis-aligned GS sprite (`PRIM_SPRITE = 6`) with alpha blending.
-	pub fn draw_sprite(&mut self, x: u32, y: u32, w: u32, h: u32, rgba: u32) {
-		let x1 = x.saturating_add(w).min(self.width);
-		let y1 = y.saturating_add(h).min(self.height);
-		for row in y..y1 {
-			let base = (row as usize) * (self.width as usize);
-			for col in x..x1 {
-				self.framebuffer[base + col as usize] = rgba;
-			}
-		}
-		self.primitives_drawn = self.primitives_drawn.saturating_add(1);
-	}
-}
+pub use crate::gs::{GS_DEFAULT_HEIGHT, GS_DEFAULT_WIDTH, GsState};
 
 /// Clean-room `SPU2` stereo 48 kHz audio output ring buffer.
 #[derive(Debug, Clone, Default)]
@@ -81,10 +32,10 @@ impl Spu2State {
 	}
 }
 
-/// Complete clean-room PlayStation 2 machine combining EE, GS, SPU2, Memory Card, and Native Pads.
+/// Complete clean-room PlayStation 2 machine combining EE (CPU + DMAC + GS + SIF/CDVD), SPU2,
+/// 8 MiB Memory Card, and Native Controllers.
 pub struct Ps2Machine {
 	pub ee: crate::ee::EeState,
-	pub gs: GsState,
 	pub spu2: Spu2State,
 	pub pads: PadBank,
 	pub memcard: Vec<u8>,
@@ -101,11 +52,27 @@ impl Ps2Machine {
 	pub fn new() -> Self {
 		Self {
 			ee: crate::ee::EeState::new(),
-			gs: GsState::default(),
 			spu2: Spu2State::new(),
 			pads: PadBank::new(),
 			memcard: vec![0xFF; 8 * 1024 * 1024], // 8 MiB PS2 memory card image
 		}
+	}
+
+	/// Attaches the read-only `PlayStation` 2 disc image to the SIF/CDVD subsystem so guest games
+	/// can read files directly from `.iso` / `.chd`.
+	pub fn attach_disc(&mut self, disc: DiscImage) {
+		self.ee.sif.attach_disc(disc);
+	}
+
+	/// Borrows the Graphics Synthesizer (`GS`) state.
+	#[must_use]
+	pub const fn gs(&self) -> &GsState {
+		&self.ee.gs
+	}
+
+	/// Mutably borrows the Graphics Synthesizer (`GS`) state.
+	pub const fn gs_mut(&mut self) -> &mut GsState {
+		&mut self.ee.gs
 	}
 
 	/// Updates one controller port (`0..=3`) from `DualShock 4`, `DualSense`, or `Xbox` input.

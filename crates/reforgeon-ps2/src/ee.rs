@@ -3,8 +3,11 @@
 
 use std::collections::BTreeMap;
 
+use crate::dmac::DmacState;
 use crate::elf::ElfImage;
+use crate::gs::GsState;
 use crate::r5900::{Instr, decode};
+use crate::sif::SifState;
 
 /// Size of PlayStation 2 Emotion Engine main RAM (32 MiB).
 pub const EE_RAM_SIZE: usize = 32 * 1024 * 1024;
@@ -38,11 +41,23 @@ pub struct HleSema {
 	pub max_count: i32,
 }
 
-/// Clean-room PlayStation 2 BIOS / Kernel HLE (`syscall 0x00..=0x7F`).
+/// Registered EE INTC interrupt handler (`AddIntcHandler`, `syscall 0x10`).
+#[derive(Debug, Clone, Copy)]
+pub struct IntcHandler {
+	pub id: i32,
+	pub cause: u32,
+	pub func: u32,
+	pub arg: u32,
+}
+
+/// Clean-room PlayStation 2 BIOS / Kernel HLE (`syscall 0x00..=0x83`).
 #[derive(Debug, Default)]
 pub struct KernelHle {
 	pub threads: BTreeMap<i32, HleThread>,
 	pub semas: BTreeMap<i32, HleSema>,
+	pub intc_handlers: Vec<IntcHandler>,
+	pub intc_enabled_mask: u32,
+	pub next_handler_id: i32,
 	pub next_thread_id: i32,
 	pub next_sema_id: i32,
 	pub current_thread: i32,
@@ -50,6 +65,10 @@ pub struct KernelHle {
 	pub gs_crt_interlace: u32,
 	pub gs_crt_mode: u32,
 	pub gs_crt_ffmd: u32,
+	pub osd_config: u32,
+	pub heap_end: u32,
+	pub vsync_end_ptr: u32,
+	pub vsync_count_ptr: u32,
 	pub syscalls_handled: u64,
 }
 
@@ -71,6 +90,9 @@ impl KernelHle {
 		Self {
 			threads,
 			semas: BTreeMap::new(),
+			intc_handlers: Vec::new(),
+			intc_enabled_mask: 0,
+			next_handler_id: 1,
 			next_thread_id: 2,
 			next_sema_id: 1,
 			current_thread: 1,
@@ -78,6 +100,10 @@ impl KernelHle {
 			gs_crt_interlace: 1,
 			gs_crt_mode: 2,
 			gs_crt_ffmd: 1,
+			osd_config: 0x0000_0001,
+			heap_end: 0x01F0_0000,
+			vsync_end_ptr: 0,
+			vsync_count_ptr: 0,
 			syscalls_handled: 0,
 		}
 	}
@@ -86,11 +112,10 @@ impl KernelHle {
 	#[allow(clippy::too_many_lines)]
 	pub fn handle_syscall(&mut self, ee: &mut EeState) -> StepOutcome {
 		self.syscalls_handled = self.syscalls_handled.saturating_add(1);
-		#[allow(
-			clippy::cast_possible_truncation,
-			reason = "PS2 syscall IDs are 8-bit signed/unsigned"
-		)]
-		let num = (ee.gpr_u32(3) as i8).unsigned_abs();
+		// Negative 32-bit syscall IDs (-1..-127) are interrupt-safe `i*` variants; positive
+		// IDs 0x80..0xFF remain positive (must NOT be truncated via `i8`).
+		let raw_v1 = ee.gpr_u32(3).cast_signed();
+		let num = raw_v1.unsigned_abs() & 0xFF;
 		match num {
 			0x01 => {
 				// ResetEE
@@ -106,8 +131,53 @@ impl KernelHle {
 				StepOutcome::Continue
 			}
 			0x04 => StepOutcome::Halt, // Exit
-			0x10..=0x17 => {
-				// Add/Remove/Enable/Disable INTC & DMAC handlers
+			0x10 => {
+				// AddIntcHandler(cause, func, next, arg)
+				let cause = ee.gpr_u32(4);
+				let func = ee.gpr_u32(5);
+				let arg = ee.gpr_u32(7);
+				let id = self.next_handler_id;
+				self.next_handler_id = self.next_handler_id.saturating_add(1);
+				if func >= 0x0001_0000 {
+					self.intc_handlers.push(IntcHandler {
+						id,
+						cause,
+						func,
+						arg,
+					});
+				}
+				#[allow(clippy::cast_sign_loss, reason = "positive handler id")]
+				ee.set_gpr_u32(2, id as u32);
+				StepOutcome::Continue
+			}
+			0x11 => {
+				// RemoveIntcHandler(cause, id)
+				let cause = ee.gpr_u32(4);
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 handler id is signed i32")]
+				let id = ee.gpr_u32(5) as i32;
+				self.intc_handlers
+					.retain(|h| !(h.cause == cause && h.id == id));
+				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
+			0x14 => {
+				// EnableIntc(cause)
+				let cause = ee.gpr_u32(4) & 31;
+				let prev = (self.intc_enabled_mask >> cause) & 1;
+				self.intc_enabled_mask |= 1u32 << cause;
+				ee.set_gpr_u32(2, prev);
+				StepOutcome::Continue
+			}
+			0x15 => {
+				// DisableIntc(cause)
+				let cause = ee.gpr_u32(4) & 31;
+				let prev = (self.intc_enabled_mask >> cause) & 1;
+				self.intc_enabled_mask &= !(1u32 << cause);
+				ee.set_gpr_u32(2, prev);
+				StepOutcome::Continue
+			}
+			0x12 | 0x13 | 0x16 | 0x17 => {
+				// Add/Remove/Enable/Disable DMAC handlers
 				ee.set_gpr_u32(2, 1);
 				StepOutcome::Continue
 			}
@@ -169,9 +239,21 @@ impl KernelHle {
 				StepOutcome::Continue
 			}
 			0x3D => {
-				// RFU061_InitHeap -> returns heap start
+				// RFU061_InitHeap(heap_start, heap_size) -> returns heap end
 				let heap_start = ee.gpr_u32(4);
-				ee.set_gpr_u32(2, heap_start);
+				let heap_size = ee.gpr_u32(5);
+				let end = if heap_size == 0 || heap_size == 0xFFFF_FFFF {
+					0x01F0_0000
+				} else {
+					heap_start.wrapping_add(heap_size).min(0x01F8_0000)
+				};
+				self.heap_end = end.max(heap_start);
+				ee.set_gpr_u32(2, self.heap_end);
+				StepOutcome::Continue
+			}
+			0x3E => {
+				// EndOfHeap -> returns end of EE user heap
+				ee.set_gpr_u32(2, self.heap_end);
 				StepOutcome::Continue
 			}
 			0x40 => {
@@ -217,6 +299,26 @@ impl KernelHle {
 				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
+			0x4A => {
+				// SetOsdConfigParam(void *addr)
+				let ptr = ee.gpr_u32(4);
+				if ptr >= 0x0001_0000 {
+					self.osd_config = ee.read_u32(ptr);
+				} else {
+					self.osd_config = ptr;
+				}
+				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
+			0x4B => {
+				// GetOsdConfigParam(void *addr)
+				let ptr = ee.gpr_u32(4);
+				if ptr >= 0x0001_0000 {
+					ee.write_u32(ptr, self.osd_config);
+				}
+				ee.set_gpr_u32(2, self.osd_config);
+				StepOutcome::Continue
+			}
 			0x64 => {
 				// FlushCache (no-op in safe software memory model)
 				ee.set_gpr_u32(2, 0);
@@ -234,9 +336,79 @@ impl KernelHle {
 				ee.set_gpr_u64(2, prev);
 				StepOutcome::Continue
 			}
-			0x77..=0x79 => {
-				// SifSetDma / SifSetDChain / SifDmaStat
-				ee.set_gpr_u32(2, u32::from(num != 0x79));
+			0x73 => {
+				// SetVSyncFlag(end_of_frame_ptr, vsync_count_ptr)
+				self.vsync_end_ptr = ee.gpr_u32(4);
+				self.vsync_count_ptr = ee.gpr_u32(5);
+				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
+			0x74 => {
+				// SetSyscall(num, handler): store handler pointer in the kernel syscall table
+				// inside low EE kernel RAM (`0x8001_0000 + num * 4`).
+				let sys_num = ee.gpr_u32(4) & 0xFF;
+				let handler = ee.gpr_u32(5);
+				let table_entry = 0x8001_0000u32.wrapping_add(sys_num * 4);
+				ee.write_u32(table_entry, handler);
+				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
+			0x76 => {
+				// SifDmaStat(id) -> -1 means DMA transfer already completed
+				ee.set_gpr_u32(2, 0xFFFF_FFFF);
+				StepOutcome::Continue
+			}
+			0x77 => {
+				// SifSetDma(SifDmaTransfer_t *sdd, int len)
+				let sdd = ee.gpr_u32(4);
+				let len = ee.gpr_u32(5);
+				let id = ee.sif.execute_sif_set_dma(sdd, len, &mut ee.ram);
+				ee.set_gpr_u32(2, id);
+				StepOutcome::Continue
+			}
+			0x78 => {
+				// SifSetDChain
+				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
+			0x79 => {
+				// SifSetReg(reg, val)
+				let reg = ee.gpr_u32(4);
+				let val = ee.gpr_u32(5);
+				ee.sif.set_kernel_reg(reg, val);
+				ee.set_gpr_u32(2, 1);
+				StepOutcome::Continue
+			}
+			0x7A => {
+				// SifGetReg(reg)
+				let val = ee.sif.get_kernel_reg(ee.gpr_u32(4));
+				ee.set_gpr_u32(2, val);
+				StepOutcome::Continue
+			}
+			0x7E | 0x7F => {
+				// GetMemorySize -> 32 MiB EE RAM
+				#[allow(clippy::cast_possible_truncation, reason = "32 MiB fits u32")]
+				ee.set_gpr_u32(2, EE_RAM_SIZE as u32);
+				StepOutcome::Continue
+			}
+			0x83 => {
+				// FindAddress(start, end, target_word): scan `[start..end)` in 4-byte steps for
+				// `target_word` (used by libkernel to locate `&syscall_table[num]` in kernel RAM).
+				let mut cur = ee.gpr_u32(4) & !3;
+				let end_addr = ee.gpr_u32(5) & !3;
+				let needle = ee.gpr_u32(6);
+				let mut found = 0u32;
+				let max_words = 131_072u32;
+				let mut scanned = 0u32;
+				while cur < end_addr && scanned < max_words {
+					if ee.read_u32(cur) == needle {
+						found = cur;
+						break;
+					}
+					cur = cur.wrapping_add(4);
+					scanned += 1;
+				}
+				ee.set_gpr_u32(2, found);
 				StepOutcome::Continue
 			}
 			_ => {
@@ -247,7 +419,7 @@ impl KernelHle {
 	}
 }
 
-/// Complete PlayStation 2 Emotion Engine state.
+/// Complete PlayStation 2 Emotion Engine state with tightly-coupled MMIO (`DMAC`, `GS`, `SIF`).
 pub struct EeState {
 	pub gpr: [u128; 32],
 	pub hi: u64,
@@ -265,7 +437,12 @@ pub struct EeState {
 	pub ram: Vec<u8>,
 	pub scratchpad: [u8; EE_SCRATCHPAD_SIZE],
 	pub cycles: u64,
+	pub intc_stat: u32,
+	pub intc_mask: u32,
 	pub kernel: KernelHle,
+	pub dmac: DmacState,
+	pub gs: GsState,
+	pub sif: SifState,
 }
 
 impl Default for EeState {
@@ -296,10 +473,77 @@ impl EeState {
 			ram: vec![0u8; EE_RAM_SIZE],
 			scratchpad: [0u8; EE_SCRATCHPAD_SIZE],
 			cycles: 0,
+			intc_stat: 0,
+			intc_mask: 0,
 			kernel: KernelHle::new(),
+			dmac: DmacState::new(),
+			gs: GsState::default(),
+			sif: SifState::new(),
 		};
 		ee.set_gpr_u32(29, 0x01FF_FFF0); // default $sp near top of 32 MiB EE RAM
 		ee
+	}
+
+	/// Advances one 60 Hz VSync pulse: toggles GS VSync CSR bit, increments any pointers
+	/// registered via `SetVSyncFlag` (`syscall 0x73`), and runs enabled VBlank INTC handlers.
+	pub fn tick_vsync(&mut self) {
+		self.intc_stat |= (1 << 2) | (1 << 3); // VBLANK_S | VBLANK_E
+		self.gs.csr |= 0x0008;
+		self.gs.frames_presented = self.gs.frames_presented.wrapping_add(1);
+		if self.kernel.vsync_end_ptr != 0 {
+			let ptr = self.kernel.vsync_end_ptr;
+			let cur = self.read_u32(ptr);
+			self.write_u32(ptr, cur.wrapping_add(1));
+		}
+		if self.kernel.vsync_count_ptr != 0 {
+			let ptr = self.kernel.vsync_count_ptr;
+			let cur = self.read_u32(ptr);
+			self.write_u32(ptr, cur.wrapping_add(1));
+		}
+		// Run registered & enabled VBlank Start (cause 2) / VBlank End (cause 3) handlers.
+		let handlers: Vec<IntcHandler> = self
+			.kernel
+			.intc_handlers
+			.iter()
+			.copied()
+			.filter(|h| {
+				matches!(h.cause, 2 | 3)
+					&& ((self.kernel.intc_enabled_mask >> (h.cause & 31)) & 1) != 0
+			})
+			.collect();
+		for h in handlers {
+			self.invoke_callback(h.func, h.cause, h.arg);
+		}
+	}
+
+	/// Safely invokes a guest interrupt callback (`func(cause, arg)`) on an isolated kernel
+	/// interrupt stack frame, restoring all guest CPU registers on return (`JR $ra`).
+	fn invoke_callback(&mut self, func: u32, cause: u32, arg: u32) {
+		const RETURN_SENTINEL: u32 = 0x0000_0FF0;
+		let saved_gpr = self.gpr;
+		let saved_pc = self.pc;
+		let saved_hi = self.hi;
+		let saved_lo = self.lo;
+
+		self.set_gpr_u32(4, cause);
+		self.set_gpr_u32(5, arg);
+		self.set_gpr_u32(29, 0x01F8_FF00); // isolated interrupt stack
+		self.set_gpr_u32(31, RETURN_SENTINEL);
+		self.pc = func;
+
+		for _ in 0..2048 {
+			if self.pc == RETURN_SENTINEL || self.pc < 0x0001_0000 {
+				break;
+			}
+			if self.step() == StepOutcome::Halt {
+				break;
+			}
+		}
+
+		self.gpr = saved_gpr;
+		self.pc = saved_pc;
+		self.hi = saved_hi;
+		self.lo = saved_lo;
 	}
 
 	/// Loads an [`ElfImage`]'s segments into 32 MiB EE RAM and sets `pc` to `elf.entry`.
@@ -391,15 +635,22 @@ impl EeState {
 	#[must_use]
 	pub fn read_u32(&self, addr: u32) -> u32 {
 		let phys = addr & 0x1FFF_FFFF;
+		if (0x1000_8000..=0x1000_E030).contains(&phys) {
+			return self.dmac.read_u32(phys);
+		}
+		if (0x1000_F200..=0x1000_F260).contains(&phys) {
+			return self.sif.read_u32(phys);
+		}
 		match phys {
-			// EE Hardware Timers T0_COUNT / T1_COUNT (prevents busy-wait loops from stalling)
-			0x1000_0000 | 0x1000_0800 => {
+			// EE Hardware Timers T0_COUNT / T1_COUNT / T2_COUNT / T3_COUNT
+			0x1000_0000 | 0x1000_0800 | 0x1000_1000 | 0x1000_1800 => {
 				#[allow(clippy::cast_possible_truncation, reason = "16-bit EE timer counter")]
 				let tick = (self.cycles & 0xFFFF) as u32;
 				return tick;
 			}
-			// SIF_SMFLAG: report IOP boot & RPC server ready bits
-			0x1000_F230 => return 0x0006_0000,
+			// INTC_STAT / INTC_MASK (edge-triggered: set by tick_vsync, cleared by write-1)
+			0x1000_F000 => return self.intc_stat,
+			0x1000_F010 => return self.intc_mask,
 			// GS_CSR: alternate VSync/HBlank status bits so VSync waits progress cleanly
 			0x1200_1000 => {
 				return if (self.cycles >> 8) & 1 == 1 {
@@ -451,6 +702,35 @@ impl EeState {
 	}
 
 	pub fn write_u32(&mut self, addr: u32, val: u32) {
+		let phys = addr & 0x1FFF_FFFF;
+		if (0x1000_8000..=0x1000_E030).contains(&phys) {
+			if let Some(ch) = self.dmac.write_u32(phys, val) {
+				self.dmac.execute_channel(
+					ch,
+					&mut self.ram,
+					&self.scratchpad,
+					&mut self.gs,
+					&mut self.sif,
+				);
+			}
+			return;
+		}
+		if (0x1000_F200..=0x1000_F260).contains(&phys) {
+			self.sif.write_u32(phys, val);
+			return;
+		}
+		if phys == 0x1000_F000 {
+			self.intc_stat &= !val;
+			return;
+		}
+		if phys == 0x1000_F010 {
+			self.intc_mask ^= val;
+			return;
+		}
+		if (0x1200_0000..=0x1200_1080).contains(&phys) {
+			self.gs.write_privileged(phys, u64::from(val));
+			return;
+		}
 		let b = val.to_le_bytes();
 		for (i, byte) in b.iter().enumerate() {
 			#[allow(clippy::cast_possible_truncation, reason = "i is 0..4")]
@@ -459,6 +739,11 @@ impl EeState {
 	}
 
 	pub fn write_u64(&mut self, addr: u32, val: u64) {
+		let phys = addr & 0x1FFF_FFFF;
+		if (0x1200_0000..=0x1200_1080).contains(&phys) {
+			self.gs.write_privileged(phys, val);
+			return;
+		}
 		#[allow(clippy::cast_possible_truncation, reason = "low/high 32-bit halves")]
 		{
 			self.write_u32(addr, val as u32);
@@ -467,6 +752,12 @@ impl EeState {
 	}
 
 	pub fn write_u128(&mut self, addr: u32, val: u128) {
+		let phys = addr & 0x1FFF_FFF0;
+		if phys == 0x1000_6000 {
+			// Direct GIF FIFO write
+			self.gs.write_gif_qword(val);
+			return;
+		}
 		let aligned = addr & !0x0F;
 		#[allow(clippy::cast_possible_truncation, reason = "low/high 64-bit halves")]
 		{
@@ -811,6 +1102,186 @@ impl EeState {
 				let taken = (self.gpr_u64(rs) as i64) >= 0;
 				self.branch(next_pc, offset, taken, false)
 			}
+			Instr::Blezl { rs, offset } => {
+				let taken = (self.gpr_u64(rs) as i64) <= 0;
+				self.branch(next_pc, offset, taken, true)
+			}
+			Instr::Bgtzl { rs, offset } => {
+				let taken = (self.gpr_u64(rs) as i64) > 0;
+				self.branch(next_pc, offset, taken, true)
+			}
+			Instr::Bltzl { rs, offset } => {
+				let taken = (self.gpr_u64(rs) as i64) < 0;
+				self.branch(next_pc, offset, taken, true)
+			}
+			Instr::Bgezl { rs, offset } => {
+				let taken = (self.gpr_u64(rs) as i64) >= 0;
+				self.branch(next_pc, offset, taken, true)
+			}
+			Instr::Bltzal { rs, offset } => {
+				let taken = (self.gpr_u64(rs) as i64) < 0;
+				self.set_gpr_u32(31, pc.wrapping_add(8));
+				self.branch(next_pc, offset, taken, false)
+			}
+			Instr::Bgezal { rs, offset } => {
+				let taken = (self.gpr_u64(rs) as i64) >= 0;
+				self.set_gpr_u32(31, pc.wrapping_add(8));
+				self.branch(next_pc, offset, taken, false)
+			}
+			Instr::Bc1 {
+				likely,
+				on_true,
+				offset,
+			} => {
+				let cond = ((self.fcr31 >> 23) & 1) != 0;
+				let taken = cond == on_true;
+				self.branch(next_pc, offset, taken, likely)
+			}
+			Instr::Dsllv { rd, rt, rs } => {
+				self.set_gpr_u64(rd, self.gpr_u64(rt).wrapping_shl(self.gpr_u32(rs) & 63));
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Dsrlv { rd, rt, rs } => {
+				self.set_gpr_u64(rd, self.gpr_u64(rt).wrapping_shr(self.gpr_u32(rs) & 63));
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Dsrav { rd, rt, rs } => {
+				self.set_gpr_u64(
+					rd,
+					(self.gpr_u64(rt) as i64).wrapping_shr(self.gpr_u32(rs) & 63) as u64,
+				);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Mult { .. }
+			| Instr::Multu { .. }
+			| Instr::Div { .. }
+			| Instr::Divu { .. }
+			| Instr::Mfhi { .. }
+			| Instr::Mthi { .. }
+			| Instr::Mflo { .. }
+			| Instr::Mtlo { .. }
+			| Instr::Mfsa { .. }
+			| Instr::Mtsa { .. } => {
+				self.execute_mul_div(instr);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Lwl { .. }
+			| Instr::Lwr { .. }
+			| Instr::Swl { .. }
+			| Instr::Swr { .. }
+			| Instr::Ldl { .. }
+			| Instr::Ldr { .. }
+			| Instr::Sdl { .. }
+			| Instr::Sdr { .. } => {
+				self.execute_unaligned_mem(instr);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Lwc1 { ft, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				self.fpr[usize::from(ft & 31)] = f32::from_bits(self.read_u32(addr));
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Swc1 { ft, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				self.write_u32(addr, self.fpr[usize::from(ft & 31)].to_bits());
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Lqc2 { ft, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32) & !0x0F;
+				let idx = usize::from(ft & 31);
+				if idx != 0 {
+					for lane in 0..4u32 {
+						self.vf[idx][lane as usize] =
+							f32::from_bits(self.read_u32(addr.wrapping_add(lane * 4)));
+					}
+				}
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Sqc2 { ft, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32) & !0x0F;
+				let idx = usize::from(ft & 31);
+				for lane in 0..4u32 {
+					self.write_u32(
+						addr.wrapping_add(lane * 4),
+						self.vf[idx][lane as usize].to_bits(),
+					);
+				}
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Mfc0 { rt, rd, .. } => {
+				let val = if rd == 9 {
+					self.cycles as u32
+				} else {
+					self.cop0[usize::from(rd & 31)]
+				};
+				self.set_gpr_u32(rt, val);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Mtc0 { rt, rd, .. } => {
+				self.cop0[usize::from(rd & 31)] = self.gpr_u32(rt);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Mfc1 { rt, fs } => {
+				self.set_gpr_u32(rt, self.fpr[usize::from(fs & 31)].to_bits());
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Mtc1 { rt, fs } => {
+				self.fpr[usize::from(fs & 31)] = f32::from_bits(self.gpr_u32(rt));
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Cfc1 { rt, fs } => {
+				let v = if fs == 31 { self.fcr31 } else { 0x0000_2E00 };
+				self.set_gpr_u32(rt, v);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Ctc1 { rt, fs } => {
+				if fs == 31 {
+					self.fcr31 = self.gpr_u32(rt);
+				}
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::FpuOp {
+				fmt,
+				funct,
+				fd,
+				fs,
+				ft,
+			} => {
+				self.execute_fpu(fmt, funct, fd, fs, ft);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Mmi {
+				funct,
+				sub,
+				rd,
+				rs,
+				rt,
+			} => {
+				self.execute_mmi(funct, sub, rd, rs, rt);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Cop2Op { raw } => {
+				self.execute_cop2(raw);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
 			Instr::Syscall { .. } => {
 				self.pc = next_pc;
 				let mut kernel = std::mem::take(&mut self.kernel);
@@ -823,6 +1294,362 @@ impl EeState {
 				self.pc = next_pc;
 				StepOutcome::Continue
 			}
+		}
+	}
+
+	#[allow(
+		clippy::cast_sign_loss,
+		clippy::cast_possible_wrap,
+		clippy::cast_possible_truncation
+	)]
+	fn execute_mul_div(&mut self, instr: Instr) {
+		match instr {
+			Instr::Mult { rd, rs, rt } => {
+				let prod = i64::from(self.gpr_u32(rs) as i32) * i64::from(self.gpr_u32(rt) as i32);
+				self.lo = i64::from(prod as i32) as u64;
+				self.hi = i64::from((prod >> 32) as i32) as u64;
+				if rd != 0 {
+					self.set_gpr_u32(rd, prod as u32);
+				}
+			}
+			Instr::Multu { rd, rs, rt } => {
+				let prod = u64::from(self.gpr_u32(rs)) * u64::from(self.gpr_u32(rt));
+				self.lo = i64::from(prod as i32) as u64;
+				self.hi = i64::from((prod >> 32) as i32) as u64;
+				if rd != 0 {
+					self.set_gpr_u32(rd, prod as u32);
+				}
+			}
+			Instr::Div { rs, rt } => {
+				let a = self.gpr_u32(rs) as i32;
+				let b = self.gpr_u32(rt) as i32;
+				if b != 0 {
+					let (q, r) = if a == i32::MIN && b == -1 {
+						(i32::MIN, 0)
+					} else {
+						(a / b, a % b)
+					};
+					self.lo = i64::from(q) as u64;
+					self.hi = i64::from(r) as u64;
+				}
+			}
+			Instr::Divu { rs, rt } => {
+				let a = self.gpr_u32(rs);
+				let b = self.gpr_u32(rt);
+				if let Some(q) = a.checked_div(b) {
+					self.lo = i64::from(q.cast_signed()) as u64;
+					self.hi = i64::from((a % b).cast_signed()) as u64;
+				}
+			}
+			Instr::Mfhi { rd } => self.set_gpr_u64(rd, self.hi),
+			Instr::Mthi { rs } => self.hi = self.gpr_u64(rs),
+			Instr::Mflo { rd } => self.set_gpr_u64(rd, self.lo),
+			Instr::Mtlo { rs } => self.lo = self.gpr_u64(rs),
+			Instr::Mfsa { rd } => self.set_gpr_u64(rd, u64::from(self.sa)),
+			Instr::Mtsa { rs } => self.sa = self.gpr_u32(rs) & 0x0F,
+			_ => {}
+		}
+	}
+
+	#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+	fn execute_unaligned_mem(&mut self, instr: Instr) {
+		match instr {
+			Instr::Lwl { rt, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				let shift = (addr & 3) * 8;
+				let mem = self.read_u32(addr & !3);
+				let cur = self.gpr_u32(rt);
+				let mask = 0xFFFF_FFFFu32.checked_shr(shift + 8).unwrap_or(0);
+				self.set_gpr_u32(rt, (cur & mask) | (mem << (24 - shift)));
+			}
+			Instr::Lwr { rt, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				let shift = (addr & 3) * 8;
+				let mem = self.read_u32(addr & !3);
+				let cur = self.gpr_u32(rt);
+				let mask = if shift == 0 {
+					0
+				} else {
+					0xFFFF_FFFFu32 << (32 - shift)
+				};
+				self.set_gpr_u32(rt, (cur & mask) | (mem >> shift));
+			}
+			Instr::Swl { rt, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				let shift = (addr & 3) * 8;
+				let aligned = addr & !3;
+				let mem = self.read_u32(aligned);
+				let reg = self.gpr_u32(rt);
+				let mask = 0xFFFF_FFFFu32.checked_shl(shift + 8).unwrap_or(0);
+				self.write_u32(aligned, (mem & mask) | (reg >> (24 - shift)));
+			}
+			Instr::Swr { rt, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				let shift = (addr & 3) * 8;
+				let aligned = addr & !3;
+				let mem = self.read_u32(aligned);
+				let reg = self.gpr_u32(rt);
+				let mask = if shift == 0 {
+					0
+				} else {
+					0xFFFF_FFFFu32 >> (32 - shift)
+				};
+				self.write_u32(aligned, (mem & mask) | (reg << shift));
+			}
+			Instr::Ldl { rt, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				let shift = (addr & 7) * 8;
+				let mem = self.read_u64(addr & !7);
+				let cur = self.gpr_u64(rt);
+				let mask = 0xFFFF_FFFF_FFFF_FFFFu64.checked_shr(shift + 8).unwrap_or(0);
+				self.set_gpr_u64(rt, (cur & mask) | (mem << (56 - shift)));
+			}
+			Instr::Ldr { rt, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				let shift = (addr & 7) * 8;
+				let mem = self.read_u64(addr & !7);
+				let cur = self.gpr_u64(rt);
+				let mask = if shift == 0 {
+					0
+				} else {
+					0xFFFF_FFFF_FFFF_FFFFu64 << (64 - shift)
+				};
+				self.set_gpr_u64(rt, (cur & mask) | (mem >> shift));
+			}
+			Instr::Sdl { rt, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				let shift = (addr & 7) * 8;
+				let aligned = addr & !7;
+				let mem = self.read_u64(aligned);
+				let reg = self.gpr_u64(rt);
+				let mask = 0xFFFF_FFFF_FFFF_FFFFu64.checked_shl(shift + 8).unwrap_or(0);
+				self.write_u64(aligned, (mem & mask) | (reg >> (56 - shift)));
+			}
+			Instr::Sdr { rt, rs, offset } => {
+				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
+				let shift = (addr & 7) * 8;
+				let aligned = addr & !7;
+				let mem = self.read_u64(aligned);
+				let reg = self.gpr_u64(rt);
+				let mask = if shift == 0 {
+					0
+				} else {
+					0xFFFF_FFFF_FFFF_FFFFu64 >> (64 - shift)
+				};
+				self.write_u64(aligned, (mem & mask) | (reg << shift));
+			}
+			_ => {}
+		}
+	}
+
+	#[allow(
+		clippy::cast_possible_truncation,
+		clippy::cast_precision_loss,
+		clippy::cast_possible_wrap,
+		clippy::cast_sign_loss
+	)]
+	fn execute_fpu(&mut self, fmt: u8, funct: u8, fd: u8, fs: u8, ft: u8) {
+		let dst = usize::from(fd & 31);
+		let src = usize::from(fs & 31);
+		let rhs = usize::from(ft & 31);
+		if fmt == 20 {
+			// W format: CVT.S.W
+			if funct == 0x20 {
+				let bits = self.fpr[src].to_bits() as i32;
+				self.fpr[dst] = bits as f32;
+			}
+			return;
+		}
+		if fmt != 16 {
+			return;
+		}
+		let lhs = self.fpr[src];
+		let val = self.fpr[rhs];
+		match funct {
+			0x00 => self.fpr[dst] = lhs + val,
+			0x01 => self.fpr[dst] = lhs - val,
+			0x02 => self.fpr[dst] = lhs * val,
+			0x03 => self.fpr[dst] = if val == 0.0 { 0.0 } else { lhs / val },
+			0x04 => self.fpr[dst] = val.abs().sqrt(),
+			0x05 => self.fpr[dst] = lhs.abs(),
+			0x06 => self.fpr[dst] = lhs,
+			0x07 => self.fpr[dst] = -lhs,
+			0x16 => {
+				let denom = val.abs().sqrt();
+				self.fpr[dst] = if denom == 0.0 { 0.0 } else { lhs / denom };
+			}
+			0x18 => self.facc = lhs + val,
+			0x19 => self.facc = lhs - val,
+			0x1A => self.facc = lhs * val,
+			0x1C => self.fpr[dst] = self.facc + lhs * val,
+			0x1D => self.fpr[dst] = self.facc - lhs * val,
+			0x1E => self.facc += lhs * val,
+			0x1F => self.facc -= lhs * val,
+			0x24 => {
+				// CVT.W.S
+				let iv = lhs.trunc().clamp(i32::MIN as f32, i32::MAX as f32) as i32;
+				self.fpr[dst] = f32::from_bits(iv as u32);
+			}
+			0x28 => self.fpr[dst] = lhs.max(val),
+			0x29 => self.fpr[dst] = lhs.min(val),
+			0x30 => self.set_fpu_cond(false),
+			0x32 => self.set_fpu_cond((lhs - val).abs() == 0.0),
+			0x34 => self.set_fpu_cond(lhs < val),
+			0x36 => self.set_fpu_cond(lhs <= val),
+			_ => {}
+		}
+	}
+
+	fn set_fpu_cond(&mut self, cond: bool) {
+		if cond {
+			self.fcr31 |= 1 << 23;
+		} else {
+			self.fcr31 &= !(1 << 23);
+		}
+	}
+
+	#[allow(
+		clippy::cast_sign_loss,
+		clippy::cast_possible_wrap,
+		clippy::cast_possible_truncation
+	)]
+	fn execute_mmi(&mut self, funct: u8, sub: u8, rd: u8, rs: u8, rt: u8) {
+		match funct {
+			0x00 => {
+				// MADD
+				let cur = i64::from(self.lo as i32) | (i64::from(self.hi as i32) << 32);
+				let prod = cur.wrapping_add(
+					i64::from(self.gpr_u32(rs) as i32) * i64::from(self.gpr_u32(rt) as i32),
+				);
+				self.lo = i64::from(prod as i32) as u64;
+				self.hi = i64::from((prod >> 32) as i32) as u64;
+				if rd != 0 {
+					self.set_gpr_u32(rd, prod as u32);
+				}
+			}
+			0x08 if sub == 0x00 => {
+				// PADDW (4x32-bit add)
+				let a = self.gpr[usize::from(rs & 31)];
+				let b = self.gpr[usize::from(rt & 31)];
+				let mut res = 0u128;
+				for i in 0..4u32 {
+					let shift = i * 32;
+					let lane = ((a >> shift) as u32).wrapping_add((b >> shift) as u32);
+					res |= u128::from(lane) << shift;
+				}
+				self.set_gpr_u128(rd, res);
+			}
+			0x08 if sub == 0x01 => {
+				// PSUBW
+				let a = self.gpr[usize::from(rs & 31)];
+				let b = self.gpr[usize::from(rt & 31)];
+				let mut res = 0u128;
+				for i in 0..4u32 {
+					let shift = i * 32;
+					let lane = ((a >> shift) as u32).wrapping_sub((b >> shift) as u32);
+					res |= u128::from(lane) << shift;
+				}
+				self.set_gpr_u128(rd, res);
+			}
+			0x09 if sub == 0x0E => {
+				// PCPYUD: rd = (rt[127:64] << 64) | rs[127:64]
+				let a = self.gpr[usize::from(rs & 31)] >> 64;
+				let b = self.gpr[usize::from(rt & 31)] >> 64;
+				self.set_gpr_u128(rd, (b << 64) | a);
+			}
+			0x09 if sub == 0x12 => {
+				// POR
+				let v = self.gpr[usize::from(rs & 31)] | self.gpr[usize::from(rt & 31)];
+				self.set_gpr_u128(rd, v);
+			}
+			0x09 if sub == 0x13 => {
+				// PNOR
+				let v = !(self.gpr[usize::from(rs & 31)] | self.gpr[usize::from(rt & 31)]);
+				self.set_gpr_u128(rd, v);
+			}
+			0x28 if sub == 0x0E => {
+				// PCPYLD: rd = (rs[63:0] << 64) | rt[63:0]
+				let a = u128::from(self.gpr_u64(rs));
+				let b = u128::from(self.gpr_u64(rt));
+				self.set_gpr_u128(rd, (a << 64) | b);
+			}
+			0x28 if sub == 0x12 => {
+				// PAND
+				let v = self.gpr[usize::from(rs & 31)] & self.gpr[usize::from(rt & 31)];
+				self.set_gpr_u128(rd, v);
+			}
+			0x28 if sub == 0x13 => {
+				// PXOR
+				let v = self.gpr[usize::from(rs & 31)] ^ self.gpr[usize::from(rt & 31)];
+				self.set_gpr_u128(rd, v);
+			}
+			0x10 => self.set_gpr_u64(rd, self.hi1), // MFHI1
+			0x11 => self.hi1 = self.gpr_u64(rs),    // MTHI1
+			0x12 => self.set_gpr_u64(rd, self.lo1), // MFLO1
+			0x13 => self.lo1 = self.gpr_u64(rs),    // MTLO1
+			0x18 => {
+				// MULT1
+				let prod = i64::from(self.gpr_u32(rs) as i32) * i64::from(self.gpr_u32(rt) as i32);
+				self.lo1 = i64::from(prod as i32) as u64;
+				self.hi1 = i64::from((prod >> 32) as i32) as u64;
+				if rd != 0 {
+					self.set_gpr_u32(rd, prod as u32);
+				}
+			}
+			0x19 => {
+				// MULTU1
+				let prod = u64::from(self.gpr_u32(rs)) * u64::from(self.gpr_u32(rt));
+				self.lo1 = i64::from(prod as i32) as u64;
+				self.hi1 = i64::from((prod >> 32) as i32) as u64;
+				if rd != 0 {
+					self.set_gpr_u32(rd, prod as u32);
+				}
+			}
+			_ => {}
+		}
+	}
+
+	#[allow(clippy::cast_possible_truncation)]
+	fn execute_cop2(&mut self, raw: u32) {
+		let rs = ((raw >> 21) & 0x1F) as u8;
+		let rt = ((raw >> 16) & 0x1F) as u8;
+		let rd = ((raw >> 11) & 0x1F) as u8;
+		match rs {
+			0x01 => {
+				// QMFC2: GPR[rt] = VF[rd]
+				let v = self.vf[usize::from(rd & 31)];
+				let q = u128::from(v[0].to_bits())
+					| (u128::from(v[1].to_bits()) << 32)
+					| (u128::from(v[2].to_bits()) << 64)
+					| (u128::from(v[3].to_bits()) << 96);
+				self.set_gpr_u128(rt, q);
+			}
+			0x02 => {
+				// CFC2: GPR[rt] = VI[rd]
+				let idx = usize::from(rd & 15);
+				self.set_gpr_u32(rt, self.vi[idx]);
+			}
+			0x05 => {
+				// QMTC2: VF[rd] = GPR[rt]
+				let idx = usize::from(rd & 31);
+				if idx != 0 {
+					let q = self.gpr[usize::from(rt & 31)];
+					self.vf[idx] = [
+						f32::from_bits(q as u32),
+						f32::from_bits((q >> 32) as u32),
+						f32::from_bits((q >> 64) as u32),
+						f32::from_bits((q >> 96) as u32),
+					];
+				}
+			}
+			0x06 => {
+				// CTC2: VI[rd] = GPR[rt]
+				let idx = usize::from(rd & 15);
+				if idx != 0 {
+					self.vi[idx] = self.gpr_u32(rt);
+				}
+			}
+			_ => {}
 		}
 	}
 
@@ -880,5 +1707,56 @@ mod tests {
 		assert_eq!(ee.read_u32(0x1200_1000), 0x0008);
 		ee.cycles = 0x0023;
 		assert_eq!(ee.read_u32(0x1200_1000), 0x0004);
+	}
+
+	#[test]
+	fn unaligned_lwl_lwr_and_mul_div_fpu_execute_accurately() {
+		let mut ee = EeState::new();
+		// Store bytes [0x11, 0x22, 0x33, 0x44] at unaligned address 0x0010_0001
+		ee.write_u8(0x0010_0001, 0x11);
+		ee.write_u8(0x0010_0002, 0x22);
+		ee.write_u8(0x0010_0003, 0x33);
+		ee.write_u8(0x0010_0004, 0x44);
+		ee.set_gpr_u32(4, 0x0010_0001);
+		ee.execute_unaligned_mem(Instr::Lwl {
+			rt: 8,
+			rs: 4,
+			offset: 3,
+		});
+		ee.execute_unaligned_mem(Instr::Lwr {
+			rt: 8,
+			rs: 4,
+			offset: 0,
+		});
+		assert_eq!(ee.gpr_u32(8), 0x4433_2211);
+
+		// Multiply and divide
+		ee.set_gpr_u32(5, 7);
+		ee.set_gpr_u32(6, 6);
+		ee.execute_mul_div(Instr::Mult {
+			rd: 9,
+			rs: 5,
+			rt: 6,
+		});
+		assert_eq!(ee.gpr_u32(9), 42);
+		ee.set_gpr_u32(5, 43);
+		ee.execute_mul_div(Instr::Div { rs: 5, rt: 6 });
+		assert_eq!(ee.lo, 7);
+		assert_eq!(ee.hi, 1);
+
+		// FPU ADD.S + C.LT.S
+		ee.fpr[1] = 2.5;
+		ee.fpr[2] = 3.5;
+		ee.execute_fpu(16, 0x00, 3, 1, 2);
+		assert!((ee.fpr[3] - 6.0).abs() < 1e-6);
+		ee.execute_fpu(16, 0x34, 0, 1, 2);
+		assert_ne!(ee.fcr31 & (1 << 23), 0);
+
+		// VSync flag tick increments registered pointers
+		ee.kernel.vsync_end_ptr = 0x0010_0100;
+		ee.kernel.vsync_count_ptr = 0x0010_0104;
+		ee.tick_vsync();
+		assert_eq!(ee.read_u32(0x0010_0100), 1);
+		assert_eq!(ee.read_u32(0x0010_0104), 1);
 	}
 }

@@ -71,11 +71,11 @@ pub struct NativeRecompReport {
 	pub executable_path: Option<PathBuf>,
 }
 
-/// Loads and parses the main MIPS ELF directly from a `PlayStation` 2 ISO image (read-only).
+/// Opens a read-only `PlayStation` 2 disc image and parses its main MIPS boot ELF.
 ///
 /// # Errors
 /// Returns [`RecompError`] when the disc image cannot be opened or the boot ELF fails to parse.
-pub fn load_boot_elf_from_iso(iso_path: &Path) -> Result<ElfImage, RecompError> {
+pub fn open_disc_and_boot_elf(iso_path: &Path) -> Result<(DiscImage, ElfImage), RecompError> {
 	let disc = DiscImage::open(iso_path, &DiscLimits::default())
 		.map_err(|e| RecompError::Disc(e.to_string()))?;
 	let identity = disc
@@ -85,7 +85,16 @@ pub fn load_boot_elf_from_iso(iso_path: &Path) -> Result<ElfImage, RecompError> 
 	let elf_bytes = disc
 		.read_file(&boot_file, 64 * 1024 * 1024)
 		.map_err(|e| RecompError::Disc(format!("extracting {boot_file}: {e}")))?;
-	Ok(ElfImage::parse(&elf_bytes)?)
+	let elf = ElfImage::parse(&elf_bytes)?;
+	Ok((disc, elf))
+}
+
+/// Loads and parses the main MIPS ELF directly from a `PlayStation` 2 ISO image (read-only).
+///
+/// # Errors
+/// Returns [`RecompError`] when the disc image cannot be opened or the boot ELF fails to parse.
+pub fn load_boot_elf_from_iso(iso_path: &Path) -> Result<ElfImage, RecompError> {
+	open_disc_and_boot_elf(iso_path).map(|(_, elf)| elf)
 }
 
 /// Discovers function entry points in a parsed PS2 MIPS ELF image using:
@@ -527,14 +536,15 @@ use std::thread;
 use std::time::{{Duration, Instant}};
 
 use gpui_kit::{{
-	App, AppContext, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-	KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-	TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, rgb, rgba, size,
+	App, AppContext, Bounds, Context, FocusHandle, FontWeight, Image, ImageFormat, ImageSource,
+	InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, Render, SharedString,
+	StatefulInteractiveElement, Styled, StyledImage, TitlebarOptions, Window, WindowBounds,
+	WindowOptions, div, img, px, rgb, rgba, size,
 }};
 use reforgeon_input::discover_connected;
 use reforgeon_ps2::{{
 	AspectPreset, IssueCategory, IssueRecorder, IssueSeverity, PerfMonitor, Ps2Machine,
-	RuntimeIssue, StepOutcome, compute_viewport, install_panic_hook, load_boot_elf_from_iso,
+	RuntimeIssue, StepOutcome, compute_viewport, install_panic_hook, open_disc_and_boot_elf,
 	resolve_issues_dir,
 }};
 
@@ -564,6 +574,11 @@ struct LiveCounters {{
 	syscalls_handled: AtomicU64,
 	frames_rendered: AtomicU64,
 	window_frames: AtomicU64,
+	dma_gif: AtomicU64,
+	gif_qwords: AtomicU64,
+	gs_prims: AtomicU64,
+	vram_uploads: AtomicU64,
+	sif_rpcs: AtomicU64,
 }}
 
 impl Default for LiveCounters {{
@@ -576,6 +591,11 @@ impl Default for LiveCounters {{
 			syscalls_handled: AtomicU64::new(0),
 			frames_rendered: AtomicU64::new(0),
 			window_frames: AtomicU64::new(0),
+			dma_gif: AtomicU64::new(0),
+			gif_qwords: AtomicU64::new(0),
+			gs_prims: AtomicU64::new(0),
+			vram_uploads: AtomicU64::new(0),
+			sif_rpcs: AtomicU64::new(0),
 		}}
 	}}
 }}
@@ -684,6 +704,7 @@ struct GameWindow {{
 	focus: FocusHandle,
 	runtime: Arc<Mutex<RuntimeSnapshot>>,
 	counters: Arc<LiveCounters>,
+	gs_frame: Arc<Mutex<Option<Arc<Image>>>>,
 	recorder: IssueRecorder,
 	perf_monitor: PerfMonitor,
 	aspect: AspectPreset,
@@ -748,9 +769,11 @@ impl GameWindow {{
 		let focus = cx.focus_handle();
 		let runtime = Arc::new(Mutex::new(RuntimeSnapshot::default()));
 		let counters = Arc::new(LiveCounters::default());
+		let gs_frame: Arc<Mutex<Option<Arc<Image>>>> = Arc::new(Mutex::new(None));
 		let smoke_finished = Arc::new(AtomicBool::new(false));
 		let rt_worker = Arc::clone(&runtime);
 		let cnt_worker = Arc::clone(&counters);
+		let frame_worker = Arc::clone(&gs_frame);
 		let rec_worker = recorder.clone();
 		let iso = opts.iso_path.clone();
 
@@ -780,19 +803,20 @@ impl GameWindow {{
 			}}
 
 			let mut machine = Ps2Machine::new();
-			match load_boot_elf_from_iso(&iso) {{
-				Ok(elf) => {{
+			match open_disc_and_boot_elf(&iso) {{
+				Ok((disc, elf)) => {{
 					if let Ok(mut g) = rt_worker.lock() {{
 						g.loading_pct = 74;
-						g.phase = format!("Loading {{GAME_TITLE}} into memory...");
+						g.phase = format!("Loading {{GAME_TITLE}} into EE RAM...");
 					}}
+					machine.attach_disc(disc);
 					machine.ee.load_elf(&elf);
 					cnt_worker.entry_pc.store(elf.entry, Ordering::Relaxed);
 					cnt_worker.current_pc.store(machine.ee.pc, Ordering::Relaxed);
 					cnt_worker.ready.store(true, Ordering::Release);
 					if let Ok(mut g) = rt_worker.lock() {{
 						g.loading_pct = 100;
-						g.phase = format!("Running {{GAME_TITLE}}");
+						g.phase = format!("Executing {{GAME_TITLE}} (Clean-Room Rust PS2 EE/GS)");
 					}}
 				}}
 				Err(err) => {{
@@ -813,37 +837,63 @@ impl GameWindow {{
 				}}
 			}}
 
+			const STEPS_PER_FRAME: u64 = 32_768;
 			let mut next_tick = Instant::now();
 			loop {{
-				for _ in 0..512 {{
+				let mut executed = 0u64;
+				for _ in 0..STEPS_PER_FRAME {{
 					let out = if let Some(f) = units::lookup(machine.ee.pc) {{
 						f(&mut machine.ee)
 					}} else {{
 						machine.ee.step()
 					}};
+					executed += 1;
 					if out == StepOutcome::Halt {{
 						break;
 					}}
 				}}
-				machine.gs.frames_presented = machine.gs.frames_presented.wrapping_add(1);
+				machine.ee.tick_vsync();
+				if machine.ee.gs.has_visual_output() && machine.ee.gs.dirty {{
+					machine.ee.gs.scanout_vram();
+					let bmp = machine.ee.gs.encode_display_bmp();
+					let img = Arc::new(Image::from_bytes(ImageFormat::Bmp, bmp));
+					if let Ok(mut slot) = frame_worker.lock() {{
+						*slot = Some(img);
+					}}
+				}}
 				cnt_worker.current_pc.store(machine.ee.pc, Ordering::Relaxed);
-				cnt_worker.steps_executed.fetch_add(512, Ordering::Relaxed);
+				cnt_worker.steps_executed.fetch_add(executed, Ordering::Relaxed);
 				cnt_worker
 					.syscalls_handled
 					.store(machine.ee.kernel.syscalls_handled, Ordering::Relaxed);
 				cnt_worker
 					.frames_rendered
-					.store(machine.gs.frames_presented, Ordering::Relaxed);
-				// Pace to 60 Hz without hitting Windows' 15.625 ms sleep rounding cliff.
+					.store(machine.ee.gs.frames_presented, Ordering::Relaxed);
+				cnt_worker
+					.dma_gif
+					.store(machine.ee.dmac.gif_transfers, Ordering::Relaxed);
+				cnt_worker
+					.gif_qwords
+					.store(machine.ee.gs.gif_qwords, Ordering::Relaxed);
+				cnt_worker
+					.gs_prims
+					.store(machine.ee.gs.primitives_drawn, Ordering::Relaxed);
+				cnt_worker
+					.vram_uploads
+					.store(machine.ee.gs.vram_uploads, Ordering::Relaxed);
+				cnt_worker.sif_rpcs.store(
+					machine.ee.sif.rpc_binds.saturating_add(machine.ee.sif.rpc_calls),
+					Ordering::Relaxed,
+				);
+				// Yielding 60 Hz sleep without busy-spinning 100% of a CPU core.
 				next_tick += Duration::from_micros(16_667);
 				let now = Instant::now();
 				if next_tick > now {{
 					let rem = next_tick.duration_since(now);
-					if rem > Duration::from_millis(3) {{
-						thread::sleep(Duration::from_millis(1));
-					}}
-					while Instant::now() < next_tick {{
-						std::hint::spin_loop();
+					if rem > Duration::from_millis(1) {{
+						thread::sleep(rem.saturating_sub(Duration::from_millis(1)));
+					}} else {{
+						thread::yield_now();
 					}}
 				}} else {{
 					next_tick = now;
@@ -857,6 +907,7 @@ impl GameWindow {{
 			focus,
 			runtime,
 			counters,
+			gs_frame,
 			recorder,
 			perf_monitor: PerfMonitor::new(fps_target),
 			aspect: opts.aspect,
@@ -908,7 +959,14 @@ impl Render for GameWindow {{
 		let ready = self.counters.ready.load(Ordering::Acquire);
 		let current_pc = self.counters.current_pc.load(Ordering::Relaxed);
 		let steps_executed = self.counters.steps_executed.load(Ordering::Relaxed);
+		let syscalls_handled = self.counters.syscalls_handled.load(Ordering::Relaxed);
 		let frames_rendered = self.counters.frames_rendered.load(Ordering::Relaxed);
+		let dma_gif = self.counters.dma_gif.load(Ordering::Relaxed);
+		let gif_qwords = self.counters.gif_qwords.load(Ordering::Relaxed);
+		let gs_prims = self.counters.gs_prims.load(Ordering::Relaxed);
+		let vram_uploads = self.counters.vram_uploads.load(Ordering::Relaxed);
+		let sif_rpcs = self.counters.sif_rpcs.load(Ordering::Relaxed);
+		let live_gs_img = self.gs_frame.lock().ok().and_then(|g| g.clone());
 		if !is_active {{
 			// Windows DWM intentionally throttles unfocused D3D11 windows to 25-33 Hz.
 			self.perf_monitor.reset_streak();
@@ -979,7 +1037,18 @@ impl Render for GameWindow {{
 					_ => {{}}
 				}}
 			}}))
-			.child(
+			.child(if let Some(frame_img) = live_gs_img {{
+				div()
+					.w(px(vp.width))
+					.h(px(vp.height))
+					.bg(rgb(0x000000))
+					.overflow_hidden()
+					.child(
+						img(ImageSource::Image(frame_img))
+							.size_full()
+							.object_fit(ObjectFit::Fill),
+					)
+			}} else {{
 				div()
 					.w(px(vp.width))
 					.h(px(vp.height))
@@ -990,10 +1059,10 @@ impl Render for GameWindow {{
 					.flex_col()
 					.items_center()
 					.justify_center()
-					.gap(px(18.0))
+					.gap(px(14.0))
 					.child(
 						div()
-							.text_size(px(34.0))
+							.text_size(px(32.0))
 							.font_weight(FontWeight::EXTRA_BOLD)
 							.text_color(rgb(0xF4F2EE))
 							.child(GAME_TITLE),
@@ -1006,18 +1075,21 @@ impl Render for GameWindow {{
 					)
 					.child(
 						div()
-							.w(px(360.0))
-							.h(px(8.0))
-							.rounded(px(999.0))
-							.bg(rgb(0x1C202B))
-							.overflow_hidden()
-							.child(
-								div()
-									.h_full()
-									.w(px((snap.loading_pct as f32 / 100.0) * 360.0))
-									.rounded(px(999.0))
-									.bg(rgb(0xFF6A1A)),
-							),
+							.text_size(px(12.0))
+							.text_color(rgb(0xB9B6B0))
+							.child(format!(
+								"PC: 0x{{:08X}}  •  Steps: {{}}  •  Syscalls: {{}}  •  SIF RPCs: {{}}",
+								current_pc, steps_executed, syscalls_handled, sif_rpcs
+							)),
+					)
+					.child(
+						div()
+							.text_size(px(12.0))
+							.text_color(rgb(0x82807C))
+							.child(format!(
+								"DMA GIF: {{}}  •  GIF QWs: {{}}  •  GS Prims: {{}}  •  VRAM Uploads: {{}}",
+								dma_gif, gif_qwords, gs_prims, vram_uploads
+							)),
 					)
 					.child(
 						div()
@@ -1030,8 +1102,8 @@ impl Render for GameWindow {{
 								vp.width,
 								vp.height
 							)),
-					),
-			);
+					)
+			}});
 
 		if self.show_fps {{
 			root = root.child(
@@ -1221,8 +1293,8 @@ impl Render for GameWindow {{
 							.text_size(px(11.0))
 							.text_color(rgb(0x82807C))
 							.child(format!(
-								"PC: 0x{{:08X}}  •  Steps: {{}}  •  Frames: {{}}  •  Target: {{}} FPS",
-								current_pc, steps_executed, frames_rendered, self.fps_target
+								"PC: 0x{{:08X}} • Steps: {{}} • Sys: {{}} • DMA: {{}} • GS: {{}} • SIF: {{}}",
+								current_pc, steps_executed, syscalls_handled, dma_gif, gs_prims, sif_rpcs
 							)),
 					),
 			);
