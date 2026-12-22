@@ -2,6 +2,7 @@
 
 - SemVer. `CHANGELOG.md` uses Keep a Changelog with an `[Unreleased]` section and Added/Changed/Fixed/Removed groups.
 - A release is prepared on `release/vX.Y.Z` and enters `main` through one PR, after the QA campaign of the phase is complete or its open issues are recorded.
+- The release PR is titled `vX.Y.Z`, like the release, and its description is the version's `CHANGELOG.md` section verbatim: one linked bullet per commit, nothing else. Follow `.agents/workflows/release-pr.md`.
 - Release notes are generated from the changelog; never describe a feature that is not implemented and verified.
 - Preflight before tagging: all CI checks green, `cargo fmt`, `clippy`, tests, `cargo deny`/audit clean, versions consistent, `THIRD_PARTY_NOTICES.md` current, no local-only content in the tree.
 - Tags are annotated and created by the orchestrator only; verify the tag and CI on the remote afterwards.

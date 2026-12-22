@@ -6,54 +6,160 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Added
-
-- **ps2:** Guest events measured in EE cycles: vertical blank, the four hardware timers, kernel alarms, DMA completion interrupts, GS `FINISH`/`SIGNAL` and `GS_CSR`
-- **ps2:** `VU0` macro mode (`COP2`), `VIF0`, scratchpad DMA, the remaining `MMI` multiply, divide, shuffle and `HI`/`LO` instructions, and `MTSAB`/`MTSAH`
-- **ps2:** `Ps2Machine::run_frame`, which runs one guest field within a host time budget
-
-### Changed
-
-- **ps2:** The kernel scheduler is priority based, blocks on semaphores and `SleepThread`, and idles until an interrupt
-- **ps2:** Generated executables run a full guest field per frame instead of a fixed 32,768 dispatches, and the collection harness reports whether a title draws
-
-### Fixed
-
-- **ps2:** IOP replies use the `SifRpcRendPkt` layout and are queued, so bound RPC clients wake up
-- **ps2:** `LOADFILE`/`FILEIO` report the program's library version, and `FILEIO` 3.x results arrive through command `0x8000_0011`, so file opens no longer hang
-- **ps2:** `FILEIO` reads files on demand, so files above 32 MiB open
-- **ps2:** Word accesses to the scratchpad no longer hit the timer registers
-- **ps2:** `VU1` decodes `XGKICK`/`XTOP`, the `ITOF`/`FTOI` conversions and branch delay slots correctly
-- **ps2:** `VIF1` `UNPACK` keeps narrow formats in sync and applies `STMASK`/`STMOD`
-- **ps2:** `CreateSema` reads `init_count`, semaphore syscall numbers match the kernel table, and `MTSAB`/`MTSAH` are no longer executed as multiplications
-- **ps2:** Report frame spikes only for long stalls or consecutive hitches
-
 ## [0.8.0] - 2026-12-21
 
 ### Added
 
-- **input:** Add clean-room native Rust controller crate (`reforgeon-input`) supporting PlayStation 4 (DualShock 4), PlayStation 5 (DualSense and DualSense Edge), and Xbox (360, One, Series) mapped to DualShock 2 ports 1–4 ([e9083b4](https://github.com/AlexGalhardo/reforgeon/commit/e9083b481ff83cc06943af987c98a61914694a8b))
-- **ps2:** Add clean-room native Rust PS2 static recompiler and runtime (`reforgeon-ps2`) with ELF32 MIPS loading, complete R5900 execution (unaligned loads/stores, FPU, COP0/COP2, MMI), cooperative EE multi-thread scheduler, DMAC (`VIF1`/`GIF`/`SIF1`), `VIF1` unpacker + `VU1` micro-engine (`XGKICK`), 4 MiB VRAM `GS` software rasterizer (Gouraud, `PSMCT32`/`16`/`PSMT8`/`PSMT4` CLUT textures, 32-bit Z-buffer, alpha test/blend, live BMP scanout), `SIF`/`IOP` RPC HLE (`CDVD`, `FILEIO`, `IOPHEAP`, live `PADMAN` DMA injection), `SPU2` 48-voice 4-bit ADPCM mixer, 10 desktop monitor aspect ratios, and `F1`/`F10`/`F11` HUD overlays ([47a5261](https://github.com/AlexGalhardo/reforgeon/commit/47a52614bf663dbf4480e7f950f8e4f1163f4dc7))
-- **ps2:** Add runtime crash & performance telemetry (`IssueRecorder`, `PerfMonitor`, panic hook), lock-free frame counters, EE MMIO status registers (`T0/T1`, `SIF_SMFLAG`, `GS_CSR`), and direct GUI window runner with zero console popup
-- **telemetry:** Add offline-safe, fingerprint-deduplicated GitHub Issues sync (`tools/telemetry/sync_github_issues.py`), supervised crash watchdog (`tools/telemetry/watch_game.py`), and session runtime triage workflow (`.agents/workflows/runtime-triage.md`)
-- **app:** Rebuild the desktop launcher (`reforgeon-app`) on GPUI Kit 1.0.0 with a fire-orange Dark/Light theme, official embedded Windows icon, native Rust background forge, live controller indicator, and Library launcher ([2cc22b2](https://github.com/AlexGalhardo/reforgeon/commit/2cc22b20b0420e62fcab382ff96d37b2a1d4450d))
-- **app:** Add per-game saves folder links and Explorer opener, custom cover upload (PNG/JPG/WebP) with automatic PS2 serial box-art cache, hourly GitHub Releases auto-update check, dedicated `Shortcuts` screen, responsive `960×640` minimum window size, and release version badge in the sidebar footer
-- **release:** Package and verify Windows Inno Setup `.exe` installer (`reforgeon-0.8.0-windows-x64-setup.exe`) with desktop icon/shortcut, refreshed GPUI Kit licence notices, updated website download links, and GPUI Kit screenshots in `README.md` and `site/`
-- **core:** Expose `reforgeon-ps2` and `reforgeon-input` through `reforgeon-core` and canonicalize compatibility report JSON key ordering ([a92c9c1](https://github.com/AlexGalhardo/reforgeon/commit/a92c9c167d12b4745dd30f0df34ca06b055c37c4))
-- **design:** Add FigCraft fire-orange desktop launcher design source and Dark/Light screen exports ([64a1046](https://github.com/AlexGalhardo/reforgeon/commit/64a1046e2b4493e78a6775282346599fae147f88))
-- **agents:** Install BeautifulRust skills (`rust-best-practices`, `rust-review`, `rust-port`) and wire mandatory Rust session workflow ([12ed062](https://github.com/AlexGalhardo/reforgeon/commit/12ed0629dd6edbb2ce3b106fa0c229e1f3bfe6c0))
-- **ide:** Add Zed IDE Windows shortcut guide ([6b3cc04](https://github.com/AlexGalhardo/reforgeon/commit/6b3cc0430259fdbd43b0d8e79ca5105558d16d61))
+- **core:** Screen and name the output folder, add RF-OUT codes ([2067701](https://github.com/AlexGalhardo/reforgeon/commit/2067701c01c474e49ebcc79ce062c2da9975fff3))
+- **core:** Add the free-space seam and the pre-check ([c6e3747](https://github.com/AlexGalhardo/reforgeon/commit/c6e37475fcdcc51fe16d04792df2514fabaedd82))
+- **engine:** Pass the chosen graphics back end to the runner as PS2_GPU_BACKEND ([51b32e8](https://github.com/AlexGalhardo/reforgeon/commit/51b32e88f918ea0b7897efcd3d09b38585f89fcf))
+- **app:** Add the version 2 tokens and compare every token with the design files ([23b9bb9](https://github.com/AlexGalhardo/reforgeon/commit/23b9bb99604ca80a6d2cd42373431cfbdaab498c))
+- **app:** Add the flow components, a large button and polite toasts ([07fa337](https://github.com/AlexGalhardo/reforgeon/commit/07fa3376a3194658b62af3834212df12a4ac2b7c))
+- **app:** Add a headless gallery check for every theme and reduced motion ([727a8ca](https://github.com/AlexGalhardo/reforgeon/commit/727a8caadf49e9c2b0a7dd18ece40fec1f1f60e3))
+- **app:** Add a version 2 look to the game tile, list row, stage list and dialog ([5a80fc7](https://github.com/AlexGalhardo/reforgeon/commit/5a80fc796ba8097d9d6d50ad6171d1af779a6ebd))
+- **app:** Make the gallery check cover the new looks and fail on a component that draws nothing ([cde0508](https://github.com/AlexGalhardo/reforgeon/commit/cde05087eb5e43723a887f93de2973ddd30e687c))
+- **app:** Build the TASK-603 components as launcher-reforgeon section 7.4 names them ([bcf8d19](https://github.com/AlexGalhardo/reforgeon/commit/bcf8d1952980015d315d6af0c45642eb03648296))
+- **engine:** Read whether the runner opened a sound device (engine half) ([b0f53dd](https://github.com/AlexGalhardo/reforgeon/commit/b0f53dd4a18356edb03c3055739769b59f37ea63))
+- **core:** Add simple_support and simple_plan ([3906797](https://github.com/AlexGalhardo/reforgeon/commit/3906797c7ce9b81be9d8e8b38a39e45a2626dd07))
+- **app:** Add the logo component with the two brand files embedded ([9b9fa88](https://github.com/AlexGalhardo/reforgeon/commit/9b9fa8835bae6e0e89ed5ab93dbe0e67ced366e2))
+- **app:** Add the gallery_shots example and its argument tests, and the logo to the gallery check ([0e99a52](https://github.com/AlexGalhardo/reforgeon/commit/0e99a52c3fa364d2a2737af020d7115f5e309912))
+- **app:** Add the file browser model with a reader, a worker seam and its tests ([96c021f](https://github.com/AlexGalhardo/reforgeon/commit/96c021f783d159489a5ba2ca352c37b1d3b7520b))
+- **app:** Choose a disc from the import dialog with the built-in file browser ([8884a0a](https://github.com/AlexGalhardo/reforgeon/commit/8884a0a64d692d76329a8d13c0c535a6b6d1cf17))
+- **core:** Mark the run back end and full screen as applied ([2c0c1d7](https://github.com/AlexGalhardo/reforgeon/commit/2c0c1d72301557dbff6ea1920330853e342807d7))
+- **input:** Add native Rust PS4, DualSense, and Xbox controller crate ([8970744](https://github.com/AlexGalhardo/reforgeon/commit/89707445b79020ce3ffd150a649fab3739383371))
+- **ps2:** Add clean-room native Rust PS2 static recompiler and runtime ([d537a38](https://github.com/AlexGalhardo/reforgeon/commit/d537a38a4d15ca9733ed9d4d7c01f86338898e4e))
+- **core:** Expose native PS2 and input crates with canonical report JSON ([6840bf9](https://github.com/AlexGalhardo/reforgeon/commit/6840bf95d485bb8b4fb61fc17d733b5ce6857b25))
+- **app:** Rebuild desktop launcher in GPUI Kit with native Rust forge ([f3d684b](https://github.com/AlexGalhardo/reforgeon/commit/f3d684bbf3dd6416b728e807a2090e089b65f240))
+- **ps2:** Add runtime telemetry, lock-free 60 FPS window runner, and EE MMIO registers ([f7eb298](https://github.com/AlexGalhardo/reforgeon/commit/f7eb298aa0951e7e1ff116a030f2f2007e5beeca))
+- **telemetry:** Add offline-safe GitHub Issues sync, crash watchdog, and triage workflow ([a3243fe](https://github.com/AlexGalhardo/reforgeon/commit/a3243fee2bc321c6836c21f5469076ab2e010f09))
+- **app:** Add saves folder, custom/auto PS2 covers, 1h auto-update, shortcuts, and responsive UI ([316c6b2](https://github.com/AlexGalhardo/reforgeon/commit/316c6b2ae53abae6c835f656eb163ac869dea484))
+- **ps2:** Add clean-room GS 4 MiB VRAM/GIF rasterizer, DMAC, SIF/CDVD HLE, and complete R5900 ALU/FPU/MMI ([5080b8c](https://github.com/AlexGalhardo/reforgeon/commit/5080b8ce6f7813ed941bd193214c1275225e4594))
+- **ps2:** Add EE thread scheduler, VIF1 unpacker and VU1 micro-engine ([68c4876](https://github.com/AlexGalhardo/reforgeon/commit/68c4876668a428428b557c2913e5f2d0603b923c))
+- **ps2:** Add GS textures, 32-bit Z-buffer and alpha blending ([10b2c53](https://github.com/AlexGalhardo/reforgeon/commit/10b2c53c3ed3eaefb76973f841791feeb52741bd))
+- **ps2:** Add SPU2 48-voice ADPCM mixer and live PADMAN input injection ([5375c1d](https://github.com/AlexGalhardo/reforgeon/commit/5375c1d0304248eb7019b21984ca4132254d1fcc))
+- **disc:** Expose ISO 9660 locate_file LSN and bounded read_sectors API ([3c1409f](https://github.com/AlexGalhardo/reforgeon/commit/3c1409f1c0ed648c54b1272544d1e9f15c2dd907))
+- **ps2:** Add full MMI0-MMI3/UCAB, EE timers, SetAlarm, DMAC5 SIF0 REND and CDVD LSN reads ([a83e7bc](https://github.com/AlexGalhardo/reforgeon/commit/a83e7bc67b6690524d67bf9ac7719d55ce31f474))
+- **ps2:** Cycle-timed events, priority scheduler, VU0 macro mode and IOP replies ([34949a7](https://github.com/AlexGalhardo/reforgeon/commit/34949a7ac78b2df77202c70e1eb83a45508f98c5))
 
 ### Changed
 
-- **deps:** Update `serde` to `1.0.230`, `serde_json` to `1.0.157`, and `sha2` to `0.11.3`, and refresh `deny.toml` and `THIRD_PARTY_NOTICES.md` for GPUI Kit ([8d2aa40](https://github.com/AlexGalhardo/reforgeon/commit/8d2aa40f29ef9d976b023c4b3ef364fe879cdaa6))
-- **git:** Ignore local disc images (`*.iso`, `*.chd`), `/out/`, and root test executables ([ab3d091](https://github.com/AlexGalhardo/reforgeon/commit/ab3d091602b1852c9a0331c92d75f80d59977d6b))
+- **release:** Open the v0.8.0 cycle ([5baef6b](https://github.com/AlexGalhardo/reforgeon/commit/5baef6be9a76738ab4ea89b13c4e3cd99f7e3cbf))
+- **sdd:** Align the engine error codes of SDD-030 and SDD-050 with SDD-000 ([5c2802d](https://github.com/AlexGalhardo/reforgeon/commit/5c2802d6445a00fbbff0f5df19bdc7c6efcbc5c6))
+- **testing:** The engine commit has a default in the smoke run ([96af109](https://github.com/AlexGalhardo/reforgeon/commit/96af10922a65ff59d97eb02d95050f4e34d5cecd))
+- **sdd:** Describe the engine errors as the program raises them ([8a42b0e](https://github.com/AlexGalhardo/reforgeon/commit/8a42b0ef3c8157937c710640285d682d0f3db564))
+- **deps:** Approve fs4 1.1.0 for reforgeon-core ([c60d05a](https://github.com/AlexGalhardo/reforgeon/commit/c60d05a4087339d957d5ee866481af52465c1685))
+- **gh3:** Add fs4 to the lock file of the extension ([3f6b39d](https://github.com/AlexGalhardo/reforgeon/commit/3f6b39d3235e2ad2a462f546da70fde100ce5143))
+- **plans:** Say which task proves that the output folder can be written ([69e45c5](https://github.com/AlexGalhardo/reforgeon/commit/69e45c5ea59e7dbf9d59f9518f0f4d7595cac39b))
+- **core:** The last of the 99 output names can be used ([3b6859d](https://github.com/AlexGalhardo/reforgeon/commit/3b6859d8b9eb5d94103670f410b6c377c6969580))
+- **plans:** Do not promise a write check in simple_check_output ([b64585b](https://github.com/AlexGalhardo/reforgeon/commit/b64585b013d3228d146d395af17129a4f7edc2c0))
+- **core:** Say that one space check measures one volume ([5eb08a5](https://github.com/AlexGalhardo/reforgeon/commit/5eb08a52e76e27192e5a48705de8795f51907820))
+- **development:** Record the residual items of TASK-472 and TASK-473 ([fa9e752](https://github.com/AlexGalhardo/reforgeon/commit/fa9e75258e3ce92cb3164fc92861869f794e220e))
+- **engine:** Describe the back end that now reaches the runner ([4f7006c](https://github.com/AlexGalhardo/reforgeon/commit/4f7006c7fe9617ea29721dbb85d74ade2a58bf22))
+- **engine:** Probe the inherited back end in both letter cases and pin where a spec may set it ([0710cea](https://github.com/AlexGalhardo/reforgeon/commit/0710cea1649f29e75700f1bdc620a7b1c3d7c93f))
+- **engine:** Separate what was read, what the fake runner tested and what was never observed ([41bd869](https://github.com/AlexGalhardo/reforgeon/commit/41bd869f36ae57cecdbeb18904ea389029aff5d3))
+- **engine:** Satisfy clippy in the back end scope test ([4a9c59f](https://github.com/AlexGalhardo/reforgeon/commit/4a9c59fedc03d07f16edf2d91c316b07044f2016))
+- **plans:** Name the screen spec section of each app task of the simple build flow ([9bf43e7](https://github.com/AlexGalhardo/reforgeon/commit/9bf43e72e006cf92ecb3db3c6fe9fe0d587cd947))
+- **app:** Add the tests of the version 2 looks of the tile, row, stage list and dialog ([3cac5fa](https://github.com/AlexGalhardo/reforgeon/commit/3cac5fae87e044a5955fd3c07e3b77f62fecd28f))
+- **app:** Prove an unavailable option never fires and a stale message is never shown ([b948d71](https://github.com/AlexGalhardo/reforgeon/commit/b948d71caf3c3c36f09c69fb1bfd3636b74ff04a))
+- **app:** Read the icon kind without the lint the workspace denies ([6726311](https://github.com/AlexGalhardo/reforgeon/commit/6726311e688920cff964e78681764435dc66b0fc))
+- **development:** Record the residual items of the EPIC-030 components ([452f148](https://github.com/AlexGalhardo/reforgeon/commit/452f1483bc52b59d65b5cd9f6b834cbf44c0dba5))
+- Record BUG-017 and the processor variable in SDD-030 ([ebac699](https://github.com/AlexGalhardo/reforgeon/commit/ebac699e0d7a072daa1ff5f0df2c8248a41b8742))
+- **bugs:** State the old build folders, the real run and the open limits of BUG-017 ([71282a9](https://github.com/AlexGalhardo/reforgeon/commit/71282a95ff8fa4933f05e6c29b438018b8d9b360))
+- **engine:** Require that the parent value test makes its check ([e6e689b](https://github.com/AlexGalhardo/reforgeon/commit/e6e689b7830e485ef681994bdaa1fd8954c647d2))
+- **engine:** Pin that no input or sound variable of the user reaches the runner ([00c34bc](https://github.com/AlexGalhardo/reforgeon/commit/00c34bc483462bc3bc39e2ad73820a44519c7710))
+- **engine:** Record how the pinned runner finds controllers and reports the sound device ([368f8a5](https://github.com/AlexGalhardo/reforgeon/commit/368f8a51e7240fe05455649ade03e8e4b7a1c1fb))
+- **engine:** Make the audio and input tests fail when the fake ran nothing ([bc3bbc9](https://github.com/AlexGalhardo/reforgeon/commit/bc3bbc9f332dd66a1a5075586e99ceedcb001107))
+- **engine:** Keep the audio limits private and derive the defaults ([c36fda2](https://github.com/AlexGalhardo/reforgeon/commit/c36fda2b2631786ea09562149354a70a7be434ef))
+- **engine:** Say that TASK-578 is not met and how a game's text reaches the error stream ([27d8f88](https://github.com/AlexGalhardo/reforgeon/commit/27d8f887cc4b94183f77f974d34e61d468b2060b))
+- **sdds:** Define the sound device event of a run in SDD-030 and SDD-000 ([144597e](https://github.com/AlexGalhardo/reforgeon/commit/144597ef20a05287b3bcb6d58d4e9ba181dbcf42))
+- **sdds:** Say how the core maps and the command line shows the sound device event ([a9ea3c0](https://github.com/AlexGalhardo/reforgeon/commit/a9ea3c04753c591983c5f5bc372ee15f22720ba3))
+- **sdds:** Make the sound device event say only what the adapter guarantees ([c5694ad](https://github.com/AlexGalhardo/reforgeon/commit/c5694ad3b5f128a7fdac8eeb163e60bd436b166d))
+- **sdds:** Leave the human lines of the sound device event open ([9782289](https://github.com/AlexGalhardo/reforgeon/commit/9782289bf2ab865b3d101b82cc762f13ace8f74a))
+- **sdds:** Enforce the place of the sound device event in the core ([9b9ab22](https://github.com/AlexGalhardo/reforgeon/commit/9b9ab22380e7440a7544bf1ec3d3ab323276783a))
+- **core:** Cover links, a file for a folder and the real engine state in the plan ([cd970df](https://github.com/AlexGalhardo/reforgeon/commit/cd970df2b1b2bd740347c0da1af613ecaf2912d8))
+- **core:** Refuse an address that starts with the scheme separator ([9cefd69](https://github.com/AlexGalhardo/reforgeon/commit/9cefd6964f099e9bfef16ed89baef4859a8415f2))
+- **core:** Check the size and the length of a cached archive ([aac2d2d](https://github.com/AlexGalhardo/reforgeon/commit/aac2d2d6ca1711acf6ba223bdd2064c70ffba45f))
+- **app:** Document the errors of the gallery_shots helpers and mark their results ([4ab2996](https://github.com/AlexGalhardo/reforgeon/commit/4ab2996eb601baf4085fcbb6de21be71eda29721))
+- **app:** Rename two bindings the workspace lint finds too alike ([b09f7b9](https://github.com/AlexGalhardo/reforgeon/commit/b09f7b9baad626ebff9c3cba7a75ddb04600ca76))
+- **app:** Hide a listed file whose content is elsewhere ([b32ce9a](https://github.com/AlexGalhardo/reforgeon/commit/b32ce9a04c7fe00d52c180a8df91b16c793213df))
+- **app:** Compare the refused start places with an empty list ([1a22c07](https://github.com/AlexGalhardo/reforgeon/commit/1a22c0743efafda76969d327bac0bc653508e034))
+- **app:** Check an edited path while the import dialog is open ([0154403](https://github.com/AlexGalhardo/reforgeon/commit/015440323ccbd560797ca0a4bb641ccdec45b6ce))
+- **testing:** Add the play-session checklist ([ad7ac8a](https://github.com/AlexGalhardo/reforgeon/commit/ad7ac8aece03fd3deb99b61fb73b67967df22b42))
+- **release:** Add the clean Windows profile check ([cab073d](https://github.com/AlexGalhardo/reforgeon/commit/cab073daf0c83e923b7e3d9d65aa1dbe6c0746cc))
+- **testing:** Make the play-session checklist honest about today and clearer to follow ([6a6d57c](https://github.com/AlexGalhardo/reforgeon/commit/6a6d57cceefc81c04832fbb534b89600fbe09e1b))
+- **release:** Make the clean Windows profile check honest and easier to follow ([3d2cc6c](https://github.com/AlexGalhardo/reforgeon/commit/3d2cc6c043c1a53c17885a325e46a156474f6093))
+- **release:** Allow the old data folder name in the two manual checklists ([5ee1911](https://github.com/AlexGalhardo/reforgeon/commit/5ee1911336eebf327c06cec18540fbd18ecf3c63))
+- **analysis:** Pin which segment overlaps are refused and what the word count means ([4054ee9](https://github.com/AlexGalhardo/reforgeon/commit/4054ee930a8696ad47716af71b19d0208e56c70e))
+- **bugs:** Record BUG-019, the overlap rule and the word count of a report ([4e23e89](https://github.com/AlexGalhardo/reforgeon/commit/4e23e89c5c4873efce5187bc2f3100b59990450d))
+- **analysis:** Check every kind of overlap against an address list ([2efae24](https://github.com/AlexGalhardo/reforgeon/commit/2efae24e599175a83e401d8905b5f30c38025eef))
+- **bugs:** Separate facts from guesses in BUG-019 and correct option B ([8b5ae82](https://github.com/AlexGalhardo/reforgeon/commit/8b5ae82878ecdde2d5764279753a5c77428c7c7b))
+- **sdds:** Say in SDD-020 which segment overlaps the analysis refuses ([97ce8c8](https://github.com/AlexGalhardo/reforgeon/commit/97ce8c8b13afa7ac760731ddb55fd1ba473d0af6))
+- **sdds:** Correct the order and the module cases of the overlap rule ([369b05a](https://github.com/AlexGalhardo/reforgeon/commit/369b05a8aad6396659d35404acd279cc9e1d1689))
+- **bugs:** Record BUG-018 and the link check of the build cleanup in SDD-030 ([d5c3f9f](https://github.com/AlexGalhardo/reforgeon/commit/d5c3f9fb0fcac6f6a0869d085c56448b36bb291e))
+- **sdds:** State what the check before each set-up script covers and what stays possible ([500e394](https://github.com/AlexGalhardo/reforgeon/commit/500e3948cbc7bd573029d8ea250848a591f4441d))
+- **engine:** Pin the games-folder link at placing, the cancel while hashing a seed ([12f2869](https://github.com/AlexGalhardo/reforgeon/commit/12f2869eb564e7d55e8fae8a09270c31e803333e))
+- **bugs:** Say that BUG-018 is not closed, and what the offline check and the speed numbers are ([fb896df](https://github.com/AlexGalhardo/reforgeon/commit/fb896df653c9cd1c77def043cec626d05ee25e17))
+- **bugs:** Record which link kinds the tests cannot make here ([7233404](https://github.com/AlexGalhardo/reforgeon/commit/7233404e633ca3533d8053f35f57b55668027629))
+- **engine:** Prove that a link made while the script ran stops every move ([4663cfb](https://github.com/AlexGalhardo/reforgeon/commit/4663cfb34fc2c37d64b9337e40ad5f322d57994d))
+- **engine:** Say that a script can still download after the check, and how long the swap window is ([dc198d7](https://github.com/AlexGalhardo/reforgeon/commit/dc198d73458c141d3e91b5359ee01ef949282283))
+- **core:** Pin the exit codes of an engine child stopped at a limit ([f9233dd](https://github.com/AlexGalhardo/reforgeon/commit/f9233dda9df5aa969d5759d18b574488d95487c8))
+- **core:** A flag on full screen beats a stored window mode ([12921fc](https://github.com/AlexGalhardo/reforgeon/commit/12921fc8847d0896ca53bc9560ec495957ef9429))
+- **sdds:** Say what the window mode and the limit exit codes really do ([b463a71](https://github.com/AlexGalhardo/reforgeon/commit/b463a7136f8cf251631662adbaa63fbdd249765f))
+- **core:** A damaged or very large stored run setting starts no job ([d5fd358](https://github.com/AlexGalhardo/reforgeon/commit/d5fd358e7f512e1617bab5d54d189b75f3a87344))
+- **sdds:** Say when metal is refused on macOS and that no real run reaches the limit error ([6b3c777](https://github.com/AlexGalhardo/reforgeon/commit/6b3c777c032c4c6ef55d59f731f3362c56ec30a6))
+- **core:** Name the reason of each bad word count and cover the analyze job ([49ed111](https://github.com/AlexGalhardo/reforgeon/commit/49ed1110bd809316f00d28008e5fc789a67a42cd))
+- **bugs:** Record BUG-021 and move the word count facts out of BUG-019 ([0075202](https://github.com/AlexGalhardo/reforgeon/commit/0075202dc76d9c95c4ca5ae2ee326ff84cb50a50))
+- **core:** Pin how the word count is read from the text of the file ([bfe3f33](https://github.com/AlexGalhardo/reforgeon/commit/bfe3f334c0070a49136f64f0cc673ab9027b0e00))
+- **bugs:** Write the status of BUG-021 in the words of the protocol ([43f4663](https://github.com/AlexGalhardo/reforgeon/commit/43f4663a08766d42077d6173b60e58aa33f8188b))
+- **core:** Hostile text in the stored analysis gives no C2 ([26dd5e5](https://github.com/AlexGalhardo/reforgeon/commit/26dd5e59519a40998fc689ca6fc1457d325d7ecb))
+- **bugs:** Say what BUG-021 leaves as it was ([32e34b2](https://github.com/AlexGalhardo/reforgeon/commit/32e34b2bc935b6a65512ca2f5126a73cdcf8a631))
+- **development:** Record the residual items of the last v0.8.0 integrations ([01066c4](https://github.com/AlexGalhardo/reforgeon/commit/01066c413de5aa073e33679505fb2340466e5790))
+- **bugs:** Record BUG-022, the engine lock that outlives its file ([29551bd](https://github.com/AlexGalhardo/reforgeon/commit/29551bdfa4e4ba1feacd96df17b41a01947bf33b))
+- **engine:** End the lock hook with its test, and prove that prepare keeps the lock while it works ([5c5c4e6](https://github.com/AlexGalhardo/reforgeon/commit/5c5c4e66262bfcf47ce9b1177fd15a9adbb76bfa))
+- **bugs:** Correct the other causes of BUG-022 and what the old lock guaranteed ([aaa892b](https://github.com/AlexGalhardo/reforgeon/commit/aaa892b308427e0c2344e714dab305997b63b222))
+- **git:** Ignore local disc images, outputs, and root executables ([14dced3](https://github.com/AlexGalhardo/reforgeon/commit/14dced325d1c1d39469cdebad7156e1baea5dbc8))
+- **ide:** Add Zed IDE shortcut guide for Windows ([60af9c7](https://github.com/AlexGalhardo/reforgeon/commit/60af9c7771fc146d5f97114aff93c3b7ac90bbdc))
+- **agents:** Add BeautifulRust skills and mandatory Rust workflow ([9374982](https://github.com/AlexGalhardo/reforgeon/commit/93749828cdebeedd1a8eda20ef157e5abc662c3d))
+- **design:** Add FigCraft fire-orange desktop launcher design ([fcaaad3](https://github.com/AlexGalhardo/reforgeon/commit/fcaaad3f153408c857899c2b4cc67e13dd710ad2))
+- **deps:** Bump patched serde, serde_json, sha2 and update notices ([2a08c8c](https://github.com/AlexGalhardo/reforgeon/commit/2a08c8cbde60649b3c496ddf6cef2c223ae0512e))
+- **release:** Prepare v0.8.0 ([6ec6f88](https://github.com/AlexGalhardo/reforgeon/commit/6ec6f880ea6eba9bba853e5d2f961c04114c17d1))
+- **release:** Add Inno Setup desktop icon/shortcut and refresh GPUI Kit licence gaps ([bd6f495](https://github.com/AlexGalhardo/reforgeon/commit/bd6f4954e325ca68e0ad14cb10a79517ea95dd0a))
+- **site:** Add GPUI Kit launcher screenshots, Inno Setup download link, and v0.8.0 changelog ([ca3dda1](https://github.com/AlexGalhardo/reforgeon/commit/ca3dda167776c4205687b5c01d6193463ed4f863))
+- **ps2:** Add SDD-060 clean-room PS2 engine architecture and AI agent guide ([ea7c3bc](https://github.com/AlexGalhardo/reforgeon/commit/ea7c3bc1eaf0eda9d7ba00c04098595b54618e01))
+- Add STATUS.md with the PS2 bring-up state and next steps ([c7eac9e](https://github.com/AlexGalhardo/reforgeon/commit/c7eac9e0aa9a8cf899e333f96b9ea19a9d6994d3))
+- **ps2:** Keep the syscall path out of the interpreter frame and add a boot benchmark ([bca40f6](https://github.com/AlexGalhardo/reforgeon/commit/bca40f69fb8b9dab56a4bc9708c7d4d7e0ff92a3))
 
 ### Fixed
 
-- **ps2:** Eliminate false `PERF_DROP` (#17) and `FRAME_SPIKE` (#18) telemetry alerts caused by Windows DWM background throttling and OS minimize/resume pauses
-- **cli:** Sort JSON object keys deterministically across human, JSON, and JSON Lines event renderers ([960bb12](https://github.com/AlexGalhardo/reforgeon/commit/960bb12f3ab2e2e6b5e7cce46c484266866f6e7e))
-- **engine:** Unlock the engine lock before closing its file handle and harden lock tests ([464fa7d](https://github.com/AlexGalhardo/reforgeon/commit/464fa7d))
+- **core:** Accept drive roots and tighten the output folder rules ([2bc9bc8](https://github.com/AlexGalhardo/reforgeon/commit/2bc9bc82807e81a3f2fcb5cbbb29d6d0fde6debf))
+- **core:** Drop a remembered output folder that is refused now ([3972012](https://github.com/AlexGalhardo/reforgeon/commit/3972012ace5ebbf71ed1e6adddb84a6ab775b50e))
+- **core:** Export only the contract names of the output module ([e6d0b82](https://github.com/AlexGalhardo/reforgeon/commit/e6d0b824dfa2e6c7432ad1e2ac0ba680aa4ee36b))
+- **app:** Hide the remembered output folder from the settings screen ([9fe74a7](https://github.com/AlexGalhardo/reforgeon/commit/9fe74a7d46d06d74025393341b5dac039dd2ab6a))
+- **engine:** Refuse a back end value the runner does not accept before the start ([6e032d0](https://github.com/AlexGalhardo/reforgeon/commit/6e032d0ac77369d8307dd6129c69b29eda80c31e))
+- **app:** Keep the start-up notice assertive while the toast is polite by design ([de68d36](https://github.com/AlexGalhardo/reforgeon/commit/de68d36b5971ce90f857f46e84fe9345a9e9e2c7))
+- **app:** Badge glyph and full name, shared row columns, a gallery check that sees empty items ([a3c6514](https://github.com/AlexGalhardo/reforgeon/commit/a3c65144f31ce2ddce5bcfc2246923dc2e10250c))
+- **app:** Make the gallery check pass the lints it is now tested through ([0e3cf4d](https://github.com/AlexGalhardo/reforgeon/commit/0e3cf4d2c1139fb73a0a4aa591108506a3dae416))
+- **engine:** Give the child a fixed PROCESSOR_ARCHITECTURE on Windows x64 ([9472533](https://github.com/AlexGalhardo/reforgeon/commit/947253317fa62ef7677c846efc131fcc102baa74))
+- **engine:** Read only numbers in the form the runner prints them ([4a82235](https://github.com/AlexGalhardo/reforgeon/commit/4a822354d1efa901dd90757772c1c81a9e37ab3a))
+- **core:** Read the host of a pin address strictly and tell a grown cache file apart ([ae25eb9](https://github.com/AlexGalhardo/reforgeon/commit/ae25eb9d418e577825289d80ae61d914a0974fb3))
+- **core:** Read the built-in pins only when engine() needs them ([68090fb](https://github.com/AlexGalhardo/reforgeon/commit/68090fba3f9687e7a7c03d37d76b3e243229adcf))
+- **core:** Show only a host that is contacted and read only the cache ([4643bc3](https://github.com/AlexGalhardo/reforgeon/commit/4643bc339db92290f0a6fc5cd63060bd49f5c311))
+- **app:** Keep the browser folder field in step, open a drive root, and never wait for a stuck read ([ab7479c](https://github.com/AlexGalhardo/reforgeon/commit/ab7479cb68c6fee034d9d5924e0bdfe8bee437e3))
+- **app:** Read no unchecked start place and follow no link in the browser ([0f477c9](https://github.com/AlexGalhardo/reforgeon/commit/0f477c97a0d984f39e06d8b77d27ee2b44f1758b))
+- **app:** Do not say that a refused path needs a drive of this computer ([aa3d33e](https://github.com/AlexGalhardo/reforgeon/commit/aa3d33e0ca505f051e499c9fe388d1458d3f18bc))
+- **engine:** Stop the build when a folder on the way to a per-game folder is a link ([030cfd5](https://github.com/AlexGalhardo/reforgeon/commit/030cfd54b1c424b8affa050a1eb2ce8b9da7f19d))
+- **engine:** Start a set-up script only when every archive it can use is there and right ([cb1498e](https://github.com/AlexGalhardo/reforgeon/commit/cb1498e62381124e26cee33f9dc03e2b5c6d3b67))
+- **engine:** Check every folder that the build moves for a link before the first move ([70ed22e](https://github.com/AlexGalhardo/reforgeon/commit/70ed22ee07fe07fab1b9ccbf887a124a457da1ce))
+- **engine:** Refuse a seeded archive of the wrong size before it is hashed ([6e3bc93](https://github.com/AlexGalhardo/reforgeon/commit/6e3bc93eaad6dea50f1c95adc15142bd8536b62c))
+- **engine:** Do not treat a cancelled archive hash as damage, and correct two messages ([bd4dbb0](https://github.com/AlexGalhardo/reforgeon/commit/bd4dbb09b4bbf522903f7f3de6c5f67397c807fa))
+- **core:** Give a run stopped at a limit the exit code 22 ([0323528](https://github.com/AlexGalhardo/reforgeon/commit/032352800a94f923e1c087a9eae75d3f66f199b0))
+- **core:** Read the word count under the name the analysis writes ([3cbab96](https://github.com/AlexGalhardo/reforgeon/commit/3cbab96297652cd9c9da79a8bb2a939970b21d90))
+- **core:** A rebuilt index gives C2 only for a usable word count ([0464995](https://github.com/AlexGalhardo/reforgeon/commit/046499597d10aa3682fcf80de203ffe52177c0a6))
+- **engine:** Unlock the engine lock before its file closes ([464fa7d](https://github.com/AlexGalhardo/reforgeon/commit/464fa7d6f8cfb8a2a295858f61d5407a8b13cc99))
+- **cli:** Sort JSON object keys deterministically in CLI renderers ([daf497a](https://github.com/AlexGalhardo/reforgeon/commit/daf497aca2c4fd15b8f7a9fd797f5b85cc44bef1))
+- **design:** Use Reforgeon placeholder path in FigCraft script ([138b1b3](https://github.com/AlexGalhardo/reforgeon/commit/138b1b3f7a2e1f21777d91c45cfbca854d878580))
+- **ps2:** Report frame spikes only for long stalls or consecutive hitches ([2bcfc15](https://github.com/AlexGalhardo/reforgeon/commit/2bcfc156e1fe734262e24e8edcab77d49fdd4b4b))
+- **ps2:** Answer the library version check and FILEIO 3.x asynchronous results ([cca2894](https://github.com/AlexGalhardo/reforgeon/commit/cca2894250119e680561b4f974b79e67987bdaca))
 
 ## [0.7.0] - 2026-11-29
 

@@ -65,7 +65,7 @@ Run the narrowest affected check while working; run all three before every hand-
 
 - Rules: `.agents/rules/` (architecture, rust, cpp, ffi, slint, compiler, runtime, security, testing, performance, documentation, dependencies, licensing, git-and-branches, commits, plans, orchestration, reviews, releases, development-folder, game-data, reverse-engineering).
 - Skills: `.agents/skills/README.md` lists the available and planned skills (including mandatory `rust-best-practices` and `rust-review`, plus `rust-port` from BeautifulRust).
-- Workflows: `.agents/workflows/rust-session.md` defines the mandatory session-start and continuous Rust quality loop.
+- Workflows: `.agents/workflows/rust-session.md` defines the mandatory session-start and continuous Rust quality loop; `.agents/workflows/release-pr.md` defines the title and description of every release pull request.
 
 ## Definition of done
 

@@ -43,6 +43,7 @@ Follow `.agents/skills/specialist-review/SKILL.md` and `ci-preflight`. Check ver
 ## Review checklist
 
 - Versions consistent; changelog matches real changes.
+- Release PR titled `vX.Y.Z` with the version's changelog section as its whole description, one linked bullet per commit (`.agents/workflows/release-pr.md`).
 - Preflight and CI green on this exact commit.
 - Notices and licences current; no game data, BIOS or generated code.
 - Support claims backed by recorded tests; no signing claims without evidence.
