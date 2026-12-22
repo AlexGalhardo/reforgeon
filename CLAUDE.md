@@ -15,7 +15,7 @@ Project agents live in `.claude/agents/` and are dispatched by their exact name,
 | `senior-a` | Sonnet 5.6 | high | Rust systems |
 | `senior-b` | Sonnet 5.6 | high | Compiler and recompilation |
 | `senior-c` | Sonnet 5.6 | high | Runtime and hardware |
-| `senior-d` | Sonnet 5.6 | high | Slint UI/UX |
+| `senior-d` | Sonnet 5.6 | high | GPUI Kit UI/UX |
 | `senior-e` | Sonnet 5.6 | high | Platform and infrastructure |
 | `specialist-compiler`, `specialist-security`, `specialist-runtime`, `specialist-ui`, `specialist-qa`, `specialist-performance`, `specialist-release` | Opus 5.6 | high | Independent review that also fixes what it finds |
 | `intern` | haiku | default | Mechanical, verifiable tasks |
@@ -30,7 +30,7 @@ For PS2 runtime work (`crates/reforgeon-ps2`), also load `.agents/skills/ps2-bri
 
 - The order of work and the active queue come from `docs/plans/00-roadmap.md` and ADR-0015: PlayStation 2 on Windows first, then Linux and macOS, then Android as a build target, then PlayStation Portable. Do not dispatch an epic that the roadmap marks `DEFERRED`.
 - `senior-b` and `specialist-compiler` cover the whole MIPS family; `senior-c` and `specialist-runtime` cover both console runtimes; `senior-e` covers cross-compilation and packaging for every target.
-- A briefing names the guest console and the target system of the work. A task that ports third-party code must cite its approved pilot (ADR-0013); without one, refuse it.
+- A briefing names the guest console and the target system of the work. A task that would copy or translate third-party code is refused; other PS2 projects are reference only (ADR-0021).
 
 ## Worktrees
 

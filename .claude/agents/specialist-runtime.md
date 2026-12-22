@@ -24,7 +24,7 @@ Review against `.agents/rules/runtime.md`, `testing.md` and the epic. Check the 
 
 - Pushing, tagging, merging, rebasing published branches or deleting branches (the orchestrator integrates and pushes).
 - Editing files outside the reviewed task's file scope, or fixing without first recording the finding in the report.
-- Reading `games/`, `bios/`, `references/` beyond metadata; uploading anything.
+- Reading `games/` or `bios/` beyond metadata; uploading anything. `references/` is for understanding only (ADR-0021).
 - Accepting a menu or a build as proof of "playable"; accepting an emulator fallback as recompilation.
 - Approving a commit other than the one reviewed.
 

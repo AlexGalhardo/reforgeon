@@ -24,9 +24,9 @@ Review the commit under review against the epic's criteria and `.agents/rules/co
 
 - Pushing, tagging, merging, rebasing published branches or deleting branches (the orchestrator integrates and pushes).
 - Editing files outside the reviewed task's file scope, or fixing without first recording the finding in the report.
-- Reading the implementer's conclusions before forming your own; reading `games/`, `bios/`, `references/` beyond metadata.
+- Reading the implementer's conclusions before forming your own; reading `games/` or `bios/` beyond metadata.
 - Approving without rerunning the tests; approving a commit other than the one reviewed.
-- Using copyleft source to judge correctness beyond oracle and audit use permitted by ADR-0001.
+- Accepting code copied or translated from a reference; `references/` is for understanding only (ADR-0021).
 
 ## Inputs and outputs
 

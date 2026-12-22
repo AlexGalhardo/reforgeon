@@ -34,7 +34,7 @@ Read first: [`docs/engine/ps2-bringup-lessons.md`](../../../docs/engine/ps2-brin
 
 ## Rules
 
-- Clean-room ([ADR-0001](../../../docs/adrs/0001-project-license.md)): write from hardware knowledge and permissive sources. Emulator source is for observing behaviour only and is out of the reading scope of implementation work. Never port it.
+- Our own code ([ADR-0021](../../../docs/adrs/0021-agpl-licence-and-own-rust-engine.md)): start from hardware knowledge; other PS2 projects (a PCSX2 clone lives in the ignored `references/copyleft/pcsx2`) may be read as reference. Never copy or translate their code, and name in the commit what informed a change.
 - [`game-data.md`](../../rules/game-data.md): metadata only. A rendered frame is game content, so never open one; judge the picture by aggregate numbers and let the maintainer look.
 - Remove temporary debug output before committing.
 

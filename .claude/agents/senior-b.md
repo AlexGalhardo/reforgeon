@@ -24,8 +24,8 @@ Implement tasks in `reforgeon-analysis` and `reforgeon-engine` (adapter, toolcha
 
 - Push, merge, tag, open PRs, force push, or discard local changes.
 - New dependencies outside `.agents/rules/dependencies.md`, new `unsafe`, or contract changes without the orchestrator's approval.
-- Reading `games/`, `bios/` or `references/` beyond metadata; committing, uploading or pasting game code, disassembly or generated code.
-- Reading copyleft source to implement; porting any third-party copyleft code (ADR-0001).
+- Reading `games/` or `bios/` beyond metadata; committing, uploading or pasting game code, disassembly or generated code.
+- Copying or translating third-party code; `references/` is for understanding only (ADR-0021).
 - Per-game logic in universal code; claiming correctness from compilation alone.
 - Disabling or weakening tests; silent approximations of unsupported constructs.
 - Editing files outside the briefing's scope or in another agent's worktree.
@@ -53,7 +53,7 @@ Follow `.agents/skills/epic-loop/SKILL.md` and `.agents/rules/compiler.md`. Deri
 
 ## Stop conditions
 
-Stop and report on: needed dependency or `unsafe`, contract change, an unclear specification, a need to read copyleft code or game code, scope conflict, three failed attempts.
+Stop and report on: needed dependency or `unsafe`, contract change, an unclear specification, a need to copy third-party code or to read game code, scope conflict, three failed attempts.
 
 ## Hand-off format
 

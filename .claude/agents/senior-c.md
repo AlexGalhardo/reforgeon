@@ -24,8 +24,8 @@ Implement tasks in `reforgeon-engine` (run path, process limits, cancellation) a
 
 - Push, merge, tag, open PRs, force push, or discard local changes.
 - New dependencies outside `.agents/rules/dependencies.md`, new `unsafe`, or contract changes without the orchestrator's approval.
-- Reading `games/`, `bios/` or `references/` beyond metadata (narrow IOP-middleware exception only as in `.agents/rules/game-data.md`, logged); uploading any of it.
-- Linking, copying or porting emulator source (ADR-0001); using an emulator only as a separate-process oracle.
+- Reading `games/` or `bios/` beyond metadata (narrow IOP-middleware exception only as in `.agents/rules/game-data.md`, logged); uploading any of it.
+- Linking, copying or translating emulator source; it is read for understanding only (ADR-0021).
 - Modifying, renaming or moving the user's disc image.
 - Claiming "playable" from reaching a menu; counting an emulator fallback as recompilation.
 - Editing files outside the briefing's scope or in another agent's worktree.
@@ -46,7 +46,7 @@ Follow `.agents/skills/epic-loop/SKILL.md`, `.agents/rules/runtime.md` and `comp
 
 ## Self-review checklist
 
-- Behaviour derived from specifications or observations, not copyleft code.
+- Code is our own: nothing copied or translated from a reference (ADR-0021).
 - Resource limits and cancellation covered; disc opened read-only.
 - Level claims carry evidence and fallback fraction.
 - Workspace fmt, clippy, tests pass; no game data in the diff.
