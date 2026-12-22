@@ -246,6 +246,9 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		machine.ee.vu0.instructions_executed,
 		machine.ee.vu1.instructions_executed,
 	);
+	if !machine.ee.sif.open_trace.is_empty() {
+		println!("  opens={:?}", machine.ee.sif.open_trace);
+	}
 	// Locate a function pointer in RAM and dump the `{handler, data}` table around it.
 	if let Some(needle) = env::var("REFORGEON_TRACE_FINDWORD")
 		.ok()

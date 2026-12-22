@@ -31,6 +31,8 @@ const SIF_CMD_SET_SREG: u32 = 0x8000_0001;
 const SIF_CMD_INIT: u32 = 0x8000_0002;
 const SIF_CMD_RESET: u32 = 0x8000_0003;
 const SIF_CMD_REND: u32 = 0x8000_0008;
+/// Files the IOP's file manager can hold open at once.
+const MAX_OPEN_FILES: i32 = 32;
 /// Completion of an asynchronous `FILEIO` 3.x call.
 const SIF_CMD_FILEIO_DONE: u32 = 0x8000_0011;
 /// Synthetic `rom0:ROMVER` text (version, region, type and build date); no BIOS content.
@@ -153,7 +155,8 @@ pub struct SifState {
 	server_handles: BTreeMap<u32, u32>,
 	disc: Option<DiscImage>,
 	open_files: BTreeMap<i32, OpenFile>,
-	next_fd: i32,
+	/// Paths of the most recent `FILEIO` opens, for boot tracing.
+	pub open_trace: Vec<String>,
 }
 
 impl Default for SifState {
@@ -194,7 +197,7 @@ impl SifState {
 			server_handles: BTreeMap::new(),
 			disc: None,
 			open_files: BTreeMap::new(),
-			next_fd: 3,
+			open_trace: Vec::new(),
 		}
 	}
 
@@ -538,8 +541,9 @@ impl SifState {
 			SID_CDVD_SCMD => {
 				if recv_size >= 4 {
 					let val = match rpc_number {
-						0x03 => 0x14, // SCECdPS2DVD
-						0x0B => 0x02, // SCECdStatPause
+						0x03 => 0x14, // sceCdGetDiskType: SCECdPS2DVD
+						0x04 => 0,    // sceCdGetError: SCECdErNO
+						0x0B => 0x0A, // sceCdStatus: SCECdStatPause
 						_ => 1,
 					};
 					write_ram_u32(ram, recv_ptr, val);
@@ -664,7 +668,7 @@ impl SifState {
 		recv_size: u32,
 		ram: &mut [u8],
 	) {
-		if matches!(rpc_number, 1 | 0x0E) && args.len() >= 12 {
+		if rpc_number == 1 && args.len() >= 12 {
 			let lsn = read_le_u32(args, 0);
 			let sectors = read_le_u32(args, 4).min(4096);
 			let dst_ptr = read_le_u32(args, 8);
@@ -681,32 +685,19 @@ impl SifState {
 			}
 		}
 		if recv_size >= 4 {
-			write_ram_u32(ram, recv_ptr, 1);
+			// 0x0E is sceCdNCmdDiskReady, which answers SCECdComplete.
+			write_ram_u32(ram, recv_ptr, if rpc_number == 0x0E { 2 } else { 1 });
 		}
 	}
 
 	fn handle_cdvd_searchfile(&self, args: &[u8], recv_ptr: u32, recv_size: u32, ram: &mut [u8]) {
-		// In `CDVDFSV`, filename starts at offset 0 (or +36 in older search structs)
-		let path = {
-			let p0 = extract_cstr(args, 0);
-			if p0.is_empty() {
-				extract_cstr(args, 36)
-			} else {
-				p0
-			}
-		};
-		if let Some((lsn, size)) = self.locate_disc_file(&path)
-			&& recv_size >= 8
-		{
-			write_ram_u32(ram, recv_ptr, lsn);
-			write_ram_u32(ram, recv_ptr.wrapping_add(4), size);
-			if recv_size >= 24 {
-				let name_bytes = path.as_bytes();
-				let n = name_bytes.len().min(15);
-				let mut padded = [0u8; 16];
-				padded[..n].copy_from_slice(&name_bytes[..n]);
-				write_ram_bytes(ram, recv_ptr.wrapping_add(8), &padded);
-			}
+		let request = SearchRequest::parse(args);
+		let found = self.locate_disc_file(&request.path);
+		if let Some((lsn, size)) = found {
+			request.write_entry(lsn, size, ram);
+		}
+		if recv_size >= 4 {
+			write_ram_u32(ram, recv_ptr, u32::from(found.is_some()));
 		}
 	}
 
@@ -747,6 +738,10 @@ impl SifState {
 			0 => {
 				// fioOpen: +0 mode: i32, +4 path: cstr
 				let path = extract_cstr(args, 4);
+				if self.open_trace.len() >= 12 {
+					self.open_trace.remove(0);
+				}
+				self.open_trace.push(path.chars().take(48).collect());
 				let file = if path.starts_with("rom0:ROMVER") {
 					Some(OpenFile::memory(ROM_VERSION))
 				} else {
@@ -756,8 +751,11 @@ impl SifState {
 				let Some(file) = file else {
 					return u32::MAX;
 				};
-				let id = self.next_fd;
-				self.next_fd = self.next_fd.saturating_add(1);
+				// The IOP hands out the lowest free descriptor; libraries index small tables.
+				let Some(id) = (0..MAX_OPEN_FILES).find(|id| !self.open_files.contains_key(id))
+				else {
+					return u32::MAX;
+				};
 				self.open_files.insert(id, file);
 				id as u32
 			}
@@ -829,6 +827,42 @@ impl SifState {
 		let disc = self.disc.as_ref()?;
 		let clean = normalize_cdrom_path(raw_path);
 		disc.locate_file(&clean).ok()
+	}
+}
+
+/// `sceCdSearchFile` request: the caller's `sceCdlFILE` (`lsn`, `size`, `name[16]`, `date[8]` and,
+/// in newer libraries, `flag`), a 256-byte path, then the EE address the IOP fills in.
+struct SearchRequest {
+	path: String,
+	entry_size: usize,
+	destination: u32,
+}
+
+impl SearchRequest {
+	fn parse(args: &[u8]) -> Self {
+		let entry_size = if args.len() >= 296 { 36 } else { 32 };
+		Self {
+			path: extract_cstr(args, entry_size),
+			entry_size,
+			destination: read_le_u32(args, entry_size + 256),
+		}
+	}
+
+	fn write_entry(&self, lsn: u32, size: u32, ram: &mut [u8]) {
+		if self.destination == 0 {
+			return;
+		}
+		let file_name = self
+			.path
+			.rsplit(['\\', '/', ':'])
+			.next()
+			.unwrap_or_default();
+		let name_len = file_name.len().min(15);
+		let mut entry = [0u8; 36];
+		entry[0..4].copy_from_slice(&lsn.to_le_bytes());
+		entry[4..8].copy_from_slice(&size.to_le_bytes());
+		entry[8..8 + name_len].copy_from_slice(&file_name.as_bytes()[..name_len]);
+		write_ram_bytes(ram, self.destination, &entry[..self.entry_size]);
 	}
 }
 
@@ -904,6 +938,22 @@ mod tests {
 			normalize_cdrom_path("CDROM0:/DATA/MENU.BIN;1"),
 			"DATA\\MENU.BIN"
 		);
+	}
+
+	#[test]
+	fn search_file_fills_the_entry_the_request_points_at() {
+		let mut args = vec![0u8; 300];
+		args[36..50].copy_from_slice(b"\\IMAGE1.CVM;1\0");
+		args[292..296].copy_from_slice(&0x0010_0000u32.to_le_bytes());
+		let request = SearchRequest::parse(&args);
+		assert_eq!(request.path, "\\IMAGE1.CVM;1");
+
+		let mut ram = vec![0xAAu8; 2 * 1024 * 1024];
+		request.write_entry(850_987, 4096, &mut ram);
+		assert_eq!(read_le_u32(&ram, 0x0010_0000), 850_987);
+		assert_eq!(read_le_u32(&ram, 0x0010_0004), 4096);
+		assert_eq!(&ram[0x0010_0008..0x0010_0016], b"IMAGE1.CVM;1\0\0");
+		assert_eq!(ram[0x0010_0024], 0xAA, "nothing past the structure");
 	}
 
 	#[test]
@@ -991,7 +1041,7 @@ mod tests {
 		assert_eq!(read_le_u32(&ram, 0x0013_0000), 9);
 		assert_eq!(read_le_u32(&ram, 0x0013_0004), 0x0010_0000);
 		let fd = read_le_u32(&ram, 0x0013_0010);
-		assert_eq!(fd, 3);
+		assert_eq!(fd, 0, "the lowest free descriptor");
 
 		let mut read = Vec::new();
 		for word in [9u32, 0x0010_0000, 4, 1, fd, 0x0015_0000, 16] {
