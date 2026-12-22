@@ -1,9 +1,10 @@
-# SDD-060: Clean-room native Rust PlayStation 2 engine (`reforgeon-ps2`)
+# SDD-060: Native Rust PlayStation 2 engine (`reforgeon-ps2`)
 
 ## Summary
 
 - Status: Implemented (active iterative bring-up, recorded 2026-12-21).
-- `reforgeon-ps2` is REFORGEON's 100% clean-room, `#![forbid(unsafe_code)]` Rust static recompiler and PlayStation 2 runtime, written strictly from public PlayStation 2 hardware specifications with zero third-party emulator or copyleft code.
+- `reforgeon-ps2` is REFORGEON's own `#![forbid(unsafe_code)]` Rust static recompiler and PlayStation 2 runtime. No third-party emulator code is copied or linked; other projects are reference only (ADR-0021).
+- Since 2026-12-22 the launcher builds a game by packaging the prebuilt `reforgeon-player`, with no compiler (ADR-0022).
 - It pairs with `reforgeon-disc` (read-only ISO 9660 / CHD access, LSN lookup, and bounded sector reads) and `reforgeon-input` (DualShock 4, DualSense, and Xbox mapped to DualShock 2 ports 1–4).
 - All core PS2 hardware subsystems exist and are unit-tested (`27` lib tests in `reforgeon-ps2`, `96` in `reforgeon-disc`, `8` in `reforgeon-input`): EE R5900 CPU (incl. full MMI0–MMI3, FPU, COP0/COP2, Timers T0–T3), EE Kernel HLE, DMAC, VIF1, VU1, GS (4 MiB VRAM, textures, 32-bit Z-buffer, alpha blend), SIF / 2 MiB IOP RAM / CDVD / PADMAN, and SPU2 (48-voice 4-bit ADPCM mixer).
 - Commercial boot progress is measured empirically via the metadata-only `trace_boot` tool and standalone `--smoke-seconds` runs; as of 2026-12-21, commercial boot ELF execution reaches live DMAC/GIF/VIF1 VRAM uploads (`14,752` VRAM writes, `7,400` GIF quadwords, `4` VIF1 transfers, `0` unimplemented instructions) on tested titles, while full 3D commercial gameplay remains in progress.
@@ -15,7 +16,7 @@
 
 Every contributor and AI agent working on this crate shall follow these binding rules:
 
-1. **Clean-room only:** Implement from public PlayStation 2 hardware documentation (EE Core Instruction Set, EE User's Manual, VU User's Manual, GS User's Manual, SPU2 specifications) and empirical metadata telemetry. Copyleft emulators such as PCSX2 may be read only to observe behaviour (`ADR-0001`); never copy, port or translate their source.
+1. **Our own code:** Start from public PlayStation 2 hardware documentation (EE Core Instruction Set, EE User's Manual, VU User's Manual, GS User's Manual, SPU2 specifications) and empirical metadata telemetry. Other PS2 projects, copyleft ones such as PCSX2 included, may be read as reference ([ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md)); never copy or translate their source, and name in the commit what informed a change.
 2. **Memory safety:** Keep `#![forbid(unsafe_code)]` across `reforgeon-ps2`, `reforgeon-disc`, and `reforgeon-input`. Never panic (`unwrap`/`expect`/unchecked indexing) on guest-controlled memory, addresses, or disc bytes.
 3. **No game data in the repository:** Never commit, paste, or log disc contents, BIOS dumps, file listings, disassembly, or proprietary assets. Diagnostics emit aggregate hardware metadata only (PCs, syscall IDs, SIDs, CIDs, transfer counts, FPS).
 4. **Evidence over claims:** Every hardware fix shall be accompanied by a unit test that fails without the fix and a verified `trace_boot` or standalone `--smoke-seconds` run.
