@@ -35,6 +35,8 @@ const SIF_CMD_REND: u32 = 0x8000_0008;
 const MAX_OPEN_FILES: i32 = 32;
 /// Completion of an asynchronous `FILEIO` 3.x call.
 const SIF_CMD_FILEIO_DONE: u32 = 0x8000_0011;
+/// `{semaphore, result pointer, result size}` ahead of the arguments of an asynchronous call.
+const FIO_ASYNC_HEADER: usize = 12;
 /// Synthetic `rom0:ROMVER` text (version, region, type and build date); no BIOS content.
 const ROM_VERSION: &[u8] = b"0160AC20020207\n\0";
 /// A queued `SIF0` packet and the data the IOP writes to EE memory just before it.
@@ -701,10 +703,10 @@ impl SifState {
 		}
 	}
 
-	/// Runs one `FILEIO` function and returns its result. Libraries of release 3.x prefix the
-	/// arguments with `{semaphore, result pointer, result size, flags}` and wait on the semaphore
-	/// until the IOP writes `{semaphore, result pointer, result size, 0, result}` to their buffer
-	/// and raises command `0x8000_0011`.
+	/// Runs one `FILEIO` function. A plain call answers with the function's result. Libraries of
+	/// release 2.5 and later prefix the arguments with `{semaphore, result pointer, result size}`:
+	/// the reply only acknowledges the request, the IOP writes the result through the pointer, and
+	/// command `0x8000_0011` wakes the caller through the buffer passed to function `0xFF`.
 	fn handle_fileio(
 		&mut self,
 		rpc_number: u32,
@@ -713,13 +715,23 @@ impl SifState {
 		recv_size: u32,
 		ram: &mut [u8],
 	) {
-		let asynchronous = self.fio_result_buffer != 0 && args.len() >= 16;
-		let body = if asynchronous { &args[16..] } else { args };
-		let result = self.run_fileio(rpc_number, body, ram);
+		let asynchronous = self.fio_result_buffer != 0 && args.len() > FIO_ASYNC_HEADER;
+		// The prefixed form of `open` carries `{flags, mode, path}`, the plain one `{mode, path}`.
+		let (body, path_offset) = if asynchronous {
+			(&args[FIO_ASYNC_HEADER..], 8)
+		} else {
+			(args, 4)
+		};
+		let result = self.run_fileio(rpc_number, body, path_offset, ram);
 		if recv_size >= 4 {
-			write_ram_u32(ram, recv_ptr, result);
+			let reply = if asynchronous { 1 } else { result };
+			write_ram_u32(ram, recv_ptr, reply);
 		}
 		if asynchronous {
+			let result_ptr = read_le_u32(args, 4);
+			if result_ptr != 0 && read_le_u32(args, 8) >= 4 {
+				write_ram_u32(ram, result_ptr, result);
+			}
 			let mut data = [0u8; 20];
 			data[0..12].copy_from_slice(&args[0..12]);
 			data[16..20].copy_from_slice(&result.to_le_bytes());
@@ -732,12 +744,17 @@ impl SifState {
 	}
 
 	#[allow(clippy::cast_sign_loss, clippy::cast_possible_wrap)]
-	fn run_fileio(&mut self, rpc_number: u32, args: &[u8], ram: &mut [u8]) -> u32 {
+	fn run_fileio(
+		&mut self,
+		rpc_number: u32,
+		args: &[u8],
+		path_offset: usize,
+		ram: &mut [u8],
+	) -> u32 {
 		let fd = read_le_u32(args, 0) as i32;
 		match rpc_number {
 			0 => {
-				// fioOpen: +0 mode: i32, +4 path: cstr
-				let path = extract_cstr(args, 4);
+				let path = extract_cstr(args, path_offset);
 				if self.open_trace.len() >= 12 {
 					self.open_trace.remove(0);
 				}
@@ -1022,34 +1039,57 @@ mod tests {
 		}
 	}
 
+	fn words(values: &[u32]) -> Vec<u8> {
+		values.iter().flat_map(|w| w.to_le_bytes()).collect()
+	}
+
 	#[test]
 	fn asynchronous_fileio_writes_the_result_before_raising_its_command() {
 		let mut sif = SifState::new();
 		let mut ram = vec![0u8; 4 * 1024 * 1024];
 		sif.sys_regs[1] = 0x0012_0000;
 		sif.fio_result_buffer = 0x0013_0000;
-		// {semaphore 9, result pointer, size 4, flags 1} then open(mode, "rom0:ROMVER").
-		let mut args = Vec::new();
-		for word in [9u32, 0x0010_0000, 4, 1, 1] {
-			args.extend_from_slice(&word.to_le_bytes());
-		}
-		args.extend_from_slice(b"rom0:ROMVER\0");
-		sif.handle_fileio(0, &args, 0x0014_0000, 4, &mut ram);
+		// {semaphore 9, result pointer, size 4} then open(flags, mode, "rom0:ROMVER").
+		let mut open = words(&[9, 0x0010_0000, 4, 1, 0]);
+		open.extend_from_slice(b"rom0:ROMVER\0");
+		ram[0x0010_0000..0x0010_0004].fill(0xAA);
+		sif.handle_fileio(0, &open, 0x0014_0000, 4, &mut ram);
 
+		assert_eq!(read_le_u32(&ram, 0x0014_0000), 1, "request accepted");
+		let fd = read_le_u32(&ram, 0x0010_0000);
+		assert_eq!(fd, 0, "the lowest free descriptor, through the pointer");
 		assert!(sif.deliver_sif0_reply(&mut ram));
 		assert_eq!(read_le_u32(&ram, 0x0012_0008), SIF_CMD_FILEIO_DONE);
 		assert_eq!(read_le_u32(&ram, 0x0013_0000), 9);
 		assert_eq!(read_le_u32(&ram, 0x0013_0004), 0x0010_0000);
-		let fd = read_le_u32(&ram, 0x0013_0010);
-		assert_eq!(fd, 0, "the lowest free descriptor");
+		assert_eq!(read_le_u32(&ram, 0x0013_0010), fd);
 
-		let mut read = Vec::new();
-		for word in [9u32, 0x0010_0000, 4, 1, fd, 0x0015_0000, 16] {
-			read.extend_from_slice(&word.to_le_bytes());
-		}
-		sif.handle_fileio(2, &read, 0x0014_0000, 4, &mut ram);
-		assert_eq!(read_le_u32(&ram, 0x0014_0000), 16);
+		// Every later function takes the descriptor as its first argument after the prefix.
+		let size = u32::try_from(ROM_VERSION.len()).unwrap();
+		let call = |sif: &mut SifState, ram: &mut Vec<u8>, number, args: &[u32]| {
+			let mut packet = words(&[9, 0x0010_0000, 4]);
+			packet.extend(words(args));
+			sif.handle_fileio(number, &packet, 0x0014_0000, 4, ram);
+			read_le_u32(ram, 0x0010_0000)
+		};
+		assert_eq!(call(&mut sif, &mut ram, 4, &[fd, 0, 2]), size, "seek end");
+		assert_eq!(call(&mut sif, &mut ram, 4, &[fd, 0, 0]), 0, "seek start");
+		assert_eq!(call(&mut sif, &mut ram, 2, &[fd, 0x0015_0000, 16]), size);
 		assert_eq!(&ram[0x0015_0000..0x0015_0006], b"0160AC");
+		assert_eq!(call(&mut sif, &mut ram, 1, &[fd]), 0);
+		assert!(sif.open_files.is_empty());
+	}
+
+	#[test]
+	fn plain_fileio_answers_with_the_result() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+		let mut open = words(&[1]);
+		open.extend_from_slice(b"rom0:ROMVER\0");
+		ram[0x0014_0000..0x0014_0004].fill(0xAA);
+		sif.handle_fileio(0, &open, 0x0014_0000, 4, &mut ram);
+		assert_eq!(read_le_u32(&ram, 0x0014_0000), 0);
+		assert!(!sif.has_sif0_reply());
 	}
 
 	#[test]
