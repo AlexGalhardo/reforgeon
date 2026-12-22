@@ -97,7 +97,9 @@ def main(argv: list[str]) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("paths", nargs="+")
 	parser.add_argument("--bench", type=pathlib.Path, default=default_bench)
-	parser.add_argument("--frames", type=int, default=600)
+	# Ten minutes of guest time: a title that mostly idles runs hundreds of frames a second and
+	# would hit a low limit before it draws. `--seconds` bounds the titles that compute.
+	parser.add_argument("--frames", type=int, default=36_000)
 	parser.add_argument("--seconds", type=int, default=30)
 	parser.add_argument("--jobs", type=int, default=2)
 	args = parser.parse_args(argv)
