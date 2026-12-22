@@ -18,6 +18,7 @@ Reusable procedures for agents working on this repository. Each skill is `<name>
 | `ci-preflight` | Run locally what CI will run |
 | `dependency-review` | Check a dependency change against the allow-list and licensing |
 | `compatibility-testing` | Local compatibility level assessment with evidence |
+| `ps2-bringup` | Find why a title stops in `reforgeon-ps2`, fix it and prove the fix |
 | `reverse-engineering` | Headless Ghidra analysis with metadata-only outputs |
 
 ## Planned (not yet written)

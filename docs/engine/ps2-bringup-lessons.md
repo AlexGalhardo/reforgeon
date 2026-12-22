@@ -1,0 +1,49 @@
+# PS2 bring-up: lessons so far
+
+What already went wrong in `crates/reforgeon-ps2` and which approaches were set aside, so that later work does not repeat them. The procedure is in the [`ps2-bringup`](../../.agents/skills/ps2-bringup/SKILL.md) skill; the parallel workflow is in [`ps2-parallel-bringup.md`](../../.agents/workflows/ps2-parallel-bringup.md).
+
+## Bugs found, by symptom
+
+| Symptom | Cause |
+| --- | --- |
+| Every title hangs after binding a service | The SIF `REND` reply layout was off by one field |
+| Endless retries right after loading a library | The library version check (function `0xFF`) answered the wrong release |
+| Title waits forever on a file call | FILEIO 3.x results are asynchronous and were never delivered |
+| Semaphores misbehave | Wrong syscall numbers, and `CreateSema` read `init_count` at the wrong offset |
+| Words written to the scratchpad vanish or change | Scratchpad access aliased the timer registers |
+| Bugs far from their cause | Unhandled instructions ran as silent no-ops; `MTSAB`/`MTSAH` ran as multiplies |
+| Broken geometry | `XGKICK` and `XTOP` swapped, VU1 branch without delay slot, wrong `ITOF`/`FTOI`, VIF1 `UNPACK` out of step |
+| `sceCdSearchFile` repeats forever | The result was written to the reply buffer, not to the address inside the request |
+| The same sector is read over and over | `sceCdGetError` answered 1 (aborted) instead of 0 |
+| Title decides the disc is not ready | `sceCdNCmdDiskReady` answered 1 instead of 2 |
+| Threads are created and never start; main thread sleeps forever | COP0 `Status.IE` started clear, so the kernel library refused `StartThread` without any syscall |
+| Random memory cleared when a thread starts | `ReferThreadStatus` did not report the stack, which the library uses to build the first context |
+
+The `Status.IE` fix alone took one title from 1 to 147,812 drawn primitives. A single wrong answer of the kernel can look like a graphics problem.
+
+## Mistakes in how we worked
+
+- **Counting retries as progress.** `disc_reads` jumped from 4 to 1,186 and every read was the same sector. Check that sectors and calls advance.
+- **Looking only for missing features.** Most hangs came from a wrong answer to a call the engine did handle.
+- **Truncating tool output** and then concluding that something never happened. Print the whole list before saying a syscall is absent.
+- **Editing versioned files with scripts.** Use the editor tools; never revert with `git checkout -- <file>`.
+- **Too short a triage.** At 600 frames (10 seconds of guest time) a title that drew 147,812 primitives in a longer run showed 2. Bound triage by wall-clock time and give it a high frame limit.
+- **Trusting one benchmark run.** The development machine is loaded by other programs. Repeat and report the spread, and do not stop the maintainer's programs.
+
+## Optimisations that did not help
+
+Measured on the interpreter: LTO, `codegen-units`, turning overflow checks off and changing the event quantum made no measurable difference. What helped was moving the syscall arm out of the instruction step, which shrank its stack frame from 520 to 48 bytes.
+
+## Approaches set aside
+
+| Approach | Status | Why |
+| --- | --- | --- |
+| Rewrite PCSX2 or `ps2-native-recomp` in Rust | Rejected by the maintainer, 2026-12-22 | Current versions are GPL-3.0 (a port would switch the project's licence, ADR-0013), and translating more than 76,000 lines of C++ only reaches where the original already is |
+| Run the latest `ps2-native-recomp` as a separate program | Not chosen by the maintainer, 2026-12-22 | It is the fastest route to playable titles by its author's reports, which were not verified here; the maintainer chose the Rust engine only |
+| Agents split by title | Rejected before trying | Titles share the engine: conflicts and repeated work |
+
+[ADR-0015](../adrs/0015-universal-platform-direction.md) still names the imported C++ engine as the PlayStation 2 runtime. The 2026-12-22 choice has no ADR yet.
+
+## Current limits
+
+As of 2026-12-22 no title is playable. Titles that compute a lot run at about 8 to 10 guest frames per second, so speed blocks play even where boot and picture work.

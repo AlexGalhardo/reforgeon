@@ -65,7 +65,8 @@ Run the narrowest affected check while working; run all three before every hand-
 
 - Rules: `.agents/rules/` (architecture, rust, cpp, ffi, slint, compiler, runtime, security, testing, performance, documentation, dependencies, licensing, git-and-branches, commits, plans, orchestration, reviews, releases, development-folder, game-data, reverse-engineering).
 - Skills: `.agents/skills/README.md` lists the available and planned skills (including mandatory `rust-best-practices` and `rust-review`, plus `rust-port` from BeautifulRust).
-- Workflows: `.agents/workflows/rust-session.md` defines the mandatory session-start and continuous Rust quality loop; `.agents/workflows/release-pr.md` defines the title and description of every release pull request.
+- Workflows: `.agents/workflows/rust-session.md` defines the mandatory session-start and continuous Rust quality loop; `.agents/workflows/release-pr.md` defines the title and description of every release pull request; `.agents/workflows/ps2-parallel-bringup.md` defines the three-senior parallel work on the PS2 engine.
+- PS2 runtime work (`crates/reforgeon-ps2`): load `.agents/skills/ps2-bringup/SKILL.md` and read `docs/engine/ps2-bringup-lessons.md` before changing code.
 
 ## Definition of done
 

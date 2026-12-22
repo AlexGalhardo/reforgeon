@@ -20,6 +20,10 @@ The main session is the orchestrator. It plans, dispatches, reviews, integrates 
 - Three reasoned attempts without a solution: record a blocker (reason, options, recommendation) and move on. Never disable tests, weaken criteria or mark incomplete work as done.
 - Do not start autonomous sessions or parallel agents without the maintainer's explicit authorisation. Never bypass sandbox, limits, confirmations, the clock or the budget.
 
+## Parallel work on the PS2 engine
+
+Use [`ps2-parallel-bringup.md`](../workflows/ps2-parallel-bringup.md): three seniors split by engine area (speed, picture, console replies), never by title, with short hand-off cycles.
+
 ## State
 
 Checkpoint to the local state file after every task, hand-off, review, integration, relevant failure and before context compaction. Record: session id, deadline, remaining budget, agents, branches, worktrees, epics, tasks, accepted commits, pending reviews, failures, blockers, questions, next steps, recovery instructions.

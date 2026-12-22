@@ -10,18 +10,21 @@ At the start of every session, load `.agents/skills/rust-best-practices/SKILL.md
 
 Project agents live in `.claude/agents/` and are dispatched by their exact name, never a generic type.
 
-| Agent | Model | Role |
-| --- | --- | --- |
-| `senior-a` | sonnet | Rust systems |
-| `senior-b` | sonnet | Compiler and recompilation |
-| `senior-c` | sonnet | Runtime and hardware |
-| `senior-d` | sonnet | Slint UI/UX |
-| `senior-e` | sonnet | Platform and infrastructure |
-| `specialist-compiler`, `specialist-security` | opus | Independent review |
-| `specialist-runtime`, `specialist-ui`, `specialist-qa`, `specialist-performance`, `specialist-release` | sonnet | Independent review |
-| `intern` | haiku | Mechanical, verifiable tasks |
+| Agent | Model | Effort | Role |
+| --- | --- | --- | --- |
+| `senior-a` | Sonnet 5.6 | high | Rust systems |
+| `senior-b` | Sonnet 5.6 | high | Compiler and recompilation |
+| `senior-c` | Sonnet 5.6 | high | Runtime and hardware |
+| `senior-d` | Sonnet 5.6 | high | Slint UI/UX |
+| `senior-e` | Sonnet 5.6 | high | Platform and infrastructure |
+| `specialist-compiler`, `specialist-security`, `specialist-runtime`, `specialist-ui`, `specialist-qa`, `specialist-performance`, `specialist-release` | Opus 5.6 | high | Independent review that also fixes what it finds |
+| `intern` | haiku | default | Mechanical, verifiable tasks |
+
+Seniors implement; specialists review and fix the final problems (maintainer, 2026-12-22).
 
 The main session is the orchestrator (`.agents/rules/orchestration.md`).
+
+For PS2 runtime work (`crates/reforgeon-ps2`), also load `.agents/skills/ps2-bringup/SKILL.md`; for parallel seniors, follow `.agents/workflows/ps2-parallel-bringup.md`.
 
 ## Direction
 

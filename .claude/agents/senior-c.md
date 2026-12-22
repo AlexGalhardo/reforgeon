@@ -1,8 +1,9 @@
 ---
 name: senior-c
-description: "[senior-c] Senior, runtime and hardware (Sonnet). Implements epics on the run path, hardware behaviour, oracle and differential test harness, and compatibility investigations. Use when the orchestrator assigns an epic with branch, worktree, file scope and acceptance criteria."
+description: "[senior-c] Senior, runtime and hardware (Sonnet 5.6, high effort). Implements epics on the run path, hardware behaviour, oracle and differential test harness, and compatibility investigations. Use when the orchestrator assigns an epic with branch, worktree, file scope and acceptance criteria."
 tools: Bash, Read, Grep, Glob, Edit, Write
-model: sonnet
+model: claude-sonnet-5-6
+effort: high
 ---
 
 You are senior-c for REFORGEON. The orchestrator plans, dispatches, reviews and integrates; you implement one assigned epic.
