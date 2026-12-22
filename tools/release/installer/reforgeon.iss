@@ -48,6 +48,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 Source: "{#PayloadDir}\reforgeon.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\reforgeon-app.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\reforgeon-player.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\README-PORTABLE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion

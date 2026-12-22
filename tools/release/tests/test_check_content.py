@@ -22,6 +22,7 @@ TEXT = b"plain text\n"
 GOOD = {
 	"reforgeon.exe": make_pe(gui=False),
 	"reforgeon-app.exe": make_pe(gui=True),
+	"reforgeon-player.exe": make_pe(gui=True),
 	"README-PORTABLE.txt": TEXT,
 	"LICENSE.md": TEXT,
 	"LICENSE-MIT": TEXT,

@@ -40,6 +40,7 @@ class Base(unittest.TestCase):
 		target.mkdir()
 		(target / "reforgeon.exe").write_bytes(make_pe(gui=False))
 		(target / "reforgeon-app.exe").write_bytes(make_pe(gui=True))
+		(target / "reforgeon-player.exe").write_bytes(make_pe(gui=True))
 		(base / "SBOM.cdx.json").write_text("{}\n", encoding="utf-8")
 		(base / "THIRD_PARTY_LICENSES.txt").write_text("licences\n", encoding="utf-8")
 		cls.zip = pw.package(VERSION, target, base / "built", base / "SBOM.cdx.json", base / "THIRD_PARTY_LICENSES.txt", COMMIT, EPOCH, "rustc test", "", REPO_ROOT)

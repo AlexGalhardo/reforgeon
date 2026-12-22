@@ -57,6 +57,11 @@
       "size": 109
     },
     {
+      "name": "reforgeon-player.exe",
+      "sha256": "9f2c4a1d7b3e5806c1a94d2f6e8b0357a2c4e6f8091b3d5e7f9a1c3b5d7e9f02",
+      "size": 111
+    },
+    {
       "name": "reforgeon.exe",
       "sha256": "23d76560727f9edd1942c4d6abaa3d7c4bf956c4b24cd46bb2296b22f413f3dd",
       "size": 110

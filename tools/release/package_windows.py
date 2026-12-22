@@ -69,10 +69,11 @@ Data directory
   the data directory in place; delete that directory yourself if you want
   the data gone.
 
-Building a game needs more than this archive
-  The recompilation engine is source code of this project: a built game is
-  compiled from it with the Rust toolchain (cargo). Both are not part of this archive:
-  install Rust and get the source of this version before building.
+Building a game
+  Open reforgeon-app.exe, choose your disc image, choose a folder and click
+  Start. The recompilation engine is inside reforgeon-player.exe, which is
+  copied under the game's name: nothing else has to be installed or downloaded.
+  Keep reforgeon-player.exe in the same folder as the launcher.
 
 No game data
   This archive contains no disc image, BIOS, firmware, key, game asset or
@@ -118,7 +119,12 @@ def stage(root, version, target_dir, sbom, licenses, commit, repo, rustc, rustfl
 	shutil.copyfile(cli, top / "reforgeon.exe")
 	has_app = app.is_file()
 	if has_app:
+		# The launcher builds games by copying the player, so it never ships without it.
+		player = pathlib.Path(target_dir) / "reforgeon-player.exe"
+		if not player.is_file():
+			raise PackageError(f"{player.name} not found in the target directory")
 		shutil.copyfile(app, top / "reforgeon-app.exe")
+		shutil.copyfile(player, top / "reforgeon-player.exe")
 	for name in LICENCE_FILES:
 		src = pathlib.Path(repo) / name
 		if not src.is_file():
@@ -208,7 +214,7 @@ def main(argv=None):
 		if args.build:
 			cmd = ["cargo", "build", "--release", "--locked", "-p", "reforgeon-cli"]
 			if (REPO / "crates" / "reforgeon-app").is_dir():
-				cmd += ["-p", "reforgeon-app"]
+				cmd += ["-p", "reforgeon-app", "-p", "reforgeon-player"]
 			run(cmd)
 		commit = args.commit or run(["git", "rev-parse", "HEAD"])
 		if not re.fullmatch(r"[0-9a-f]{40}", commit):
