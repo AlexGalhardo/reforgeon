@@ -276,6 +276,7 @@ pub fn install_panic_hook(recorder: IssueRecorder, game_title: String) {
 pub struct PerfMonitor {
 	target_fps: u32,
 	low_fps_streak: u32,
+	spike_streak: u32,
 	last_reported_at: Option<Instant>,
 	cooldown: Duration,
 }
@@ -287,15 +288,17 @@ impl PerfMonitor {
 		Self {
 			target_fps,
 			low_fps_streak: 0,
+			spike_streak: 0,
 			last_reported_at: None,
 			cooldown: Duration::from_secs(10),
 		}
 	}
 
-	/// Resets any accumulated low-FPS streak (called when the OS pauses or throttles an
+	/// Resets any accumulated low-FPS or spike streak (called when the OS pauses or throttles an
 	/// unfocused/minimized window so background DWM throttling never leaks into active telemetry).
 	pub fn reset_streak(&mut self) {
 		self.low_fps_streak = 0;
+		self.spike_streak = 0;
 	}
 
 	/// Evaluates one frame sample and returns a [`RuntimeIssue`] if a spike or sustained drop
@@ -314,6 +317,7 @@ impl PerfMonitor {
 		const OS_PAUSE_THRESHOLD_MS: f32 = 2_000.0;
 		if frame_ms > OS_PAUSE_THRESHOLD_MS {
 			self.low_fps_streak = 0;
+			self.spike_streak = 0;
 			return None;
 		}
 
@@ -324,21 +328,28 @@ impl PerfMonitor {
 			return None;
 		}
 
-		// Severe single-frame hitch (> 60 ms)
+		// Require either a severe single-frame stall (> 150 ms) or 2 consecutive hitches (> 60 ms)
+		// so a single transient Windows DWM / texture-upload frame at healthy FPS is not noisy.
 		if frame_ms > 60.0 {
-			self.last_reported_at = Some(now);
-			let mut issue = RuntimeIssue::new(
-				IssueSeverity::High,
-				IssueCategory::FrameSpike,
-				game_title,
-				format!("Frame time spike ({frame_ms:.1} ms)"),
-				format!("Single frame exceeded 60 ms budget at {measured_fps:.1} FPS"),
-			);
-			issue.fps = Some(measured_fps);
-			issue.frame_ms = Some(frame_ms);
-			issue.pc = Some(pc);
-			issue.steps = Some(steps);
-			return Some(issue);
+			self.spike_streak = self.spike_streak.saturating_add(1);
+			if frame_ms > 150.0 || self.spike_streak >= 2 {
+				self.spike_streak = 0;
+				self.last_reported_at = Some(now);
+				let mut issue = RuntimeIssue::new(
+					IssueSeverity::High,
+					IssueCategory::FrameSpike,
+					game_title,
+					format!("Frame time spike ({frame_ms:.1} ms)"),
+					format!("Frame exceeded budget at {measured_fps:.1} FPS"),
+				);
+				issue.fps = Some(measured_fps);
+				issue.frame_ms = Some(frame_ms);
+				issue.pc = Some(pc);
+				issue.steps = Some(steps);
+				return Some(issue);
+			}
+		} else {
+			self.spike_streak = 0;
 		}
 
 		// Sustained FPS drop (< 80% of target for 15 consecutive frames)
@@ -432,10 +443,16 @@ mod tests {
 	#[test]
 	fn perf_monitor_flags_frame_spike_and_respects_cooldown() {
 		let mut mon = PerfMonitor::new(60);
+		// Single transient 85 ms DWM hitch is ignored
+		assert!(
+			mon.observe_frame("TestGame", 65.0, 85.0, 0x0010_0008, 512)
+				.is_none()
+		);
+		// Second consecutive > 60 ms hitch emits FrameSpike
 		let spike = mon.observe_frame("TestGame", 25.0, 85.0, 0x0010_0008, 1024);
 		assert!(spike.is_some());
-		// Second immediate spike is suppressed by cooldown
-		let suppressed = mon.observe_frame("TestGame", 25.0, 85.0, 0x0010_0008, 2048);
+		// Immediate follow-up is suppressed by cooldown
+		let suppressed = mon.observe_frame("TestGame", 25.0, 200.0, 0x0010_0008, 2048);
 		assert!(suppressed.is_none());
 	}
 
