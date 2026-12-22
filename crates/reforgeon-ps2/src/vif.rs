@@ -32,16 +32,24 @@ enum VifTransfer {
 		buf: [u32; 4],
 		fill: usize,
 	},
-	Unpack {
-		vn: u8,
-		vl: u8,
-		usn: bool,
-		addr: u16,
-		rem_elems: usize,
-		word_buf: [u32; 4],
-		word_fill: usize,
-		cycle_idx: u8,
-	},
+	Unpack(UnpackState),
+}
+
+/// Progress of one `UNPACK`: elements are packed back to back in the stream, so bytes are buffered
+/// until the next element is complete and only the transfer as a whole is word aligned.
+#[derive(Debug, Clone, Copy)]
+struct UnpackState {
+	vn: u8,
+	vl: u8,
+	usn: bool,
+	masked: bool,
+	addr: u16,
+	writes_left: usize,
+	words_left: usize,
+	/// Position inside the current `CL` / `WL` write cycle.
+	cycle: usize,
+	buf: [u8; 24],
+	fill: usize,
 }
 
 /// Clean-room PlayStation 2 `VIF1` state.
@@ -179,42 +187,93 @@ impl Vif1State {
 					}
 				};
 			}
-			VifTransfer::Unpack {
-				vn,
-				vl,
-				usn,
-				mut addr,
-				mut rem_elems,
-				mut word_buf,
-				mut word_fill,
-				mut cycle_idx,
-			} => {
-				let needed_words = unpack_words_per_elem(vn, vl);
-				word_buf[word_fill] = word;
-				word_fill += 1;
-				if word_fill >= needed_words {
-					let qw = self.decode_unpack_elem(vn, vl, usn, &word_buf);
-					vu1.write_data_qw(addr, qw);
-					addr = self.advance_unpack_addr(addr, &mut cycle_idx);
-					rem_elems = rem_elems.saturating_sub(1);
-					word_fill = 0;
-				}
-				self.transfer = if rem_elems == 0 {
-					VifTransfer::Idle
-				} else {
-					VifTransfer::Unpack {
-						vn,
-						vl,
-						usn,
-						addr,
-						rem_elems,
-						word_buf,
-						word_fill,
-						cycle_idx,
-					}
-				};
+			VifTransfer::Unpack(mut unpack) => {
+				unpack.buf[unpack.fill..unpack.fill + 4].copy_from_slice(&word.to_le_bytes());
+				unpack.fill += 4;
+				unpack.words_left = unpack.words_left.saturating_sub(1);
+				self.pump_unpack(unpack, vu1);
 			}
 		}
+	}
+
+	/// Performs every `UNPACK` write whose data has arrived.
+	fn pump_unpack(&mut self, mut unpack: UnpackState, vu1: &mut Vu1State) {
+		let (cl, wl) = self.write_cycle();
+		let size = element_bytes(unpack.vn, unpack.vl);
+		while unpack.writes_left > 0 {
+			// Filling writes (`WL > CL`) take no data once `CL` elements of the cycle are read.
+			let needs_data = wl <= cl || unpack.cycle < cl;
+			if needs_data && unpack.fill < size {
+				break;
+			}
+			let lanes = needs_data.then(|| {
+				let lanes = decode_element(unpack.vn, unpack.vl, unpack.usn, &unpack.buf);
+				unpack.buf.copy_within(size..unpack.fill, 0);
+				unpack.fill -= size;
+				lanes
+			});
+			let value = self.compose_write(&unpack, lanes, vu1.read_data_qw(unpack.addr));
+			vu1.write_data_qw(unpack.addr, value);
+			unpack.writes_left -= 1;
+			unpack.cycle += 1;
+			unpack.addr = unpack.addr.wrapping_add(1) & 0x03FF;
+			if unpack.cycle >= wl {
+				unpack.cycle = 0;
+				if wl < cl {
+					#[allow(clippy::cast_possible_truncation, reason = "CL and WL are 8-bit")]
+					let skip = (cl - wl) as u16;
+					unpack.addr = unpack.addr.wrapping_add(skip) & 0x03FF;
+				}
+			}
+		}
+		self.transfer = if unpack.words_left == 0 {
+			VifTransfer::Idle
+		} else {
+			VifTransfer::Unpack(unpack)
+		};
+	}
+
+	/// `(CL, WL)` with the hardware reading of zero as 256.
+	fn write_cycle(&self) -> (usize, usize) {
+		let wide = |v: u8| if v == 0 { 256 } else { usize::from(v) };
+		(wide(self.cycle_cl), wide(self.cycle_wl))
+	}
+
+	/// Merges one unpacked element with the `STMASK`, `STROW`, `STCOL` and `STMOD` settings.
+	#[allow(clippy::cast_possible_truncation)]
+	fn compose_write(
+		&mut self,
+		unpack: &UnpackState,
+		lanes: Option<[u32; 4]>,
+		previous: u128,
+	) -> u128 {
+		let cycle = unpack.cycle.min(3);
+		let mut out = 0u128;
+		for lane in 0..4usize {
+			let select = if unpack.masked {
+				(self.mask >> (8 * cycle + 2 * lane)) & 3
+			} else {
+				0
+			};
+			let value = match select {
+				1 => self.row[lane],
+				2 => self.col[cycle],
+				3 => (previous >> (lane * 32)) as u32,
+				_ => {
+					let data = lanes.map_or(0, |l| l[lane]);
+					match self.mode {
+						1 => data.wrapping_add(self.row[lane]),
+						2 => {
+							self.row[lane] = data.wrapping_add(self.row[lane]);
+							self.row[lane]
+						}
+						_ => data,
+					}
+				}
+			};
+			out |= u128::from(value) << (lane * 32);
+		}
+		out
 	}
 
 	#[allow(clippy::cast_possible_truncation)]
@@ -255,6 +314,13 @@ impl Vif1State {
 			0x17 => {
 				// MSCNT
 				self.mscal_ops = self.mscal_ops.saturating_add(1);
+				vu1.xtop = self.tops;
+				vu1.itop = self.itop;
+				self.tops = if self.tops == self.base {
+					self.base.wrapping_add(self.offset) & 0x03FF
+				} else {
+					self.base
+				};
 				let resume = vu1.pc;
 				vu1.run_microprogram(resume, gs, 16_384);
 			}
@@ -292,97 +358,84 @@ impl Vif1State {
 					imm & 0x03FF
 				};
 				let count = if num == 0 { 256 } else { num };
-				self.transfer = VifTransfer::Unpack {
+				let (cl, wl) = self.write_cycle();
+				let elements = if wl <= cl {
+					count
+				} else {
+					cl * (count / wl) + (count % wl).min(cl)
+				};
+				let unpack = UnpackState {
 					vn,
 					vl,
 					usn,
+					masked: cmd & 0x10 != 0,
 					addr: base_addr,
-					rem_elems: count,
-					word_buf: [0; 4],
-					word_fill: 0,
-					cycle_idx: 0,
+					writes_left: count,
+					words_left: (elements * element_bytes(vn, vl)).div_ceil(4),
+					cycle: 0,
+					buf: [0; 24],
+					fill: 0,
 				};
+				self.pump_unpack(unpack, vu1);
 			}
 			_ => {}
 		}
 	}
+}
 
-	fn advance_unpack_addr(&self, addr: u16, cycle_idx: &mut u8) -> u16 {
-		let wl = self.cycle_wl.max(1);
-		let cl = self.cycle_cl.max(1);
-		*cycle_idx = cycle_idx.saturating_add(1);
-		if *cycle_idx >= wl {
-			*cycle_idx = 0;
-			let skip = u16::from(cl.saturating_sub(wl));
-			addr.wrapping_add(1 + skip) & 0x03FF
-		} else {
-			addr.wrapping_add(1) & 0x03FF
-		}
-	}
-
-	#[allow(clippy::cast_possible_truncation)]
-	fn decode_unpack_elem(&self, vn: u8, vl: u8, usn: bool, words: &[u32; 4]) -> u128 {
-		let comps = usize::from(vn) + 1;
-		let mut lanes = [0u32; 4];
-		match vl {
-			0 => {
-				// 32-bit per component
-				lanes[..comps].copy_from_slice(&words[..comps]);
-			}
-			1 => {
-				// 16-bit per component
-				for (i, slot) in lanes.iter_mut().enumerate().take(comps) {
-					let raw = ((words[i / 2] >> ((i % 2) * 16)) & 0xFFFF) as u16;
-					*slot = if usn {
-						u32::from(raw)
-					} else {
-						i32::from(raw.cast_signed()).cast_unsigned()
-					};
-				}
-			}
-			2 => {
-				// 8-bit per component
-				for (i, slot) in lanes.iter_mut().enumerate().take(comps) {
-					let raw = ((words[0] >> (i * 8)) & 0xFF) as u8;
-					*slot = if usn {
-						u32::from(raw)
-					} else {
-						i32::from(raw.cast_signed()).cast_unsigned()
-					};
-				}
-			}
-			_ => {
-				// V4-5 (RGBA5551 packed in low 16 bits)
-				let p = (words[0] & 0xFFFF) as u16;
-				lanes[0] = u32::from((p & 0x1F) << 3);
-				lanes[1] = u32::from(((p >> 5) & 0x1F) << 3);
-				lanes[2] = u32::from(((p >> 10) & 0x1F) << 3);
-				lanes[3] = if (p & 0x8000) != 0 { 0x80 } else { 0 };
-			}
-		}
-
-		// S-* duplicates lane 0 across all 4 lanes per PS2 VIF spec
-		if vn == 0 {
-			lanes = [lanes[0]; 4];
-		}
-		if self.mode == 1 {
-			for i in 0..4 {
-				lanes[i] = lanes[i].wrapping_add(self.row[i]);
-			}
-		}
-		u128::from(lanes[0])
-			| (u128::from(lanes[1]) << 32)
-			| (u128::from(lanes[2]) << 64)
-			| (u128::from(lanes[3]) << 96)
+/// Size in bytes of one `UNPACK` element in the VIF stream.
+const fn element_bytes(vn: u8, vl: u8) -> usize {
+	let comps = (vn as usize) + 1;
+	match vl {
+		0 => comps * 4,
+		1 => comps * 2,
+		2 => comps,
+		_ => 2, // V4-5 packs RGBA5551 into one halfword
 	}
 }
 
-const fn unpack_words_per_elem(vn: u8, vl: u8) -> usize {
-	let comps = (vn as usize) + 1;
-	match vl {
-		0 => comps,             // 32-bit
-		1 => comps.div_ceil(2), // 16-bit
-		_ => 1,                 // 8-bit or V4-5
+/// Expands one stream element to the four 32-bit lanes written to VU DataMem.
+fn decode_element(vn: u8, vl: u8, usn: bool, bytes: &[u8; 24]) -> [u32; 4] {
+	if vl == 3 {
+		let p = u32::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+		return [
+			(p & 0x1F) << 3,
+			((p >> 5) & 0x1F) << 3,
+			((p >> 10) & 0x1F) << 3,
+			(p >> 15) << 7,
+		];
+	}
+	let comps = usize::from(vn) + 1;
+	let mut lanes = [0u32; 4];
+	for (i, slot) in lanes.iter_mut().enumerate().take(comps) {
+		*slot = match vl {
+			0 => u32::from_le_bytes([
+				bytes[i * 4],
+				bytes[i * 4 + 1],
+				bytes[i * 4 + 2],
+				bytes[i * 4 + 3],
+			]),
+			1 => {
+				let raw = u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
+				if usn {
+					u32::from(raw)
+				} else {
+					i32::from(raw.cast_signed()).cast_unsigned()
+				}
+			}
+			_ => {
+				if usn {
+					u32::from(bytes[i])
+				} else {
+					i32::from(bytes[i].cast_signed()).cast_unsigned()
+				}
+			}
+		};
+	}
+	match vn {
+		0 => [lanes[0]; 4],
+		1 => [lanes[0], lanes[1], lanes[0], lanes[1]],
+		_ => lanes,
 	}
 }
 
@@ -429,7 +482,7 @@ mod tests {
 
 		// 2. MPG (cmd=0x4A, num=2, addr=0): upload XGKICK + delay NOP
 		vif.write_word(0x4A02_0000, &mut vu, &mut gs);
-		let lower_xgkick = (0x40u32 << 25) | (0x1Au32 << 6) | 0x3Cu32;
+		let lower_xgkick = (0x40u32 << 25) | (0x1Bu32 << 6) | 0x3Cu32;
 		vif.write_word(lower_xgkick, &mut vu, &mut gs);
 		vif.write_word(0x4000_02FF, &mut vu, &mut gs);
 		vif.write_word(0x8000_033C, &mut vu, &mut gs);
@@ -442,5 +495,25 @@ mod tests {
 		assert_eq!(vif.mscal_ops, 1);
 		assert_eq!(vu.xgkick_count, 1);
 		assert_eq!(gs.primitives_drawn, 1);
+	}
+
+	#[test]
+	fn unpack_packs_narrow_elements_back_to_back_and_stays_in_sync() {
+		let mut vif = Vif1State::new();
+		let mut vu = Vu1State::new();
+		let mut gs = GsState::new(16, 16);
+
+		// STCYCL CL=1 WL=1, UNPACK V3-16 num=2 addr=0: 12 bytes of data, 3 words.
+		vif.write_word(0x0100_0101, &mut vu, &mut gs);
+		vif.write_word(0x6902_0000, &mut vu, &mut gs);
+		for word in [0x0002_0001, 0x0004_0003, 0x0006_0005] {
+			vif.write_word(word, &mut vu, &mut gs);
+		}
+		// The very next word is a VIFcode again.
+		vif.write_word(0x0700_1234, &mut vu, &mut gs);
+
+		assert_eq!(vif.mark, 0x1234);
+		assert_eq!(vu.data_mem[0], 1 | (2 << 32) | (3 << 64));
+		assert_eq!(vu.data_mem[1], 4 | (5 << 32) | (6 << 64));
 	}
 }

@@ -26,6 +26,9 @@ struct SmokeReport {
 	syscalls_handled: u64,
 	frames_rendered: u64,
 	window_frames: u64,
+	gs_prims: u64,
+	vram_uploads: u64,
+	sif_rpcs: u64,
 	measured_fps: f32,
 }
 
@@ -172,9 +175,9 @@ fn main() {
 	let smoke_secs = env::var("REFORGEON_SMOKE_SECS").unwrap_or_else(|_| "2.0".to_owned());
 
 	println!(
-		"| # | Game ID | Status | Exe MB | Build | Run | Entry -> PC | Steps | Syscalls | GS / Win Frames | FPS |"
+		"| # | Game ID | Status | Exe MB | Build | Run | Entry -> PC | Steps | Syscalls | GS / Win Frames | SIF RPC | GS Prims / VRAM | FPS |"
 	);
-	println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+	println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 
 	let mut ps2_pass = 0usize;
 	let mut ps2_fail = 0usize;
@@ -200,8 +203,14 @@ fn main() {
 				ps2_pass += 1;
 				#[expect(clippy::cast_precision_loss, reason = "display-only MiB")]
 				let mb = exe_bytes as f64 / 1_048_576.0;
+				// A clean run only proves the executable works; DRAWS also needs GS output.
+				let status = if smoke.gs_prims > 0 || smoke.vram_uploads > 0 {
+					"DRAWS"
+				} else {
+					"NO IMAGE"
+				};
 				println!(
-					"| {} | {} | PASS | {:.2} | {:.1}s | {:.1}s | 0x{:08X} -> 0x{:08X} | {} | {} | {} / {} | {:.1} | ({})",
+					"| {} | {} | {status} | {:.2} | {:.1}s | {:.1}s | 0x{:08X} -> 0x{:08X} | {} | {} | {} / {} | {} | {} / {} | {:.1} | ({})",
 					idx + 1,
 					gid,
 					mb,
@@ -213,6 +222,9 @@ fn main() {
 					smoke.syscalls_handled,
 					smoke.frames_rendered,
 					smoke.window_frames,
+					smoke.sif_rpcs,
+					smoke.gs_prims,
+					smoke.vram_uploads,
 					smoke.measured_fps,
 					label
 				);

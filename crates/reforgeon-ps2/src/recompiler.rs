@@ -370,6 +370,14 @@ fn emit_lifted_function(out: &mut String, elf: &ElfImage, fn_pc: u32) {
 		out,
 		"#[allow(non_snake_case, unused_variables)]\npub fn fn_{fn_pc:08X}(ee: &mut EeState) -> StepOutcome {{"
 	);
+	// Overlays and `ExecPS2` replace guest code: the lifted body only runs while the first word
+	// still matches what was compiled.
+	if let Some(first) = elf.read_word(fn_pc) {
+		let _ = writeln!(
+			out,
+			"\tif ee.read_u32(0x{fn_pc:08X}) != 0x{first:08X} {{\n\t\treturn ee.step();\n\t}}"
+		);
+	}
 	let mut pc = fn_pc;
 	let mut emitted = 0usize;
 	while emitted < 24 {
@@ -420,6 +428,7 @@ fn emit_lifted_function(out: &mut String, elf: &ElfImage, fn_pc: u32) {
 				);
 			}
 			_ => {
+				let _ = writeln!(out, "\tee.cycles += {emitted};");
 				let _ = writeln!(out, "\tee.pc = 0x{pc:08X};");
 				let _ = writeln!(out, "\treturn ee.step();");
 				let _ = writeln!(out, "}}\n");
@@ -429,6 +438,7 @@ fn emit_lifted_function(out: &mut String, elf: &ElfImage, fn_pc: u32) {
 		pc = pc.wrapping_add(4);
 		emitted += 1;
 	}
+	let _ = writeln!(out, "\tee.cycles += {emitted};");
 	let _ = writeln!(out, "\tee.pc = 0x{pc:08X};");
 	let _ = writeln!(out, "\tee.step()");
 	let _ = writeln!(out, "}}\n");
@@ -546,8 +556,8 @@ use reforgeon_input::{{
 	DS2_SELECT, DS2_SQUARE, DS2_START, DS2_TRIANGLE, DS2_UP, PadState, discover_connected,
 }};
 use reforgeon_ps2::{{
-	AspectPreset, IssueCategory, IssueRecorder, IssueSeverity, PerfMonitor, Ps2Machine,
-	RuntimeIssue, StepOutcome, compute_viewport, install_panic_hook, open_disc_and_boot_elf,
+	AspectPreset, FrameRun, IssueCategory, IssueRecorder, IssueSeverity, PerfMonitor,
+	Ps2Machine, RuntimeIssue, compute_viewport, install_panic_hook, open_disc_and_boot_elf,
 	resolve_issues_dir,
 }};
 
@@ -763,13 +773,16 @@ fn write_smoke_report_and_exit(
 	let syscalls_handled = counters.syscalls_handled.load(Ordering::Relaxed);
 	let frames_rendered = counters.frames_rendered.load(Ordering::Relaxed);
 	let window_frames = counters.window_frames.load(Ordering::Relaxed);
+	let gs_prims = counters.gs_prims.load(Ordering::Relaxed);
+	let vram_uploads = counters.vram_uploads.load(Ordering::Relaxed);
+	let sif_rpcs = counters.sif_rpcs.load(Ordering::Relaxed);
 	let error = runtime.lock().ok().and_then(|g| g.error.clone());
 	let err_json = match &error {{
 		Some(e) => format!("\"{{}}\"", e.replace('\\', "\\\\").replace('"', "\\\"")),
 		None => "null".to_owned(),
 	}};
 	let json = format!(
-		"{{{{\"title\":\"{{}}\",\"ready\":{{}},\"error\":{{}},\"entry_pc\":{{}},\"current_pc\":{{}},\"steps_executed\":{{}},\"syscalls_handled\":{{}},\"frames_rendered\":{{}},\"window_frames\":{{}},\"measured_fps\":{{:.2}}}}}}",
+		"{{{{\"title\":\"{{}}\",\"ready\":{{}},\"error\":{{}},\"entry_pc\":{{}},\"current_pc\":{{}},\"steps_executed\":{{}},\"syscalls_handled\":{{}},\"frames_rendered\":{{}},\"window_frames\":{{}},\"gs_prims\":{{}},\"vram_uploads\":{{}},\"sif_rpcs\":{{}},\"measured_fps\":{{:.2}}}}}}",
 		GAME_TITLE.replace('\\', "\\\\").replace('"', "\\\""),
 		ready,
 		err_json,
@@ -779,6 +792,9 @@ fn write_smoke_report_and_exit(
 		syscalls_handled,
 		frames_rendered,
 		window_frames,
+		gs_prims,
+		vram_uploads,
+		sif_rpcs,
 		measured_fps
 	);
 	if let Some(path) = report_json {{
@@ -865,25 +881,31 @@ impl GameWindow {{
 				}}
 			}}
 
-			const STEPS_PER_FRAME: u64 = 32_768;
+			// Guest time is counted in EE cycles; each host frame spends at most this long
+			// emulating, so a slow scene slows the guest down without freezing the window.
+			const FRAME_BUDGET: Duration = Duration::from_millis(15);
 			let mut next_tick = Instant::now();
 			loop {{
 				let buttons = cnt_worker.pad_buttons.load(Ordering::Relaxed);
 				machine.update_controller(0, PadState {{ buttons, ..PadState::default() }});
 				machine.sync_pad_buffers();
-				let mut executed = 0u64;
-				for _ in 0..STEPS_PER_FRAME {{
-					let out = if let Some(f) = units::lookup(machine.ee.pc) {{
-						f(&mut machine.ee)
-					}} else {{
-						machine.ee.step()
-					}};
-					executed += 1;
-					if out == StepOutcome::Halt {{
-						break;
+				let (frame, executed) = machine.run_frame(Instant::now() + FRAME_BUDGET, |ee| {{
+					let lifted = if ee.kernel.idle {{ None }} else {{ units::lookup(ee.pc) }};
+					match lifted {{
+						Some(f) => f(ee),
+						None => ee.step(),
 					}}
+				}});
+				if frame == FrameRun::Halted {{
+					let issue = RuntimeIssue::new(
+						IssueSeverity::Critical,
+						IssueCategory::Crash,
+						GAME_TITLE,
+						"Guest program stopped",
+						format!("Exit or BREAK at PC 0x{{:08X}}", machine.ee.pc),
+					);
+					let _ = rec_worker.record(&issue);
 				}}
-				machine.ee.tick_vsync();
 				let _ = machine.spu2.mix_frames(800);
 				if machine.ee.gs.has_visual_output() && machine.ee.gs.dirty {{
 					machine.ee.gs.scanout_vram();
@@ -923,8 +945,11 @@ impl GameWindow {{
 					machine.ee.sif.rpc_binds.saturating_add(machine.ee.sif.rpc_calls),
 					Ordering::Relaxed,
 				);
-				// Yielding 60 Hz sleep without busy-spinning 100% of a CPU core.
-				next_tick += Duration::from_micros(16_667);
+				if frame == FrameRun::Halted {{
+					break;
+				}}
+				// Pace at the guest's field rate without busy-spinning a CPU core.
+				next_tick += machine.ee.frame_duration();
 				let now = Instant::now();
 				if next_tick > now {{
 					let rem = next_tick.duration_since(now);

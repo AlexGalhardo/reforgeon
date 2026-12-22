@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::dmac::{DmaTargets, DmacState};
 use crate::elf::ElfImage;
+use crate::events::{EventState, STATUS_EIE};
 use crate::gs::GsState;
 use crate::r5900::{Instr, decode};
 use crate::sif::SifState;
@@ -16,6 +17,31 @@ pub const EE_RAM_SIZE: usize = 32 * 1024 * 1024;
 /// Size of Emotion Engine fast scratchpad RAM (16 KiB at `0x7000_0000`).
 pub const EE_SCRATCHPAD_SIZE: usize = 16 * 1024;
 
+/// Return address of a thread's entry function: reaching it ends the thread.
+const EXIT_SENTINEL: u32 = 0x0000_0FF4;
+/// Cycles charged for reading a status register that only time changes, so that busy-wait loops
+/// reach the next event without emulating millions of polls.
+const POLL_SKIP_CYCLES: u64 = 256;
+
+/// Offset into main RAM for the cached, uncached, accelerated and kernel segment mirrors.
+#[inline]
+fn ram_offset(addr: u32) -> Option<usize> {
+	matches!(addr >> 25, 0x00 | 0x10 | 0x18 | 0x40 | 0x50).then_some((addr & 0x01FF_FFFF) as usize)
+}
+
+/// VU memories mapped at `0x1100_0000`: `(unit, byte offset, is micro memory)`.
+fn vu_memory(addr: u32) -> Option<(u8, usize, bool)> {
+	let phys = addr & 0x1FFF_FFFF;
+	let offset = (phys & 0x3FFF) as usize;
+	match phys {
+		0x1100_0000..=0x1100_0FFF => Some((0, offset & 0x0FFF, true)),
+		0x1100_4000..=0x1100_4FFF => Some((0, offset & 0x0FFF, false)),
+		0x1100_8000..=0x1100_BFFF => Some((1, offset, true)),
+		0x1100_C000..=0x1100_FFFF => Some((1, offset, false)),
+		_ => None,
+	}
+}
+
 /// Result of executing one R5900 step or basic block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepOutcome {
@@ -25,7 +51,7 @@ pub enum StepOutcome {
 }
 
 /// Thread control block tracked by the clean-room PS2 Kernel HLE with saved register context
-/// for cooperative multi-thread switching (`StartThread` / `SleepThread` / `RotateThreadReadyQueue`).
+/// for multi-thread switching (`StartThread` / `SleepThread` / `RotateThreadReadyQueue`).
 #[derive(Debug, Clone)]
 pub struct HleThread {
 	pub id: i32,
@@ -35,6 +61,11 @@ pub struct HleThread {
 	pub priority: i32,
 	pub active: bool,
 	pub sleeping: bool,
+	pub suspended: bool,
+	/// `WakeupThread` calls that arrived before the matching `SleepThread`.
+	pub wakeup_count: u32,
+	/// Position inside the priority queue; the lowest runs first.
+	pub ready_order: u64,
 	pub waiting_sema: Option<i32>,
 	pub pc: u32,
 	pub gpr: [u128; 32],
@@ -57,6 +88,8 @@ pub struct IntcHandler {
 	pub cause: u32,
 	pub func: u32,
 	pub arg: u32,
+	/// `$gp` of the registering code, restored for the handler.
+	pub gp: u32,
 }
 
 /// Registered EE DMAC interrupt handler (`AddDmacHandler`, `syscall 0x12`).
@@ -66,15 +99,22 @@ pub struct DmacHandler {
 	pub channel: u32,
 	pub func: u32,
 	pub arg: u32,
+	/// `$gp` of the registering code, restored for the handler.
+	pub gp: u32,
 }
 
 /// Registered EE kernel alarm (`SetAlarm`, `syscall 0xFC`).
 #[derive(Debug, Clone, Copy)]
 pub struct KernelAlarm {
 	pub id: i32,
+	/// Requested delay in scanlines.
 	pub time: u32,
+	/// Guest cycle at which the alarm fires.
+	pub due: u64,
 	pub func: u32,
 	pub arg: u32,
+	/// `$gp` of the registering code, restored for the callback.
+	pub gp: u32,
 }
 
 /// Clean-room PlayStation 2 BIOS / Kernel HLE (`syscall 0x00..=0xFF`).
@@ -92,6 +132,11 @@ pub struct KernelHle {
 	pub next_thread_id: i32,
 	pub next_sema_id: i32,
 	pub current_thread: i32,
+	/// No thread can run; the CPU waits for an interrupt.
+	pub idle: bool,
+	pub ready_sequence: u64,
+	/// Lowest address of the main thread's stack, which bounds the heap.
+	pub main_stack_bottom: u32,
 	pub gs_imr: u64,
 	pub gs_crt_interlace: u32,
 	pub gs_crt_mode: u32,
@@ -119,6 +164,9 @@ impl KernelHle {
 				priority: 64,
 				active: true,
 				sleeping: false,
+				suspended: false,
+				wakeup_count: 0,
+				ready_order: 0,
 				waiting_sema: None,
 				pc: 0,
 				gpr: [0; 32],
@@ -139,7 +187,11 @@ impl KernelHle {
 			next_thread_id: 2,
 			next_sema_id: 1,
 			current_thread: 1,
-			gs_imr: 0,
+			idle: false,
+			ready_sequence: 0,
+			main_stack_bottom: 0x01F0_0000,
+			// Every GS interrupt source starts masked.
+			gs_imr: 0xFF00,
 			gs_crt_interlace: 1,
 			gs_crt_mode: 2,
 			gs_crt_ffmd: 1,
@@ -176,6 +228,16 @@ impl KernelHle {
 				StepOutcome::Continue
 			}
 			0x04 => StepOutcome::Halt, // Exit
+			0x07 => {
+				// ExecPS2(entry, gp, argc, argv): restart on a program already in memory.
+				let (entry, gp) = (ee.gpr_u32(4), ee.gpr_u32(5));
+				let (count, strings) = (ee.gpr_u32(6), ee.gpr_u32(7));
+				ee.pc = entry;
+				ee.set_gpr_u32(28, gp);
+				ee.set_gpr_u32(4, count);
+				ee.set_gpr_u32(5, strings);
+				StepOutcome::Continue
+			}
 			0x10 => {
 				// AddIntcHandler(cause, func, next, arg)
 				let cause = ee.gpr_u32(4);
@@ -189,6 +251,7 @@ impl KernelHle {
 						cause,
 						func,
 						arg,
+						gp: ee.gpr_u32(28),
 					});
 				}
 				#[allow(clippy::cast_sign_loss, reason = "positive handler id")]
@@ -205,7 +268,7 @@ impl KernelHle {
 				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
-			0x14 => {
+			0x14 | 0x1A => {
 				// EnableIntc(cause)
 				let cause = ee.gpr_u32(4) & 31;
 				let prev = (self.intc_enabled_mask >> cause) & 1;
@@ -213,7 +276,7 @@ impl KernelHle {
 				ee.set_gpr_u32(2, prev);
 				StepOutcome::Continue
 			}
-			0x15 => {
+			0x15 | 0x1B => {
 				// DisableIntc(cause)
 				let cause = ee.gpr_u32(4) & 31;
 				let prev = (self.intc_enabled_mask >> cause) & 1;
@@ -234,6 +297,7 @@ impl KernelHle {
 						channel,
 						func,
 						arg,
+						gp: ee.gpr_u32(28),
 					});
 				}
 				#[allow(clippy::cast_sign_loss, reason = "positive handler id")]
@@ -250,7 +314,7 @@ impl KernelHle {
 				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
-			0x16 => {
+			0x16 | 0x1C => {
 				// EnableDmac(channel)
 				let ch = ee.gpr_u32(4) & 31;
 				let prev = (self.dmac_enabled_mask >> ch) & 1;
@@ -258,7 +322,7 @@ impl KernelHle {
 				ee.set_gpr_u32(2, prev);
 				StepOutcome::Continue
 			}
-			0x17 => {
+			0x17 | 0x1D => {
 				// DisableDmac(channel)
 				let ch = ee.gpr_u32(4) & 31;
 				let prev = (self.dmac_enabled_mask >> ch) & 1;
@@ -295,6 +359,9 @@ impl KernelHle {
 						priority: prio,
 						active: false,
 						sleeping: false,
+						suspended: false,
+						wakeup_count: 0,
+						ready_order: 0,
 						waiting_sema: None,
 						pc: entry,
 						gpr: init_gpr,
@@ -321,14 +388,23 @@ impl KernelHle {
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
 				let tid = ee.gpr_u32(4) as i32;
 				let arg = ee.gpr_u32(5);
-				if let Some(t) = self.threads.get_mut(&tid) {
+				ee.set_gpr_u32(2, 0);
+				if tid != self.current_thread
+					&& let Some(t) = self.threads.get_mut(&tid)
+				{
 					t.active = true;
 					t.sleeping = false;
+					t.suspended = false;
+					t.wakeup_count = 0;
 					t.waiting_sema = None;
 					t.pc = t.entry;
+					t.gpr = [0; 32];
 					t.gpr[4] = u128::from(arg);
+					t.gpr[28] = u128::from(t.gp);
+					t.gpr[29] = u128::from(t.stack_top & !0x0F);
+					t.gpr[31] = u128::from(EXIT_SENTINEL);
+					self.enqueue(tid);
 				}
-				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
 			0x23 | 0x24 => {
@@ -336,11 +412,10 @@ impl KernelHle {
 				if let Some(cur) = self.threads.get_mut(&self.current_thread) {
 					cur.active = false;
 				}
-				self.switch_to_ready_thread(ee);
 				StepOutcome::Continue
 			}
-			0x25 => {
-				// TerminateThread
+			0x25 | 0x26 => {
+				// TerminateThread / iTerminateThread
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
 				let tid = ee.gpr_u32(4) as i32;
 				if let Some(t) = self.threads.get_mut(&tid) {
@@ -349,7 +424,7 @@ impl KernelHle {
 				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
-			0x29 => {
+			0x29 | 0x2A => {
 				// ChangeThreadPriority(tid, prio)
 				#[allow(
 					clippy::cast_possible_wrap,
@@ -367,9 +442,23 @@ impl KernelHle {
 				ee.set_gpr_u32(2, old as u32);
 				StepOutcome::Continue
 			}
-			0x2B => {
-				// RotateThreadReadyQueue
-				self.switch_to_ready_thread(ee);
+			0x2B | 0x2C => {
+				// RotateThreadReadyQueue(priority)
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 priority is i32")]
+				let prio = ee.gpr_u32(4) as i32;
+				ee.set_gpr_u32(2, 0);
+				self.rotate(ee, prio);
+				StepOutcome::Continue
+			}
+			0x2D | 0x2E => {
+				// ReleaseWaitThread(tid)
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
+				let tid = ee.gpr_u32(4) as i32;
+				if let Some(t) = self.threads.get_mut(&tid) {
+					t.sleeping = false;
+					t.waiting_sema = None;
+					self.enqueue(tid);
+				}
 				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
@@ -379,45 +468,126 @@ impl KernelHle {
 				ee.set_gpr_u32(2, self.current_thread as u32);
 				StepOutcome::Continue
 			}
-			0x30 => {
-				// ReferThreadStatus(tid, status_ptr)
+			0x30 | 0x31 => {
+				// ReferThreadStatus(tid, ee_thread_status_t *)
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
+				let raw_tid = ee.gpr_u32(4) as i32;
+				let tid = if raw_tid == 0 {
+					self.current_thread
+				} else {
+					raw_tid
+				};
 				let ptr = ee.gpr_u32(5);
-				if ptr >= 0x0001_0000 {
-					ee.write_u32(ptr, 1); // THS_RUN
+				let current = self.current_thread;
+				let mut status = 0;
+				if let Some(t) = self.threads.get(&tid) {
+					let waiting = t.sleeping || t.waiting_sema.is_some();
+					// THS_RUN, THS_READY, THS_WAIT, THS_SUSPEND or THS_DORMANT.
+					status = if !t.active {
+						0x10
+					} else if waiting {
+						if t.suspended { 0x0C } else { 0x04 }
+					} else if t.suspended {
+						0x08
+					} else if tid == current {
+						0x01
+					} else {
+						0x02
+					};
+					if ptr >= 0x0001_0000 {
+						let wait_type = if t.sleeping {
+							1
+						} else {
+							u32::from(t.waiting_sema.is_some()) * 2
+						};
+						let fields = [
+							(0, status),
+							(4, t.entry),
+							(20, t.priority.cast_unsigned()),
+							(24, t.priority.cast_unsigned()),
+							(36, wait_type),
+							(40, t.waiting_sema.unwrap_or(0).cast_unsigned()),
+							(44, t.wakeup_count),
+						];
+						for (offset, value) in fields {
+							ee.write_u32(ptr.wrapping_add(offset), value);
+						}
+					}
 				}
-				ee.set_gpr_u32(2, 1);
+				ee.set_gpr_u32(2, status);
 				StepOutcome::Continue
 			}
 			0x32 => {
-				// SleepThread: switch to another ready thread if available
-				if self.has_other_ready_thread() {
-					if let Some(cur) = self.threads.get_mut(&self.current_thread) {
+				// SleepThread: consume a queued wakeup, otherwise block.
+				ee.set_gpr_u32(2, self.current_thread.cast_unsigned());
+				if let Some(cur) = self.threads.get_mut(&self.current_thread) {
+					if cur.wakeup_count > 0 {
+						cur.wakeup_count -= 1;
+					} else {
 						cur.sleeping = true;
 					}
-					self.switch_to_ready_thread(ee);
 				}
-				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
-			0x33 => {
-				// WakeupThread(tid)
+			0x33 | 0x34 => {
+				// WakeupThread / iWakeupThread(tid)
+				let raw_tid = ee.gpr_u32(4);
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
-				let tid = ee.gpr_u32(4) as i32;
+				let tid = raw_tid as i32;
 				if let Some(t) = self.threads.get_mut(&tid) {
-					t.sleeping = false;
+					if t.sleeping {
+						t.sleeping = false;
+						self.enqueue(tid);
+					} else {
+						t.wakeup_count = t.wakeup_count.saturating_add(1);
+					}
 				}
-				ee.set_gpr_u32(2, 1);
+				ee.set_gpr_u32(2, raw_tid);
+				StepOutcome::Continue
+			}
+			0x35 | 0x36 => {
+				// CancelWakeupThread(tid) -> returns the discarded count
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
+				let raw_tid = ee.gpr_u32(4) as i32;
+				let tid = if raw_tid == 0 {
+					self.current_thread
+				} else {
+					raw_tid
+				};
+				let count = self
+					.threads
+					.get_mut(&tid)
+					.map_or(0, |t| std::mem::take(&mut t.wakeup_count));
+				ee.set_gpr_u32(2, count);
+				StepOutcome::Continue
+			}
+			0x37..=0x3A => {
+				// SuspendThread (0x37/0x38) and ResumeThread (0x39/0x3A)
+				let raw_tid = ee.gpr_u32(4);
+				#[allow(clippy::cast_possible_wrap, reason = "PS2 thread id is signed i32")]
+				let tid = raw_tid as i32;
+				if let Some(t) = self.threads.get_mut(&tid) {
+					t.suspended = num <= 0x38;
+					if num > 0x38 {
+						self.enqueue(tid);
+					}
+				}
+				ee.set_gpr_u32(2, raw_tid);
 				StepOutcome::Continue
 			}
 			0x3C => {
 				// RFU060_InitMainThread -> returns stack top
 				let stack_base = ee.gpr_u32(5);
 				let stack_size = ee.gpr_u32(6);
+				// A base of -1 places the stack at the very end of memory.
 				let top = if stack_base == 0 || stack_base == 0xFFFF_FFFF {
-					0x0200_0000u32.saturating_sub(stack_size.min(0x0010_0000))
+					self.main_stack_bottom = 0x0200_0000u32.saturating_sub(stack_size);
+					0x01FF_FFF0
 				} else {
+					self.main_stack_bottom = stack_base;
 					stack_base.wrapping_add(stack_size)
 				};
+				ee.set_gpr_u32(28, ee.gpr_u32(4));
 				ee.set_gpr_u32(2, top);
 				StepOutcome::Continue
 			}
@@ -426,7 +596,7 @@ impl KernelHle {
 				let heap_start = ee.gpr_u32(4);
 				let heap_size = ee.gpr_u32(5);
 				let end = if heap_size == 0 || heap_size == 0xFFFF_FFFF {
-					0x01F0_0000
+					self.main_stack_bottom
 				} else {
 					heap_start.wrapping_add(heap_size).min(0x01F8_0000)
 				};
@@ -444,8 +614,9 @@ impl KernelHle {
 				let sid = self.next_sema_id;
 				self.next_sema_id = self.next_sema_id.saturating_add(1);
 				let param = ee.gpr_u32(4);
+				// ee_sema_t: count, max_count, init_count, wait_threads, attr, option.
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 sema counts are i32")]
-				let init_c = ee.read_u32(param) as i32;
+				let init_c = ee.read_u32(param.wrapping_add(8)) as i32;
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 sema counts are i32")]
 				let max_c = ee.read_u32(param.wrapping_add(4)) as i32;
 				self.semas.insert(
@@ -460,11 +631,12 @@ impl KernelHle {
 				ee.set_gpr_u32(2, sid as u32);
 				StepOutcome::Continue
 			}
-			0x41 => {
-				// DeleteSema(sid) -> returns sid on success
+			0x41 | 0x49 => {
+				// DeleteSema / iDeleteSema(sid): waiters are released with -1.
 				let raw_sid = ee.gpr_u32(4);
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 sema id")]
 				let sid = raw_sid as i32;
+				while self.wake_sema_waiter(sid, u32::MAX) {}
 				self.semas.remove(&sid);
 				ee.set_gpr_u32(2, raw_sid);
 				StepOutcome::Continue
@@ -474,45 +646,36 @@ impl KernelHle {
 				let raw_sid = ee.gpr_u32(4);
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 sema id")]
 				let sid = raw_sid as i32;
-				let mut woke_waiter = false;
-				for t in self.threads.values_mut() {
-					if t.active && t.waiting_sema == Some(sid) {
-						t.waiting_sema = None;
-						t.gpr[2] = u128::from(raw_sid);
-						woke_waiter = true;
-						break;
-					}
-				}
-				if !woke_waiter && let Some(s) = self.semas.get_mut(&sid) {
+				if !self.wake_sema_waiter(sid, raw_sid)
+					&& let Some(s) = self.semas.get_mut(&sid)
+				{
 					s.count = (s.count + 1).min(s.max_count);
 				}
 				ee.set_gpr_u32(2, raw_sid);
 				StepOutcome::Continue
 			}
 			0x44 => {
-				// WaitSema(sid) -> acquire immediately if count > 0, else block this thread if
-				// another runnable thread exists (preventing worker threads from starving main!).
+				// WaitSema(sid) -> acquire if count > 0, else block until a signal.
 				let raw_sid = ee.gpr_u32(4);
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 sema id")]
 				let sid = raw_sid as i32;
-				let acquired = if let Some(s) = self.semas.get_mut(&sid)
-					&& s.count > 0
-				{
-					s.count -= 1;
-					true
-				} else {
-					false
-				};
-				ee.set_gpr_u32(2, raw_sid);
-				if !acquired && self.has_other_ready_thread() {
-					if let Some(cur) = self.threads.get_mut(&self.current_thread) {
-						cur.waiting_sema = Some(sid);
+				match self.semas.get_mut(&sid) {
+					Some(s) if s.count > 0 => {
+						s.count -= 1;
+						ee.set_gpr_u32(2, raw_sid);
 					}
-					self.switch_to_ready_thread(ee);
+					// A handler cannot block, and a missing semaphore is an error.
+					Some(_) if !ee.events.in_interrupt => {
+						ee.set_gpr_u32(2, raw_sid);
+						if let Some(cur) = self.threads.get_mut(&self.current_thread) {
+							cur.waiting_sema = Some(sid);
+						}
+					}
+					_ => ee.set_gpr_u32(2, 0xFFFF_FFFF),
 				}
 				StepOutcome::Continue
 			}
-			0x45 => {
+			0x45 | 0x46 => {
 				// PollSema(sid) -> returns `sid` if acquired, or -1 if count == 0
 				let raw_sid = ee.gpr_u32(4);
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 sema id")]
@@ -528,7 +691,7 @@ impl KernelHle {
 				ee.set_gpr_u32(2, if acquired { raw_sid } else { 0xFFFF_FFFF });
 				StepOutcome::Continue
 			}
-			0x46 => {
+			0x47 | 0x48 => {
 				// ReferSemaStatus(sid, param_ptr) -> writes current/max counts and returns sid
 				let raw_sid = ee.gpr_u32(4);
 				let ptr = ee.gpr_u32(5);
@@ -541,6 +704,12 @@ impl KernelHle {
 					{
 						ee.write_u32(ptr, s.count as u32);
 						ee.write_u32(ptr.wrapping_add(4), s.max_count as u32);
+						let waiting = self
+							.threads
+							.values()
+							.filter(|t| t.waiting_sema == Some(sid))
+							.count();
+						ee.write_u32(ptr.wrapping_add(12), u32::try_from(waiting).unwrap_or(0));
 					}
 				}
 				ee.set_gpr_u32(2, raw_sid);
@@ -611,26 +780,9 @@ impl KernelHle {
 				let len = ee.gpr_u32(5);
 				let id = ee.sif.execute_sif_set_dma(sdd, len, &mut ee.ram);
 				ee.set_gpr_u32(2, id);
-				// Fire DMAC Channel 5 (SIF0) handlers when IOP posted a SIF_CMD_REND reply,
-				// and also run direct end_function callbacks if no DMAC 5 handler took over.
-				let sif0_pending = ee.sif.take_sif0_irq_pending();
-				let handled_by_dmac5 = sif0_pending && self.has_enabled_dmac_handler(5);
-				let cbs = std::mem::take(&mut ee.sif.pending_callbacks);
-				if handled_by_dmac5 {
-					let handlers: Vec<DmacHandler> = self
-						.dmac_handlers
-						.iter()
-						.copied()
-						.filter(|h| h.channel == 5)
-						.collect();
-					for h in handlers {
-						self.dmac_irqs_fired = self.dmac_irqs_fired.saturating_add(1);
-						ee.invoke_callback(h.func, 5, h.arg);
-					}
-				} else {
-					for (func, arg) in cbs {
-						ee.invoke_callback(func, arg, 0);
-					}
+				// The IOP's reply arrives later on SIF0 (DMAC channel 5).
+				if ee.sif.has_sif0_reply() || !ee.sif.pending_callbacks.is_empty() {
+					ee.raise_dmac(5);
 				}
 				StepOutcome::Continue
 			}
@@ -685,7 +837,7 @@ impl KernelHle {
 				ee.set_gpr_u32(2, found);
 				StepOutcome::Continue
 			}
-			0xFC => {
+			0x18 | 0x1E | 0xFC | 0xFE => {
 				// SetAlarm(u16 time, void (*callback)(s32 id, u16 time, void *arg), void *arg)
 				let time = ee.gpr_u32(4) & 0xFFFF;
 				let func = ee.gpr_u32(5);
@@ -693,18 +845,21 @@ impl KernelHle {
 				let id = self.next_alarm_id;
 				self.next_alarm_id = self.next_alarm_id.saturating_add(1);
 				if func >= 0x0001_0000 && self.alarms.len() < 32 {
+					let delay = u64::from(time.max(1)) * 18_743;
 					self.alarms.push(KernelAlarm {
 						id,
 						time,
+						due: ee.cycles.saturating_add(delay),
 						func,
 						arg,
+						gp: ee.gpr_u32(28),
 					});
 				}
 				#[allow(clippy::cast_sign_loss, reason = "positive alarm id")]
 				ee.set_gpr_u32(2, id as u32);
 				StepOutcome::Continue
 			}
-			0xFD => {
+			0x19 | 0x1F | 0xFD | 0xFF => {
 				// ReleaseAlarm(s32 id)
 				#[allow(clippy::cast_possible_wrap, reason = "PS2 alarm id is signed i32")]
 				let id = ee.gpr_u32(4) as i32;
@@ -716,62 +871,6 @@ impl KernelHle {
 				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
-		}
-	}
-
-	fn has_enabled_dmac_handler(&self, channel: u32) -> bool {
-		((self.dmac_enabled_mask >> (channel & 31)) & 1) != 0
-			&& self.dmac_handlers.iter().any(|h| h.channel == channel)
-	}
-
-	fn has_other_ready_thread(&self) -> bool {
-		self.threads.values().any(|t| {
-			t.id != self.current_thread
-				&& t.active
-				&& !t.sleeping
-				&& t.waiting_sema.is_none()
-				&& t.pc >= 0x0001_0000
-		})
-	}
-
-	/// Cooperatively switches `ee` to the next active non-sleeping thread (round-robin).
-	pub fn switch_to_ready_thread(&mut self, ee: &mut EeState) {
-		let next_id = self
-			.threads
-			.values()
-			.find(|t| {
-				t.id > self.current_thread
-					&& t.active
-					&& !t.sleeping
-					&& t.waiting_sema.is_none()
-					&& t.pc >= 0x0001_0000
-			})
-			.or_else(|| {
-				self.threads.values().find(|t| {
-					t.id != self.current_thread
-						&& t.active
-						&& !t.sleeping
-						&& t.waiting_sema.is_none()
-						&& t.pc >= 0x0001_0000
-				})
-			})
-			.map(|t| t.id);
-
-		let Some(target_id) = next_id else {
-			return;
-		};
-		if let Some(cur) = self.threads.get_mut(&self.current_thread) {
-			cur.pc = ee.pc;
-			cur.gpr = ee.gpr;
-			cur.hi = ee.hi;
-			cur.lo = ee.lo;
-		}
-		if let Some(next) = self.threads.get(&target_id) {
-			ee.pc = next.pc;
-			ee.gpr = next.gpr;
-			ee.hi = next.hi;
-			ee.lo = next.lo;
-			self.current_thread = target_id;
 		}
 	}
 }
@@ -788,8 +887,8 @@ pub struct EeState {
 	pub fpr: [f32; 32],
 	pub facc: f32,
 	pub fcr31: u32,
-	pub vf: [[f32; 4]; 32],
-	pub vi: [u32; 16],
+	/// Vector Unit 0, driven by `COP2` macro instructions and by `VCALLMS` microprograms.
+	pub vu0: Vu1State,
 	pub cop0: [u32; 32],
 	pub ram: Vec<u8>,
 	pub scratchpad: [u8; EE_SCRATCHPAD_SIZE],
@@ -803,10 +902,13 @@ pub struct EeState {
 	pub timer_hold: [u32; 4],
 	pub kernel: KernelHle,
 	pub dmac: DmacState,
+	/// VIF0 feeds `vu0`; it decodes the same packet format as VIF1.
+	pub vif0: Vif1State,
 	pub vif1: Vif1State,
 	pub vu1: Vu1State,
 	pub gs: GsState,
 	pub sif: SifState,
+	pub events: EventState,
 }
 
 impl Default for EeState {
@@ -818,8 +920,8 @@ impl Default for EeState {
 impl EeState {
 	#[must_use]
 	pub fn new() -> Self {
-		let mut vf = [[0.0f32; 4]; 32];
-		vf[0] = [0.0, 0.0, 0.0, 1.0]; // VF00 is hardwired to (0, 0, 0, 1)
+		let mut cop0 = [0; 32];
+		cop0[12] = STATUS_EIE;
 		let mut ee = Self {
 			gpr: [0; 32],
 			hi: 0,
@@ -831,9 +933,8 @@ impl EeState {
 			fpr: [0.0; 32],
 			facc: 0.0,
 			fcr31: 0,
-			vf,
-			vi: [0; 16],
-			cop0: [0; 32],
+			vu0: Vu1State::new(),
+			cop0,
 			ram: vec![0u8; EE_RAM_SIZE],
 			scratchpad: [0u8; EE_SCRATCHPAD_SIZE],
 			cycles: 0,
@@ -845,110 +946,26 @@ impl EeState {
 			timer_hold: [0; 4],
 			kernel: KernelHle::new(),
 			dmac: DmacState::new(),
+			vif0: Vif1State::new(),
 			vif1: Vif1State::new(),
 			vu1: Vu1State::new(),
 			gs: GsState::default(),
 			sif: SifState::new(),
+			events: EventState::default(),
 		};
 		ee.set_gpr_u32(29, 0x01FF_FFF0); // default $sp near top of 32 MiB EE RAM
 		ee
 	}
 
-	/// Advances one 60 Hz VSync pulse: toggles GS VSync CSR bit, increments any pointers
-	/// registered via `SetVSyncFlag` (`syscall 0x73`), and runs enabled VBlank INTC handlers.
-	pub fn tick_vsync(&mut self) {
-		self.intc_stat |= (1 << 2) | (1 << 3); // VBLANK_S | VBLANK_E
-		self.gs.csr |= 0x0008;
-		self.gs.frames_presented = self.gs.frames_presented.wrapping_add(1);
-		if self.kernel.vsync_end_ptr != 0 {
-			let ptr = self.kernel.vsync_end_ptr;
-			let cur = self.read_u32(ptr);
-			self.write_u32(ptr, cur.wrapping_add(1));
-		}
-		if self.kernel.vsync_count_ptr != 0 {
-			let ptr = self.kernel.vsync_count_ptr;
-			let cur = self.read_u32(ptr);
-			self.write_u32(ptr, cur.wrapping_add(1));
-		}
-		// Raise compare/overflow flags on enabled EE Timers T0..T3 so timer INTC handlers
-		// (causes 9..=12) observe EQUF (bit 10) / OVFF (bit 11) and advance game clocks!
-		for t in 0..4 {
-			let mode = self.timer_mode[t];
-			if (mode & 0x0100) != 0 {
-				self.timer_mode[t] |= 0x0400; // EQUF
-			}
-			if (mode & 0x0200) != 0 {
-				self.timer_mode[t] |= 0x0800; // OVFF
-			}
-			if (mode & 0x0300) == 0 {
-				self.timer_mode[t] |= 0x0400;
-			}
-			self.timer_count[t] = self.timer_count[t].wrapping_add(1000) & 0xFFFF;
-		}
-		// Fire any pending kernel alarms (`SetAlarm` 0xFC) with `(id, time, arg)`
-		let alarms = std::mem::take(&mut self.kernel.alarms);
-		for alarm in alarms {
-			#[allow(clippy::cast_sign_loss, reason = "positive alarm id")]
-			self.invoke_callback3(alarm.func, alarm.id as u32, alarm.time, alarm.arg);
-		}
-		// Run registered & enabled GS (0), VBlank (2, 3), and Timer (9..=12) INTC handlers.
-		let handlers: Vec<IntcHandler> = self
-			.kernel
-			.intc_handlers
-			.iter()
-			.copied()
-			.filter(|h| {
-				matches!(h.cause, 0 | 2 | 3 | 9..=12)
-					&& ((self.kernel.intc_enabled_mask >> (h.cause & 31)) & 1) != 0
-			})
-			.collect();
-		for h in handlers {
-			self.kernel.intc_irqs_fired = self.kernel.intc_irqs_fired.saturating_add(1);
-			self.invoke_callback(h.func, h.cause, h.arg);
-		}
-		// Cooperatively rotate between active EE threads once per VSync
+	/// Lets the kernel pick the thread that owns the CPU.
+	pub(crate) fn run_scheduler(&mut self) {
 		let mut kernel = std::mem::take(&mut self.kernel);
-		kernel.switch_to_ready_thread(self);
+		kernel.reschedule(self);
 		self.kernel = kernel;
 	}
 
-	/// Safely invokes a guest interrupt callback (`func(a0, a1)`) on an isolated kernel
-	/// interrupt stack frame, restoring all guest CPU registers on return (`JR $ra`).
-	fn invoke_callback(&mut self, func: u32, a0: u32, a1: u32) {
-		self.invoke_callback3(func, a0, a1, 0);
-	}
-
-	/// Safely invokes a 3-argument guest kernel callback (`func(a0, a1, a2)`), e.g. `SetAlarm`.
-	fn invoke_callback3(&mut self, func: u32, a0: u32, a1: u32, a2: u32) {
-		const RETURN_SENTINEL: u32 = 0x0000_0FF0;
-		let saved_gpr = self.gpr;
-		let saved_pc = self.pc;
-		let saved_hi = self.hi;
-		let saved_lo = self.lo;
-
-		self.set_gpr_u32(4, a0);
-		self.set_gpr_u32(5, a1);
-		self.set_gpr_u32(6, a2);
-		self.set_gpr_u32(29, 0x01F8_FF00); // isolated interrupt stack
-		self.set_gpr_u32(31, RETURN_SENTINEL);
-		self.pc = func;
-
-		for _ in 0..2048 {
-			if self.pc == RETURN_SENTINEL || self.pc < 0x0001_0000 {
-				break;
-			}
-			if self.step() == StepOutcome::Halt {
-				break;
-			}
-		}
-
-		self.gpr = saved_gpr;
-		self.pc = saved_pc;
-		self.hi = saved_hi;
-		self.lo = saved_lo;
-	}
-
 	/// Loads an [`ElfImage`]'s segments into 32 MiB EE RAM and sets `pc` to `elf.entry`.
+	/// Also used to (re)start a program.
 	pub fn load_elf(&mut self, elf: &ElfImage) {
 		for seg in &elf.segments {
 			let base = (seg.vaddr & 0x01FF_FFFF) as usize;
@@ -1016,22 +1033,34 @@ impl EeState {
 		}
 	}
 
+	/// Bytes backing `addr` when it names plain memory: main RAM (and its mirrors) or scratchpad.
+	#[inline]
+	fn memory(&self, addr: u32, len: usize) -> Option<&[u8]> {
+		if let Some(offset) = ram_offset(addr) {
+			return self.ram.get(offset..offset + len);
+		}
+		if (0x7000_0000..0x7000_4000).contains(&addr) {
+			let offset = (addr - 0x7000_0000) as usize;
+			return self.scratchpad.get(offset..offset + len);
+		}
+		None
+	}
+
+	#[inline]
+	fn memory_mut(&mut self, addr: u32, len: usize) -> Option<&mut [u8]> {
+		if let Some(offset) = ram_offset(addr) {
+			return self.ram.get_mut(offset..offset + len);
+		}
+		if (0x7000_0000..0x7000_4000).contains(&addr) {
+			let offset = (addr - 0x7000_0000) as usize;
+			return self.scratchpad.get_mut(offset..offset + len);
+		}
+		None
+	}
+
 	#[must_use]
 	pub fn read_u8(&self, addr: u32) -> u8 {
-		if (0x7000_0000..0x7000_4000).contains(&addr) {
-			return self.scratchpad[(addr - 0x7000_0000) as usize];
-		}
-		// Mirror Uncached Accelerated (`0x3000_0000..0x31FF_FFFF`) to 32 MiB EE main RAM
-		let phys = if (0x3000_0000..0x3200_0000).contains(&addr) {
-			(addr & 0x01FF_FFFF) as usize
-		} else {
-			(addr & 0x1FFF_FFFF) as usize
-		};
-		if phys < EE_RAM_SIZE {
-			self.ram[phys]
-		} else {
-			0
-		}
+		self.memory(addr, 1).map_or(0, |m| m[0])
 	}
 
 	#[must_use]
@@ -1041,6 +1070,19 @@ impl EeState {
 
 	#[must_use]
 	pub fn read_u32(&self, addr: u32) -> u32 {
+		if let Some(m) = self.memory(addr, 4) {
+			return u32::from_le_bytes([m[0], m[1], m[2], m[3]]);
+		}
+		if let Some((unit, offset, is_micro)) = vu_memory(addr) {
+			let vu = if unit == 0 { &self.vu0 } else { &self.vu1 };
+			let value = if is_micro {
+				u128::from(vu.micro_mem[offset / 8]) >> ((offset % 8) * 8)
+			} else {
+				vu.data_mem[offset / 16] >> ((offset % 16) * 8)
+			};
+			#[allow(clippy::cast_possible_truncation, reason = "one word of the slot")]
+			return value as u32;
+		}
 		let phys = addr & 0x1FFF_FFFF;
 		if (0x1000_8000..=0x1000_E030).contains(&phys) {
 			return self.dmac.read_u32(phys);
@@ -1052,25 +1094,17 @@ impl EeState {
 			return val;
 		}
 		match phys {
-			// INTC_STAT / INTC_MASK (edge-triggered: set by tick_vsync, cleared by write-1)
-			0x1000_F000 => return self.intc_stat,
-			0x1000_F010 => return self.intc_mask,
-			// GS_CSR: alternate VSync/HBlank status bits so VSync waits progress cleanly
+			// INTC_STAT / INTC_MASK (edge-triggered: set by events, cleared by write-1)
+			0x1000_F000 => self.intc_stat,
+			0x1000_F010 => self.intc_mask,
+			// GS_CSR: status bits, FIFO "empty", revision 0x1B and ID 0x55
 			0x1200_1000 => {
-				return if (self.cycles >> 8) & 1 == 1 {
-					0x0008
-				} else {
-					0x0004
-				};
+				#[allow(clippy::cast_possible_truncation, reason = "CSR is a 32-bit view")]
+				let status = self.gs.csr as u32;
+				status | 0x551B_4000
 			}
-			_ => {}
+			_ => 0,
 		}
-		u32::from_le_bytes([
-			self.read_u8(addr),
-			self.read_u8(addr.wrapping_add(1)),
-			self.read_u8(addr.wrapping_add(2)),
-			self.read_u8(addr.wrapping_add(3)),
-		])
 	}
 
 	#[must_use]
@@ -1089,17 +1123,8 @@ impl EeState {
 	}
 
 	pub fn write_u8(&mut self, addr: u32, val: u8) {
-		if (0x7000_0000..0x7000_4000).contains(&addr) {
-			self.scratchpad[(addr - 0x7000_0000) as usize] = val;
-			return;
-		}
-		let phys = if (0x3000_0000..0x3200_0000).contains(&addr) {
-			(addr & 0x01FF_FFFF) as usize
-		} else {
-			(addr & 0x1FFF_FFFF) as usize
-		};
-		if phys < EE_RAM_SIZE {
-			self.ram[phys] = val;
+		if let Some(m) = self.memory_mut(addr, 1) {
+			m[0] = val;
 		}
 	}
 
@@ -1110,24 +1135,39 @@ impl EeState {
 	}
 
 	pub fn write_u32(&mut self, addr: u32, val: u32) {
+		if let Some(m) = self.memory_mut(addr, 4) {
+			m.copy_from_slice(&val.to_le_bytes());
+			return;
+		}
+		if let Some((unit, offset, is_micro)) = vu_memory(addr) {
+			let vu = if unit == 0 {
+				&mut self.vu0
+			} else {
+				&mut self.vu1
+			};
+			if is_micro {
+				let shift = (offset % 8) * 8;
+				let slot = &mut vu.micro_mem[offset / 8];
+				*slot = (*slot & !(0xFFFF_FFFF << shift)) | (u64::from(val) << shift);
+			} else {
+				let shift = (offset % 16) * 8;
+				let slot = &mut vu.data_mem[offset / 16];
+				*slot = (*slot & !(0xFFFF_FFFF << shift)) | (u128::from(val) << shift);
+			}
+			return;
+		}
 		let phys = addr & 0x1FFF_FFFF;
 		if self.write_timer_mmio(phys, val) {
 			return;
 		}
 		if (0x1000_8000..=0x1000_E030).contains(&phys) {
 			if let Some(ch) = self.dmac.write_u32(phys, val) {
-				self.dmac.execute_channel(
-					ch,
-					&mut DmaTargets {
-						ram: &mut self.ram,
-						scratchpad: &self.scratchpad,
-						vif1: &mut self.vif1,
-						vu1: &mut self.vu1,
-						gs: &mut self.gs,
-						sif: &mut self.sif,
-					},
-				);
+				self.kick_dma(ch);
 			}
+			return;
+		}
+		if phys == 0x1000_4000 {
+			self.vif0.write_word(val, &mut self.vu0, &mut self.gs);
 			return;
 		}
 		if phys == 0x1000_5000 {
@@ -1149,18 +1189,40 @@ impl EeState {
 		}
 		if (0x1200_0000..=0x1200_1080).contains(&phys) {
 			self.gs.write_privileged(phys, u64::from(val));
-			return;
-		}
-		let b = val.to_le_bytes();
-		for (i, byte) in b.iter().enumerate() {
-			#[allow(clippy::cast_possible_truncation, reason = "i is 0..4")]
-			self.write_u8(addr.wrapping_add(i as u32), *byte);
 		}
 	}
 
-	#[allow(clippy::cast_possible_truncation)]
-	const fn read_timer_mmio(&self, phys: u32) -> Option<u32> {
-		if phys > 0x1000_1830 || phys < 0x1000_0000 {
+	/// Runs a DMA channel that `CHCR.STR` just started and schedules its completion.
+	fn kick_dma(&mut self, ch: usize) {
+		match ch {
+			0 => {
+				for qw in self.dmac.take_source(ch, &self.ram, &self.scratchpad) {
+					self.vif0.write_qword(qw, &mut self.vu0, &mut self.gs);
+				}
+			}
+			8 | 9 => self
+				.dmac
+				.execute_spr(ch, &mut self.ram, &mut self.scratchpad),
+			_ => self.dmac.execute_channel(
+				ch,
+				&mut DmaTargets {
+					ram: &mut self.ram,
+					scratchpad: &self.scratchpad,
+					vif1: &mut self.vif1,
+					vu1: &mut self.vu1,
+					gs: &mut self.gs,
+					sif: &mut self.sif,
+				},
+			),
+		}
+		self.raise_dmac(ch);
+		if ch == 6 && self.sif.has_sif0_reply() {
+			self.raise_dmac(5);
+		}
+	}
+
+	fn read_timer_mmio(&self, phys: u32) -> Option<u32> {
+		if !(0x1000_0000..=0x1000_1830).contains(&phys) {
 			return None;
 		}
 		let off = phys - 0x1000_0000;
@@ -1169,7 +1231,7 @@ impl EeState {
 			return None;
 		}
 		match off & 0x7FF {
-			0x00 => Some((self.timer_count[idx].wrapping_add(self.cycles as u32)) & 0xFFFF),
+			0x00 => Some(self.timer_value(idx)),
 			0x10 => Some(self.timer_mode[idx]),
 			0x20 => Some(self.timer_comp[idx]),
 			0x30 => Some(self.timer_hold[idx]),
@@ -1186,6 +1248,7 @@ impl EeState {
 		if idx >= 4 {
 			return false;
 		}
+		self.advance_timers();
 		match off & 0x7FF {
 			0x00 => {
 				self.timer_count[idx] = val & 0xFFFF;
@@ -1224,6 +1287,10 @@ impl EeState {
 
 	pub fn write_u128(&mut self, addr: u32, val: u128) {
 		let phys = addr & 0x1FFF_FFF0;
+		if phys == 0x1000_4000 {
+			self.vif0.write_qword(val, &mut self.vu0, &mut self.gs);
+			return;
+		}
 		if phys == 0x1000_5000 {
 			// Direct VIF1 FIFO 128-bit quadword write
 			self.vif1.write_qword(val, &mut self.vu1, &mut self.gs);
@@ -1244,13 +1311,20 @@ impl EeState {
 
 	/// Executes one instruction at `self.pc` (including delay slot for branches/jumps).
 	pub fn step(&mut self) -> StepOutcome {
-		if self.pc == 0x0000_0FF4 {
-			let mut kernel = std::mem::take(&mut self.kernel);
-			if let Some(cur) = kernel.threads.get_mut(&kernel.current_thread) {
+		if self.cycles >= self.events.next_event {
+			self.process_events();
+		}
+		if self.kernel.idle {
+			// Nothing can run: jump straight to the next event.
+			self.cycles = self.events.next_event.max(self.cycles + 1);
+			return StepOutcome::Continue;
+		}
+		if self.pc == EXIT_SENTINEL {
+			let current = self.kernel.current_thread;
+			if let Some(cur) = self.kernel.threads.get_mut(&current) {
 				cur.active = false;
 			}
-			kernel.switch_to_ready_thread(self);
-			self.kernel = kernel;
+			self.run_scheduler();
 			return StepOutcome::Continue;
 		}
 		let pc = self.pc;
@@ -1477,6 +1551,9 @@ impl EeState {
 			Instr::Lw { rt, rs, offset } => {
 				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
 				self.set_gpr_u32(rt, self.read_u32(addr));
+				if matches!(addr & 0x1FFF_FFFF, 0x1000_F000 | 0x1200_1000) {
+					self.cycles += POLL_SKIP_CYCLES;
+				}
 				self.pc = next_pc;
 				StepOutcome::Continue
 			}
@@ -1489,6 +1566,9 @@ impl EeState {
 			Instr::Ld { rt, rs, offset } => {
 				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
 				self.set_gpr_u64(rt, self.read_u64(addr));
+				if addr & 0x1FFF_FFFF == 0x1200_1000 {
+					self.cycles += POLL_SKIP_CYCLES;
+				}
 				self.pc = next_pc;
 				StepOutcome::Continue
 			}
@@ -1649,7 +1729,9 @@ impl EeState {
 			| Instr::Mflo { .. }
 			| Instr::Mtlo { .. }
 			| Instr::Mfsa { .. }
-			| Instr::Mtsa { .. } => {
+			| Instr::Mtsa { .. }
+			| Instr::Mtsab { .. }
+			| Instr::Mtsah { .. } => {
 				self.execute_mul_div(instr);
 				self.pc = next_pc;
 				StepOutcome::Continue
@@ -1683,7 +1765,7 @@ impl EeState {
 				let idx = usize::from(ft & 31);
 				if idx != 0 {
 					for lane in 0..4u32 {
-						self.vf[idx][lane as usize] =
+						self.vu0.vf[idx][lane as usize] =
 							f32::from_bits(self.read_u32(addr.wrapping_add(lane * 4)));
 					}
 				}
@@ -1696,7 +1778,7 @@ impl EeState {
 				for lane in 0..4u32 {
 					self.write_u32(
 						addr.wrapping_add(lane * 4),
-						self.vf[idx][lane as usize].to_bits(),
+						self.vu0.vf[idx][lane as usize].to_bits(),
 					);
 				}
 				self.pc = next_pc;
@@ -1763,7 +1845,25 @@ impl EeState {
 				StepOutcome::Continue
 			}
 			Instr::Cop2Op { raw } => {
+				if (raw >> 21) & 0x1F == 0x08 {
+					// BC2F / BC2T / BC2FL / BC2TL: the condition is "VU busy", which never holds
+					// because microprograms complete when they are started.
+					let taken = raw & (1 << 16) == 0;
+					let likely = raw & (1 << 17) != 0;
+					#[allow(clippy::cast_possible_truncation, reason = "low 16 bits offset")]
+					let offset = (raw as u16).cast_signed();
+					return self.branch(next_pc, offset, taken, likely);
+				}
 				self.execute_cop2(raw);
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Cop0Op { raw } => {
+				match raw & 0x3F {
+					0x38 => self.cop0[12] |= STATUS_EIE,  // EI
+					0x39 => self.cop0[12] &= !STATUS_EIE, // DI
+					_ => {}
+				}
 				self.pc = next_pc;
 				StepOutcome::Continue
 			}
@@ -1771,6 +1871,10 @@ impl EeState {
 				self.pc = next_pc;
 				let mut kernel = std::mem::take(&mut self.kernel);
 				let outcome = kernel.handle_syscall(self);
+				// Blocking, waking or re-prioritising may hand the CPU to another thread.
+				if !self.events.in_interrupt {
+					kernel.reschedule(self);
+				}
 				self.kernel = kernel;
 				outcome
 			}
@@ -1832,6 +1936,11 @@ impl EeState {
 			Instr::Mtlo { rs } => self.lo = self.gpr_u64(rs),
 			Instr::Mfsa { rd } => self.set_gpr_u64(rd, u64::from(self.sa)),
 			Instr::Mtsa { rs } => self.sa = self.gpr_u32(rs) & 0x0F,
+			// `sa` counts bytes.
+			Instr::Mtsab { rs, imm } => self.sa = (self.gpr_u32(rs) ^ u32::from(imm)) & 0x0F,
+			Instr::Mtsah { rs, imm } => {
+				self.sa = ((self.gpr_u32(rs) ^ u32::from(imm)) & 0x07) * 2;
+			}
 			_ => {}
 		}
 	}
@@ -1951,10 +2060,17 @@ impl EeState {
 		let lhs = self.fpr[src];
 		let val = self.fpr[rhs];
 		match funct {
-			0x00 => self.fpr[dst] = lhs + val,
-			0x01 => self.fpr[dst] = lhs - val,
-			0x02 => self.fpr[dst] = lhs * val,
-			0x03 => self.fpr[dst] = if val == 0.0 { 0.0 } else { lhs / val },
+			0x00 => self.fpr[dst] = clamp_fpu(lhs + val),
+			0x01 => self.fpr[dst] = clamp_fpu(lhs - val),
+			0x02 => self.fpr[dst] = clamp_fpu(lhs * val),
+			// Division by zero saturates: the FPU has no infinities.
+			0x03 => {
+				self.fpr[dst] = if val == 0.0 {
+					f32::from_bits(((lhs.to_bits() ^ val.to_bits()) & 0x8000_0000) | 0x7F7F_FFFF)
+				} else {
+					clamp_fpu(lhs / val)
+				};
+			}
 			0x04 => self.fpr[dst] = val.abs().sqrt(),
 			0x05 => self.fpr[dst] = lhs.abs(),
 			0x06 => self.fpr[dst] = lhs,
@@ -1999,6 +2115,9 @@ impl EeState {
 		clippy::cast_possible_truncation
 	)]
 	fn execute_mmi(&mut self, funct: u8, sub: u8, rd: u8, rs: u8, rt: u8) {
+		if self.execute_mmi_wide(funct, sub, rd, rs, rt) {
+			return;
+		}
 		match funct {
 			0x00 | 0x01 | 0x10..=0x13 | 0x18..=0x1B | 0x20 | 0x21 | 0x04 => {
 				self.execute_mmi_scalar(funct, rd, rs, rt);
@@ -2331,7 +2450,7 @@ impl EeState {
 		match rs {
 			0x01 => {
 				// QMFC2: GPR[rt] = VF[rd]
-				let v = self.vf[usize::from(rd & 31)];
+				let v = self.vu0.vf[usize::from(rd)];
 				let q = u128::from(v[0].to_bits())
 					| (u128::from(v[1].to_bits()) << 32)
 					| (u128::from(v[2].to_bits()) << 64)
@@ -2339,16 +2458,27 @@ impl EeState {
 				self.set_gpr_u128(rt, q);
 			}
 			0x02 => {
-				// CFC2: GPR[rt] = VI[rd]
-				let idx = usize::from(rd & 15);
-				self.set_gpr_u32(rt, self.vi[idx]);
+				// CFC2: integer registers 0..16, then the control registers.
+				let value = match rd {
+					0..=15 => u32::from(self.vu0.vi[usize::from(rd)]),
+					16 => u32::from(self.vu0.status_flags),
+					17 => u32::from(self.vu0.mac_flags),
+					18 => self.vu0.clip_flags,
+					20 => self.vu0.r_reg,
+					21 => self.vu0.i_reg.to_bits(),
+					22 => self.vu0.q.to_bits(),
+					26 => u32::from(self.vu0.pc),
+					// FBRST, VPU-STAT (both units idle) and the CMSAR registers
+					_ => 0,
+				};
+				self.set_gpr_u32(rt, value);
 			}
 			0x05 => {
 				// QMTC2: VF[rd] = GPR[rt]
-				let idx = usize::from(rd & 31);
+				let idx = usize::from(rd);
 				if idx != 0 {
 					let q = self.gpr[usize::from(rt & 31)];
-					self.vf[idx] = [
+					self.vu0.vf[idx] = [
 						f32::from_bits(q as u32),
 						f32::from_bits((q >> 32) as u32),
 						f32::from_bits((q >> 64) as u32),
@@ -2357,12 +2487,27 @@ impl EeState {
 				}
 			}
 			0x06 => {
-				// CTC2: VI[rd] = GPR[rt]
-				let idx = usize::from(rd & 15);
-				if idx != 0 {
-					self.vi[idx] = self.gpr_u32(rt);
+				// CTC2
+				let value = self.gpr_u32(rt);
+				match rd {
+					1..=15 => self.vu0.vi[usize::from(rd)] = value as u16,
+					16 => {
+						self.vu0.status_flags =
+							(self.vu0.status_flags & 0x003F) | (value as u16 & 0x0FC0);
+					}
+					18 => self.vu0.clip_flags = value & 0x00FF_FFFF,
+					20 => self.vu0.r_reg = value & 0x007F_FFFF,
+					21 => self.vu0.i_reg = f32::from_bits(value),
+					22 => self.vu0.q = f32::from_bits(value),
+					// Writing CMSAR1 starts a VU1 microprogram.
+					31 => self
+						.vu1
+						.run_microprogram(value as u16, &mut self.gs, 16_384),
+					_ => {}
 				}
 			}
+			// `CO` set: macro-mode arithmetic
+			0x10..=0x1F => self.vu0.execute_macro(raw, &mut self.gs),
 			_ => {}
 		}
 	}
@@ -2387,6 +2532,17 @@ impl EeState {
 			self.pc = next_pc.wrapping_add(4);
 		}
 		StepOutcome::Continue
+	}
+}
+
+/// The EE FPU saturates at the largest finite value instead of producing infinities or NaNs.
+fn clamp_fpu(value: f32) -> f32 {
+	if value.is_finite() {
+		value
+	} else if value.is_sign_negative() {
+		f32::MIN
+	} else {
+		f32::MAX
 	}
 }
 
@@ -2521,12 +2677,60 @@ mod tests {
 	#[test]
 	fn mmio_status_registers_report_timers_sif_and_gs_csr() {
 		let mut ee = EeState::new();
+		// A timer only counts once `CUE` is set.
 		ee.cycles = 0x0123;
-		assert_eq!(ee.read_u32(0x1000_0000), 0x0123);
+		assert_eq!(ee.read_u32(0x1000_0000), 0);
+		ee.write_u32(0x1000_0010, 0x0080);
+		ee.cycles += 200;
+		assert_eq!(ee.read_u32(0x1000_0000), 100);
 		assert_eq!(ee.read_u32(0x1000_F230), 0x0006_0000);
-		assert_eq!(ee.read_u32(0x1200_1000), 0x0008);
-		ee.cycles = 0x0023;
-		assert_eq!(ee.read_u32(0x1200_1000), 0x0004);
+		// CSR reports revision and ID; VSINT appears with a vertical blank and clears on write-1.
+		assert_eq!(ee.read_u32(0x1200_1000), 0x551B_4000);
+		ee.tick_vsync();
+		assert_ne!(ee.read_u32(0x1200_1000) & 0x0008, 0);
+		ee.write_u32(0x1200_1000, 0x0008);
+		assert_eq!(ee.read_u32(0x1200_1000) & 0x0008, 0);
+	}
+
+	#[test]
+	fn scratchpad_words_do_not_alias_the_timer_registers() {
+		let mut ee = EeState::new();
+		ee.write_u32(0x7000_0000, 0x1234_5678);
+		ee.write_u32(0x7000_0010, 0x9ABC_DEF0);
+		assert_eq!(ee.read_u32(0x7000_0000), 0x1234_5678);
+		assert_eq!(ee.read_u32(0x7000_0010), 0x9ABC_DEF0);
+		assert_eq!(ee.timer_mode[0], 0);
+	}
+
+	#[test]
+	fn blocking_wait_hands_the_cpu_to_the_woken_thread_by_priority() {
+		let mut ee = EeState::new();
+		let syscall = |ee: &mut EeState, number: u32, a0: u32| {
+			ee.set_gpr_u32(3, number);
+			ee.set_gpr_u32(4, a0);
+			ee.write_u32(0x0010_0000, 0x0000_000C);
+			ee.pc = 0x0010_0000;
+			ee.step();
+			ee.gpr_u32(2)
+		};
+		// Semaphore with no tokens.
+		ee.write_u32(0x0010_0304, 1);
+		let sid = syscall(&mut ee, 0x40, 0x0010_0300);
+		// A more urgent thread (priority 10) starting preempts main at once.
+		ee.write_u32(0x0010_0404, 0x0020_0000); // entry
+		ee.write_u32(0x0010_0408, 0x0030_0000); // stack
+		ee.write_u32(0x0010_040C, 0x1000); // stack size
+		ee.write_u32(0x0010_0414, 10); // priority
+		let tid = syscall(&mut ee, 0x20, 0x0010_0400);
+		syscall(&mut ee, 0x22, tid);
+		assert_eq!(ee.pc, 0x0020_0000);
+		assert_eq!(ee.kernel.current_thread, 2);
+		// It blocks on the semaphore, main resumes and signals, and it runs again.
+		syscall(&mut ee, 0x44, sid);
+		assert_eq!(ee.kernel.current_thread, 1);
+		syscall(&mut ee, 0x42, sid);
+		assert_eq!(ee.kernel.current_thread, 2);
+		assert_eq!(ee.gpr_u32(2), sid);
 	}
 
 	#[test]
@@ -2572,12 +2776,13 @@ mod tests {
 		ee.execute_fpu(16, 0x34, 0, 1, 2);
 		assert_ne!(ee.fcr31 & (1 << 23), 0);
 
-		// VSync flag tick increments registered pointers
+		// SetVSyncFlag is one-shot: flag = 1 and the CSR value at the blank.
 		ee.kernel.vsync_end_ptr = 0x0010_0100;
-		ee.kernel.vsync_count_ptr = 0x0010_0104;
+		ee.kernel.vsync_count_ptr = 0x0010_0108;
+		ee.tick_vsync();
 		ee.tick_vsync();
 		assert_eq!(ee.read_u32(0x0010_0100), 1);
-		assert_eq!(ee.read_u32(0x0010_0104), 1);
+		assert_ne!(ee.read_u32(0x0010_0108) & 0x0008, 0);
 	}
 
 	#[test]
@@ -2598,8 +2803,8 @@ mod tests {
 		assert_eq!(ee.gpr[7], 0xBEEF_BEEF_BEEF_BEEF_1234_1234_1234_1234);
 
 		// CreateSema + WaitSema returns positive sema_id (not 0!)
-		ee.write_u32(0x0010_0200, 1); // init_count = 1
 		ee.write_u32(0x0010_0204, 4); // max_count = 4
+		ee.write_u32(0x0010_0208, 1); // init_count = 1
 		ee.set_gpr_u32(3, 0x40); // CreateSema
 		ee.set_gpr_u32(4, 0x0010_0200);
 		let mut k = std::mem::take(&mut ee.kernel);

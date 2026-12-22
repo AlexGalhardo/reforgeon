@@ -4,7 +4,7 @@
 //! aggregate hardware telemetry (entry PC, final PC, syscall ID histogram, hot-loop state, and
 //! DMAC/GIF/GS/SIF counters) so hardware bottlenecks can be resolved systematically.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::env;
 use std::path::Path;
 
@@ -35,6 +35,10 @@ fn trace_one(iso_path: &Path, budget: u64) {
 	let mut bad_pc_info: Option<String> = None;
 	let mut last_pc = machine.ee.pc;
 	let mut last_syscall = 0u32;
+	// Last guest calls as `(site, target, a0, a1, a2)`, with consecutive repeats folded.
+	let mut calls: VecDeque<(u32, u32, u32, u32, u32)> = VecDeque::new();
+	// Last syscalls as `(number, a0, a1, ra)`.
+	let mut recent_syscalls: VecDeque<(u32, u32, u32, u32)> = VecDeque::new();
 	for i in 0..budget {
 		let pc = machine.ee.pc;
 		if bad_pc_info.is_none() && (!(0x0001_0000..0x0200_0000).contains(&pc) || (pc & 3) != 0) {
@@ -56,6 +60,10 @@ fn trace_one(iso_path: &Path, budget: u64) {
 				last_syscall = v1;
 				let a0 = machine.ee.gpr_u32(4);
 				let a1 = machine.ee.gpr_u32(5);
+				recent_syscalls.push_back((v1, a0, a1, machine.ee.gpr_u32(31)));
+				if recent_syscalls.len() > 24 {
+					recent_syscalls.pop_front();
+				}
 				syscalls
 					.entry(v1)
 					.and_modify(|e| {
@@ -69,31 +77,30 @@ fn trace_one(iso_path: &Path, budget: u64) {
 				let key = format!("UNK(op=0x{:02X},fn=0x{:02X})", raw >> 26, raw & 0x3F);
 				*unimpl_ops.entry(key).or_insert(0) += 1;
 			}
-			Instr::Mmi { funct, sub, .. } => {
-				let supported = matches!(
-					(funct, sub),
-					(
-						0x00 | 0x01 | 0x04 | 0x10..=0x13 | 0x18..=0x1B | 0x20 | 0x21 | 0x34
-							| 0x36 | 0x37 | 0x3C | 0x3E | 0x3F,
-						_
-					) | (
-						0x08,
-						0x00..=0x0A | 0x10..=0x1B | 0x1E | 0x1F
-					) | (
-						0x28,
-						0x01..=0x03 | 0x05..=0x07 | 0x0A | 0x10..=0x12 | 0x14..=0x16 | 0x18..=0x1B
-					) | (0x09, 0x08..=0x0A | 0x0E | 0x12 | 0x13)
-						| (0x29, 0x08..=0x0A | 0x0E | 0x12 | 0x13 | 0x1B)
-				);
-				if !supported {
-					let key = format!("MMI(fn=0x{funct:02X},sub=0x{sub:02X})");
-					*unimpl_ops.entry(key).or_insert(0) += 1;
-				}
-			}
 			_ => {}
 		}
-		if i > 0 && i % 32_768 == 0 {
-			machine.ee.tick_vsync();
+		let target = match decoded {
+			Instr::Jal { target } => Some((pc & 0xF000_0000) | (target << 2)),
+			Instr::Jalr { rs, .. } => Some(machine.ee.gpr_u32(rs)),
+			_ => None,
+		};
+		if let Some(target) = target
+			&& !calls
+				.iter()
+				.rev()
+				.take(6)
+				.any(|c| c.0 == pc && c.1 == target)
+		{
+			calls.push_back((
+				pc,
+				target,
+				machine.ee.gpr_u32(4),
+				machine.ee.gpr_u32(5),
+				machine.ee.gpr_u32(6),
+			));
+			if calls.len() > 24 {
+				calls.pop_front();
+			}
 		}
 		last_pc = pc;
 		steps += 1;
@@ -131,8 +138,8 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		.values()
 		.map(|t| {
 			format!(
-				"T{}(act={},slp={},sem={:?},pc=0x{:08X})",
-				t.id, t.active, t.sleeping, t.waiting_sema, t.pc
+				"T{}(pri={},act={},slp={},sem={:?},pc=0x{:08X})",
+				t.id, t.priority, t.active, t.sleeping, t.waiting_sema, t.pc
 			)
 		})
 		.collect();
@@ -153,8 +160,16 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		.map(|(k, v)| format!("{k}={v}"))
 		.collect();
 
+	let rpcs: Vec<String> = machine
+		.ee
+		.sif
+		.rpc_trace
+		.iter()
+		.map(|(sid, num, slen, rsz)| format!("0x{sid:08X}#{num}(s={slen},r={rsz})"))
+		.collect();
+
 	println!(
-		"{label}\n  entry=0x{:08X} pc=0x{:08X} steps={steps} halt={halted} v0=0x{:08X} v1=0x{:08X} a0=0x{:08X} ra=0x{:08X}{}\n  dma_gif={} dma_vif1={} dma_sif={} vu1_kick={} gif_qw={} gs_prims={} vram={} bgcolor=0x{:06X} sif_rpc={} disc_reads={} intc_irq={} dmac_irq={} cids=[{}] sids=[{}]\n  unimpl=[{}]\n  threads=[{}]\n  hot=[{}]\n  syscalls=[{}]",
+		"{label}\n  entry=0x{:08X} pc=0x{:08X} steps={steps} halt={halted} v0=0x{:08X} v1=0x{:08X} a0=0x{:08X} ra=0x{:08X}{}\n  dma_gif={} dma_vif1={} dma_sif={} vu1_kick={} gif_qw={} gs_prims={} vram={} bgcolor=0x{:06X} sif_rpc={} disc_reads={} intc_irq={} dmac_irq={} cids=[{}] sids=[{}]\n  rpcs=[{}]\n  unimpl=[{}]\n  threads=[{}]\n  hot=[{}]\n  syscalls=[{}]",
 		elf.entry,
 		machine.ee.pc,
 		machine.ee.gpr_u32(2),
@@ -178,11 +193,32 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		machine.ee.kernel.dmac_irqs_fired,
 		cids.join(","),
 		sids.join(","),
+		rpcs.join(", "),
 		unimpl_desc.join(", "),
 		thread_desc.join(", "),
 		hot_desc.join(", "),
 		sys_list.join(", ")
 	);
+	println!(
+		"  frames={} cur_thread={} idle={} cycles={} intc_stat=0x{:X} intc_en=0x{:X} dmac_en=0x{:X} vu0_instr={} vu1_instr={}",
+		machine.ee.gs.frames_presented,
+		machine.ee.kernel.current_thread,
+		machine.ee.kernel.idle,
+		machine.ee.cycles,
+		machine.ee.intc_stat,
+		machine.ee.kernel.intc_enabled_mask,
+		machine.ee.kernel.dmac_enabled_mask,
+		machine.ee.vu0.instructions_executed,
+		machine.ee.vu1.instructions_executed,
+	);
+	if env::var_os("REFORGEON_TRACE_CALLS").is_some() {
+		for (site, target, a0, a1, a2) in calls {
+			println!("    call 0x{site:08X} -> 0x{target:08X} (0x{a0:X}, 0x{a1:X}, 0x{a2:X})");
+		}
+		for (number, a0, a1, ra) in recent_syscalls {
+			println!("    syscall 0x{number:02X} (0x{a0:X}, 0x{a1:X}) ra=0x{ra:08X}");
+		}
+	}
 }
 
 fn main() {

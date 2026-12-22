@@ -173,6 +173,8 @@ pub struct GsState {
 	pub vram_uploads: u64,
 	pub frames_presented: u64,
 	pub dirty: bool,
+	signal_irq: bool,
+	finish_irq: bool,
 }
 
 impl Default for GsState {
@@ -238,6 +240,8 @@ impl GsState {
 			gif_packets: 0,
 			primitives_drawn: 0,
 			vram_uploads: 0,
+			signal_irq: false,
+			finish_irq: false,
 			frames_presented: 0,
 			dirty: false,
 		}
@@ -449,8 +453,28 @@ impl GsState {
 				self.trx_y = 0;
 			}
 			0x54 => self.transfer_hwreg(val),
+			0x60 => {
+				// SIGNAL
+				self.csr |= 0x0001;
+				self.signal_irq = true;
+			}
+			0x61 => {
+				// FINISH: rasterisation is immediate, so the event is complete at once.
+				self.csr |= 0x0002;
+				self.finish_irq = true;
+			}
 			_ => {}
 		}
+	}
+
+	/// Takes the pending `SIGNAL` interrupt request.
+	pub(crate) fn take_signal_irq(&mut self) -> bool {
+		std::mem::take(&mut self.signal_irq)
+	}
+
+	/// Takes the pending `FINISH` interrupt request.
+	pub(crate) fn take_finish_irq(&mut self) -> bool {
+		std::mem::take(&mut self.finish_irq)
 	}
 
 	#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]

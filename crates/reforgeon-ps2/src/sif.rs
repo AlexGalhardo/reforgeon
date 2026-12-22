@@ -2,7 +2,7 @@
 //! (`CDVDFSV`, `FILEIO`, `LOADFILE`, `IOPHEAP`, `PADMAN`, `MCMAN`) backed directly by
 //! `reforgeon-disc` for read-only `.iso` / `.chd` access.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use reforgeon_disc::DiscImage;
 use reforgeon_input::DualShock2State;
@@ -31,6 +31,9 @@ const SIF_CMD_SET_SREG: u32 = 0x8000_0001;
 const SIF_CMD_INIT: u32 = 0x8000_0002;
 const SIF_CMD_RESET: u32 = 0x8000_0003;
 const SIF_CMD_REND: u32 = 0x8000_0008;
+/// IOP addresses reported as the RPC server's receive buffers.
+const IOP_RPC_BUFFER: u32 = 0x0005_0000;
+const IOP_RPC_CALLBACK_BUFFER: u32 = 0x0005_8000;
 const SIF_CMD_BIND: u32 = 0x8000_0009;
 const SIF_CMD_CALL: u32 = 0x8000_000A;
 
@@ -59,10 +62,13 @@ pub struct SifState {
 	pub seen_sids: Vec<u32>,
 	/// Recent SIF command IDs received from EE (metadata telemetry).
 	pub seen_cids: Vec<u32>,
+	/// Metadata trace of RPC calls: `(sid, rpc_number, send_len, recv_size)`.
+	pub rpc_trace: Vec<(u32, u32, u32, u32)>,
 	/// Pending `SifRpcClientData_t.end_function(end_param)` callbacks to invoke on EE.
 	pub pending_callbacks: Vec<(u32, u32)>,
-	/// Set when IOP wrote a `SIF_CMD_REND` reply into the EE SIF0 ring buffer (`sys_regs[1]`).
-	sif0_irq_pending: bool,
+	/// IOP packets waiting for `SIF0`, oldest first: each one owns the EE receive buffer
+	/// (`sys_regs[1]`) only while its interrupt is handled.
+	sif0_queue: VecDeque<[u8; 48]>,
 	/// Live `PADMAN` DMA buffer addresses registered by guest games for controller injection.
 	pub pad_dma_buffers: Vec<u32>,
 	/// Last non-command DMA payload sent from EE to IOP (`sdd[0]` in `sceSifCallRpc`).
@@ -102,8 +108,9 @@ impl SifState {
 			disc_reads: 0,
 			seen_sids: Vec::new(),
 			seen_cids: Vec::new(),
+			rpc_trace: Vec::new(),
 			pending_callbacks: Vec::new(),
-			sif0_irq_pending: false,
+			sif0_queue: VecDeque::new(),
 			pad_dma_buffers: Vec::new(),
 			last_send_payload: Vec::new(),
 			iop_heap_cursor: 0x0008_0000,
@@ -222,61 +229,67 @@ impl SifState {
 		1
 	}
 
-	/// Returns true and clears the pending flag if IOP posted a `SIF0` reply packet to EE RAM.
-	pub const fn take_sif0_irq_pending(&mut self) -> bool {
-		let was = self.sif0_irq_pending;
-		self.sif0_irq_pending = false;
-		was
+	/// Whether the IOP has a packet waiting to cross `SIF0`.
+	#[must_use]
+	pub fn has_sif0_reply(&self) -> bool {
+		!self.sif0_queue.is_empty()
 	}
 
-	/// Writes a 48-byte `SIF_CMD_REND (0x8000_0008)` completion packet into the EE `SIF0`
-	/// receive buffer (`sys_regs[1]`, `SIF_SYSREG_MAINADDR`) so guest `DMAC 5` handlers process
-	/// the RPC completion natively.
-	fn post_sif0_rend(
-		&mut self,
-		ram: &mut [u8],
-		pkt: &[u8],
-		client_ptr: u32,
-		orig_cid: u32,
-		server_handle: u32,
-	) {
+	/// Copies the oldest waiting packet into the EE receive buffer (`SIF_SYSREG_MAINADDR`), ready
+	/// for the guest's `DMAC 5` handler. Returns `false` when nothing was waiting.
+	pub fn deliver_sif0_reply(&mut self, ram: &mut [u8]) -> bool {
+		let Some(packet) = self.sif0_queue.pop_front() else {
+			return false;
+		};
+		write_ram_bytes(ram, self.sys_regs[1], &packet);
+		true
+	}
+
+	fn queue_sif0(&mut self, packet: [u8; 48]) {
 		let main_addr = self.sys_regs[1];
-		if !(0x0001_0000..0x0200_0000).contains(&(main_addr & 0x01FF_FFFF)) {
-			return;
+		if (0x0001_0000..0x0200_0000).contains(&(main_addr & 0x01FF_FFFF))
+			&& self.sif0_queue.len() < 64
+		{
+			self.sif0_queue.push_back(packet);
 		}
-		let pkt_addr = read_le_u32(pkt, 16);
-		let rpc_id = read_le_u32(pkt, 20);
+	}
+
+	/// Queues the `SIF_CMD_REND (0x8000_0008)` completion of an RPC request, so the guest's own
+	/// handler runs `end_function`, fills the client structure and signals its semaphore.
+	///
+	/// Layout: 16-byte command header, then `rec_id`, `pkt_addr`, `rpc_id`, `client`, `cid`,
+	/// `server`, `buf`, `cbuf`.
+	fn post_sif0_rend(&mut self, pkt: &[u8], client_ptr: u32, orig_cid: u32, server_handle: u32) {
+		let words = [
+			48,
+			0,
+			SIF_CMD_REND,
+			0,
+			read_le_u32(pkt, 16),
+			read_le_u32(pkt, 20),
+			read_le_u32(pkt, 24),
+			client_ptr,
+			orig_cid,
+			server_handle,
+			IOP_RPC_BUFFER,
+			IOP_RPC_CALLBACK_BUFFER,
+		];
 		let mut rend = [0u8; 48];
-		rend[0..4].copy_from_slice(&48u32.to_le_bytes()); // psize
-		rend[4..8].copy_from_slice(&0u32.to_le_bytes()); // dsize
-		rend[8..12].copy_from_slice(&SIF_CMD_REND.to_le_bytes()); // cid
-		rend[12..16].copy_from_slice(&0u32.to_le_bytes()); // opt
-		rend[16..20].copy_from_slice(&pkt_addr.to_le_bytes());
-		rend[20..24].copy_from_slice(&rpc_id.to_le_bytes());
-		rend[24..28].copy_from_slice(&client_ptr.to_le_bytes());
-		rend[28..32].copy_from_slice(&orig_cid.to_le_bytes());
-		rend[32..36].copy_from_slice(&server_handle.to_le_bytes());
-		write_ram_bytes(ram, main_addr, &rend);
-		self.sif0_irq_pending = true;
+		for (slot, word) in rend.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+			*slot = word.to_le_bytes();
+		}
+		self.queue_sif0(rend);
 	}
 
-	/// Writes a 24-byte `SIF_CMD_SET_SREG (0x8000_0001)` packet into EE `SIF0` buffer
-	/// (`sys_regs[1]`) so the guest `DMAC 5` handler updates `sreg[index] = value` natively
-	/// (required by `sceSifInitCmd` after IOP reset!).
-	fn post_sif0_set_sreg(&mut self, ram: &mut [u8], index: u32, value: u32) {
-		let main_addr = self.sys_regs[1];
-		if !(0x0001_0000..0x0200_0000).contains(&(main_addr & 0x01FF_FFFF)) {
-			return;
+	/// Queues `SIF_CMD_SET_SREG (0x8000_0001)` so the guest handler updates `sreg[index]`
+	/// (required by `sceSifInitCmd` after an IOP reset).
+	fn post_sif0_set_sreg(&mut self, index: u32, value: u32) {
+		let words = [24, 0, SIF_CMD_SET_SREG, 0, index, value];
+		let mut packet = [0u8; 48];
+		for (slot, word) in packet.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+			*slot = word.to_le_bytes();
 		}
-		let mut pkt = [0u8; 32];
-		pkt[0..4].copy_from_slice(&24u32.to_le_bytes()); // psize
-		pkt[4..8].copy_from_slice(&0u32.to_le_bytes()); // dsize
-		pkt[8..12].copy_from_slice(&SIF_CMD_SET_SREG.to_le_bytes()); // cid
-		pkt[12..16].copy_from_slice(&0u32.to_le_bytes()); // opt
-		pkt[16..20].copy_from_slice(&index.to_le_bytes());
-		pkt[20..24].copy_from_slice(&value.to_le_bytes());
-		write_ram_bytes(ram, main_addr, &pkt);
-		self.sif0_irq_pending = true;
+		self.queue_sif0(packet);
 	}
 
 	/// Handles a burst of 128-bit quadwords sent over DMAC Channel 6 (`SIF1`, EE -> IOP).
@@ -318,7 +331,7 @@ impl SifState {
 				}
 				self.sys_regs[2] = 1;
 				self.smflag |= 0x0006_0000;
-				self.post_sif0_set_sreg(ram, 0, 1);
+				self.post_sif0_set_sreg(0, 1);
 			}
 			SIF_CMD_SET_SREG => {
 				let idx = read_le_u32(bytes, 16);
@@ -351,9 +364,8 @@ impl SifState {
 		let server_handle = self.next_server_handle;
 		self.next_server_handle = self.next_server_handle.wrapping_add(0x0100);
 		self.server_handles.insert(server_handle, sid);
-		write_ram_u32(ram, client_ptr, 0);
 		write_ram_u32(ram, client_ptr.wrapping_add(0x24), server_handle);
-		self.post_sif0_rend(ram, pkt, client_ptr, SIF_CMD_BIND, server_handle);
+		self.post_sif0_rend(pkt, client_ptr, SIF_CMD_BIND, server_handle);
 		let cphys = (client_ptr & 0x01FF_FFFF) as usize;
 		if cphys + 0x24 <= ram.len() {
 			let end_fn = read_le_u32(ram, cphys + 0x1C);
@@ -390,8 +402,7 @@ impl SifState {
 		if sid != 0 && !self.seen_sids.contains(&sid) && self.seen_sids.len() < 32 {
 			self.seen_sids.push(sid);
 		}
-		write_ram_u32(ram, client_ptr, 0);
-		self.post_sif0_rend(ram, pkt, client_ptr, SIF_CMD_CALL, raw_server);
+		self.post_sif0_rend(pkt, client_ptr, SIF_CMD_CALL, raw_server);
 		if client_phys + 0x24 <= ram.len() {
 			let end_fn = read_le_u32(ram, client_phys + 0x1C);
 			let end_arg = read_le_u32(ram, client_phys + 0x20);
@@ -408,6 +419,11 @@ impl SifState {
 		} else {
 			Vec::new()
 		};
+		if self.rpc_trace.len() < 32 {
+			#[allow(clippy::cast_possible_truncation)]
+			self.rpc_trace
+				.push((sid, rpc_number, args.len() as u32, recv_size));
+		}
 
 		match sid {
 			SID_IOPHEAP => self.handle_iopheap(rpc_number, &args, recv_ptr, recv_size, ram),
@@ -452,7 +468,7 @@ impl SifState {
 		if recv_size < 4 {
 			return;
 		}
-		let ret = if rpc_number == 1 {
+		let ret = if matches!(rpc_number, 1 | 4) {
 			let req_size = read_le_u32(args, 0).clamp(0x1000, 0x0008_0000);
 			let aligned = (req_size + 0xFF) & !0xFF;
 			let addr = self.iop_heap_cursor;
@@ -797,10 +813,19 @@ mod tests {
 			.map(u128::from_le_bytes)
 			.collect();
 
+		sif.sys_regs[1] = 0x0012_0000;
 		sif.receive_ee_qwords(&qws, &mut ram);
 		assert_eq!(sif.rpc_binds, 1);
 		let handle = read_le_u32(&ram, 0x0010_0024);
 		assert_ne!(handle, 0);
+
+		// The reply names the client and the server where the guest's handler reads them.
+		assert!(sif.deliver_sif0_reply(&mut ram));
+		assert_eq!(read_le_u32(&ram, 0x0012_0008), SIF_CMD_REND);
+		assert_eq!(read_le_u32(&ram, 0x0012_001C), 0x0010_0000);
+		assert_eq!(read_le_u32(&ram, 0x0012_0020), SIF_CMD_BIND);
+		assert_eq!(read_le_u32(&ram, 0x0012_0024), handle);
+		assert!(!sif.has_sif0_reply());
 	}
 
 	#[test]

@@ -2,11 +2,29 @@
 //! `SIF`/`CDVD`), `SPU2` 48-voice ADPCM mixer, `MCMAN` 8 MiB memory card, and `PADMAN`
 //! (`reforgeon-input`).
 
+use std::time::Instant;
+
 use reforgeon_disc::DiscImage;
 use reforgeon_input::{DualShock2State, PadBank, PadState};
 
+use crate::ee::StepOutcome;
+
 pub use crate::gs::{GS_DEFAULT_HEIGHT, GS_DEFAULT_WIDTH, GsState};
 pub use crate::spu2::{SPU2_RAM_SIZE, SPU2_VOICE_COUNT, Spu2State};
+
+/// Why [`Ps2Machine::run_frame`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameRun {
+	/// The guest reached its next vertical blank.
+	Presented,
+	/// The host deadline passed first; the next call resumes the same guest frame.
+	OutOfTime,
+	/// The guest program exited or hit a `BREAK`.
+	Halted,
+}
+
+/// Instructions executed between two looks at the host clock.
+const STEPS_PER_CLOCK_CHECK: u32 = 4096;
 
 /// Complete clean-room PlayStation 2 machine combining EE (CPU + DMAC + VIF1 + VU1 + GS + SIF/CDVD),
 /// SPU2 (48-voice ADPCM mixer), 8 MiB Memory Card, and Native Controllers.
@@ -38,6 +56,32 @@ impl Ps2Machine {
 	/// can read files directly from `.iso` / `.chd`.
 	pub fn attach_disc(&mut self, disc: DiscImage) {
 		self.ee.sif.attach_disc(disc);
+	}
+
+	/// Runs the guest until its next vertical blank or until `deadline`, using `dispatch` to
+	/// execute one unit of guest code. Returns the reason and the number of dispatches.
+	pub fn run_frame(
+		&mut self,
+		deadline: Instant,
+		mut dispatch: impl FnMut(&mut crate::ee::EeState) -> StepOutcome,
+	) -> (FrameRun, u64) {
+		let presented = self.ee.gs.frames_presented;
+		let mut steps = 0u64;
+		loop {
+			for _ in 0..STEPS_PER_CLOCK_CHECK {
+				let outcome = dispatch(&mut self.ee);
+				steps += 1;
+				if outcome == StepOutcome::Halt {
+					return (FrameRun::Halted, steps);
+				}
+				if self.ee.gs.frames_presented != presented {
+					return (FrameRun::Presented, steps);
+				}
+			}
+			if Instant::now() >= deadline {
+				return (FrameRun::OutOfTime, steps);
+			}
+		}
 	}
 
 	/// Borrows the Graphics Synthesizer (`GS`) state.

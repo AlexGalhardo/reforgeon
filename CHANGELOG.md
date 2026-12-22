@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **ps2:** Guest events measured in EE cycles: vertical blank, the four hardware timers, kernel alarms, DMA completion interrupts, GS `FINISH`/`SIGNAL` and `GS_CSR`
+- **ps2:** `VU0` macro mode (`COP2`), `VIF0`, scratchpad DMA, the remaining `MMI` multiply, divide, shuffle and `HI`/`LO` instructions, and `MTSAB`/`MTSAH`
+- **ps2:** `Ps2Machine::run_frame`, which runs one guest field within a host time budget
+
+### Changed
+
+- **ps2:** The kernel scheduler is priority based, blocks on semaphores and `SleepThread`, and idles until an interrupt
+- **ps2:** Generated executables run a full guest field per frame instead of a fixed 32,768 dispatches, and the collection harness reports whether a title draws
+
+### Fixed
+
+- **ps2:** IOP replies use the `SifRpcRendPkt` layout and are queued, so bound RPC clients wake up
+- **ps2:** Word accesses to the scratchpad no longer hit the timer registers
+- **ps2:** `VU1` decodes `XGKICK`/`XTOP`, the `ITOF`/`FTOI` conversions and branch delay slots correctly
+- **ps2:** `VIF1` `UNPACK` keeps narrow formats in sync and applies `STMASK`/`STMOD`
+- **ps2:** `CreateSema` reads `init_count`, semaphore syscall numbers match the kernel table, and `MTSAB`/`MTSAH` are no longer executed as multiplications
+- **ps2:** Report frame spikes only for long stalls or consecutive hitches
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

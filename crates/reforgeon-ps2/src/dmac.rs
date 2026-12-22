@@ -24,6 +24,8 @@ pub struct DmaChannel {
 	pub tadr: u32,
 	pub asr0: u32,
 	pub asr1: u32,
+	/// Scratchpad address of the `fromSPR` / `toSPR` channels.
+	pub sadr: u32,
 }
 
 /// Mutable hardware targets passed to [`DmacState::execute_channel`].
@@ -99,6 +101,7 @@ impl DmacState {
 				0x30 => c.tadr,
 				0x40 => c.asr0,
 				0x50 => c.asr1,
+				0x80 => c.sadr,
 				_ => 0,
 			};
 		}
@@ -126,6 +129,7 @@ impl DmacState {
 				0x30 => c.tadr = val & 0x81FF_FFF0,
 				0x40 => c.asr0 = val & 0x81FF_FFF0,
 				0x50 => c.asr1 = val & 0x81FF_FFF0,
+				0x80 => c.sadr = val & 0x3FF0,
 				_ => {}
 			}
 			return None;
@@ -199,10 +203,75 @@ impl DmacState {
 			_ => {}
 		}
 
-		// Mark DMA channel idle & flag completion interrupt in D_STAT
-		self.channels[ch].chcr &= !0x100;
-		self.channels[ch].qwc = 0;
-		self.d_stat |= 1u32 << ch;
+		self.finish(ch);
+	}
+
+	/// Marks `ch` idle and flags its completion in `D_STAT`.
+	pub(crate) fn finish(&mut self, ch: usize) {
+		if let Some(channel) = self.channels.get_mut(ch) {
+			channel.chcr &= !0x100;
+			channel.qwc = 0;
+			self.d_stat |= 1u32 << ch;
+		}
+	}
+
+	/// Clears the completion flag of `ch`, as the kernel does before calling its handler.
+	pub(crate) fn acknowledge(&mut self, ch: u32) {
+		self.d_stat &= !(1u32 << (ch & 31));
+	}
+
+	/// Consumes the source chain of `ch` and returns its quadwords.
+	pub(crate) fn take_source(&mut self, ch: usize, ram: &[u8], scratchpad: &[u8]) -> Vec<u128> {
+		let mut qws = Vec::new();
+		if ch < self.channels.len() {
+			let mode = (self.channels[ch].chcr >> 2) & 0x03;
+			let tte = ((self.channels[ch].chcr >> 6) & 1) != 0;
+			self.collect_source_qwords(ch, mode, tte, ram, scratchpad, &mut qws);
+			self.finish(ch);
+		}
+		qws
+	}
+
+	/// Runs the scratchpad channels: `fromSPR` (8) and `toSPR` (9).
+	pub(crate) fn execute_spr(&mut self, ch: usize, ram: &mut [u8], scratchpad: &mut [u8]) {
+		if ch != 8 && ch != 9 {
+			return;
+		}
+		// The scratchpad address register sits at offset 0x80 of the channel.
+		let mut spr = (self.channels[ch].sadr & 0x3FF0) as usize;
+		let mode = (self.channels[ch].chcr >> 2) & 0x03;
+		if ch == 9 {
+			let mut qws = Vec::new();
+			let tte = ((self.channels[ch].chcr >> 6) & 1) != 0;
+			self.collect_source_qwords(ch, mode, tte, ram, scratchpad, &mut qws);
+			for qw in qws {
+				if let Some(slot) = scratchpad.get_mut(spr..spr + 16) {
+					slot.copy_from_slice(&qw.to_le_bytes());
+				}
+				spr = (spr + 16) & 0x3FF0;
+			}
+		} else {
+			let count = (self.channels[ch].qwc as usize).min(MAX_QWORDS_PER_KICK);
+			let mut addr = (self.channels[ch].madr & 0x01FF_FFF0) as usize;
+			for _ in 0..count {
+				if let (Some(source), Some(target)) =
+					(scratchpad.get(spr..spr + 16), ram.get_mut(addr..addr + 16))
+				{
+					target.copy_from_slice(source);
+				}
+				spr = (spr + 16) & 0x3FF0;
+				addr += 16;
+			}
+			#[allow(clippy::cast_possible_truncation, reason = "inside 32 MiB")]
+			{
+				self.channels[ch].madr = addr as u32;
+			}
+		}
+		#[allow(clippy::cast_possible_truncation, reason = "inside 16 KiB")]
+		{
+			self.channels[ch].sadr = spr as u32;
+		}
+		self.finish(ch);
 	}
 
 	fn collect_source_qwords(

@@ -1,0 +1,431 @@
+//! Guest-time events of the Emotion Engine: the cycle clock, vertical blank, the four hardware
+//! timers, kernel alarms, DMA completion and the delivery of interrupts to guest handlers.
+//!
+//! Everything here is measured in EE cycles, never in host time, so a slow host slows the guest
+//! down without changing the order in which the guest observes events.
+
+use std::time::Duration;
+
+use crate::ee::{DmacHandler, EeState, IntcHandler, StepOutcome};
+
+/// EE core clock in Hz.
+pub const EE_CLOCK_HZ: u64 = 294_912_000;
+/// Cycles per NTSC field (59.94 Hz).
+const FRAME_CYCLES_NTSC: u64 = 4_920_115;
+/// Cycles per PAL field (50 Hz).
+const FRAME_CYCLES_PAL: u64 = 5_898_240;
+/// The vertical blank takes roughly one twelfth of a field.
+const VBLANK_DIVISOR: u64 = 12;
+/// Cycles per scanline.
+const HBLANK_CYCLES: u64 = 18_743;
+/// Longest stretch of instructions between two event checks.
+const EVENT_QUANTUM: u64 = 256;
+/// Delay between a DMA kick and its completion interrupt.
+const DMA_IRQ_LATENCY: u64 = 512;
+/// Instruction budget of one interrupt handler; a handler that exceeds it is abandoned.
+const HANDLER_STEP_LIMIT: u64 = 2_000_000;
+/// Return address that marks the end of an interrupt handler.
+const HANDLER_RETURN: u32 = 0x0000_0FF0;
+/// Interrupt stack inside the first megabyte, which user programs never occupy.
+const INTERRUPT_STACK: u32 = 0x0007_F000;
+/// `Status.EIE`: interrupts enabled by `EI`, cleared by `DI`.
+pub(crate) const STATUS_EIE: u32 = 0x0001_0000;
+
+/// Scheduling state of the guest clock.
+#[derive(Debug, Clone, Default)]
+pub struct EventState {
+	/// Cycle at which `step` must next look at the clock.
+	pub(crate) next_event: u64,
+	frame_start: u64,
+	in_vblank: bool,
+	timer_clock: u64,
+	timer_remainder: [u64; 4],
+	hblank_seen: u64,
+	/// DMA channels whose completion interrupt is still to be delivered.
+	pending_dmac: u32,
+	dma_due: u64,
+	pub(crate) in_interrupt: bool,
+}
+
+impl EeState {
+	/// Schedules the completion interrupt of DMA channel `channel`.
+	pub(crate) fn raise_dmac(&mut self, channel: usize) {
+		self.events.pending_dmac |= 1u32 << (channel & 31);
+		self.events.dma_due = self.cycles.saturating_add(DMA_IRQ_LATENCY);
+		self.events.next_event = self.events.next_event.min(self.events.dma_due);
+	}
+
+	/// Forces a complete vertical blank now: start, handlers, end, handlers.
+	pub fn tick_vsync(&mut self) {
+		self.begin_vblank();
+		self.dispatch_interrupts();
+		self.end_vblank();
+		self.dispatch_interrupts();
+	}
+
+	/// Advances every time-driven unit to the current cycle and delivers due interrupts.
+	pub(crate) fn process_events(&mut self) {
+		self.advance_timers();
+
+		let frame = self.frame_cycles();
+		let vblank_at = self.events.frame_start + frame - frame / VBLANK_DIVISOR;
+		if !self.events.in_vblank && self.cycles >= vblank_at {
+			self.begin_vblank();
+		}
+		if self.events.in_vblank && self.cycles >= self.events.frame_start + frame {
+			self.end_vblank();
+		}
+
+		let hblank = self.cycles / HBLANK_CYCLES;
+		if hblank != self.events.hblank_seen {
+			self.events.hblank_seen = hblank;
+			self.gs.csr |= 0x0004; // HSINT
+		}
+
+		if self.gs.take_signal_irq() && self.kernel.gs_imr & (1 << 8) == 0 {
+			self.intc_stat |= 1;
+		}
+		if self.gs.take_finish_irq() && self.kernel.gs_imr & (1 << 9) == 0 {
+			self.intc_stat |= 1;
+		}
+
+		self.dispatch_interrupts();
+
+		let boundary = if self.events.in_vblank {
+			self.events.frame_start + frame
+		} else {
+			self.events.frame_start + frame - frame / VBLANK_DIVISOR
+		};
+		let mut next = boundary.min(self.cycles.saturating_add(EVENT_QUANTUM));
+		if self.events.pending_dmac != 0 {
+			next = next.min(self.events.dma_due);
+		}
+		self.events.next_event = next.max(self.cycles.saturating_add(1));
+	}
+
+	/// Real-time length of one guest video field (59.94 Hz NTSC or 50 Hz PAL).
+	#[must_use]
+	pub fn frame_duration(&self) -> Duration {
+		Duration::from_nanos(self.frame_cycles() * 1_000_000_000 / EE_CLOCK_HZ)
+	}
+
+	fn frame_cycles(&self) -> u64 {
+		// `SetGsCrt` mode 3 is PAL.
+		if self.kernel.gs_crt_mode == 3 {
+			FRAME_CYCLES_PAL
+		} else {
+			FRAME_CYCLES_NTSC
+		}
+	}
+
+	fn begin_vblank(&mut self) {
+		self.events.in_vblank = true;
+		self.intc_stat |= 1 << 2; // VBLANK_S
+		self.gs.csr = (self.gs.csr | 0x0008) ^ 0x2000; // VSINT, FIELD
+		if self.kernel.gs_imr & (1 << 11) == 0 {
+			self.intc_stat |= 1;
+		}
+		self.gs.frames_presented = self.gs.frames_presented.wrapping_add(1);
+		// `SetVSyncFlag` is one-shot: flag = 1 and the CSR value at this blank.
+		let flag = std::mem::take(&mut self.kernel.vsync_end_ptr);
+		if flag != 0 {
+			self.write_u32(flag, 1);
+		}
+		let csr_copy = std::mem::take(&mut self.kernel.vsync_count_ptr);
+		if csr_copy != 0 {
+			let csr = self.read_u64(0x1200_1000);
+			self.write_u64(csr_copy, csr);
+		}
+	}
+
+	fn end_vblank(&mut self) {
+		self.events.in_vblank = false;
+		self.intc_stat |= 1 << 3; // VBLANK_E
+		let frame = self.frame_cycles();
+		self.events.frame_start += frame;
+		if self.cycles >= self.events.frame_start + frame {
+			self.events.frame_start = self.cycles;
+		}
+	}
+
+	/// Current value of timer `index`, including cycles not yet folded into the counter.
+	pub(crate) fn timer_value(&self, index: usize) -> u32 {
+		let mode = self.timer_mode[index];
+		if mode & 0x80 == 0 {
+			return self.timer_count[index];
+		}
+		let pending = self.events.timer_remainder[index] + (self.cycles - self.events.timer_clock);
+		#[allow(clippy::cast_possible_truncation, reason = "timer counters are 16-bit")]
+		let ticks = (pending / timer_divisor(mode)) as u32;
+		self.timer_count[index].wrapping_add(ticks) & 0xFFFF
+	}
+
+	/// Folds elapsed cycles into the enabled timers (`CUE`) and raises their interrupts.
+	pub(crate) fn advance_timers(&mut self) {
+		let delta = self.cycles.saturating_sub(self.events.timer_clock);
+		self.events.timer_clock = self.cycles;
+		for t in 0..4 {
+			let mode = self.timer_mode[t];
+			if mode & 0x80 == 0 {
+				continue;
+			}
+			let divisor = timer_divisor(mode);
+			let total = self.events.timer_remainder[t] + delta;
+			self.events.timer_remainder[t] = total % divisor;
+			let ticks = total / divisor;
+			if ticks == 0 {
+				continue;
+			}
+			let old = u64::from(self.timer_count[t]);
+			let compare = u64::from(self.timer_comp[t]);
+			let mut new = old + ticks;
+			let distance = if compare > old {
+				compare - old
+			} else {
+				compare + 0x1_0000 - old
+			};
+			if ticks >= distance {
+				self.flag_timer(t, mode & 0x0100 != 0, 0x0400);
+				if mode & 0x40 != 0 {
+					// ZRET: the counter restarts at the compare match.
+					new = (ticks - distance) % compare.max(1);
+				}
+			}
+			if new > 0xFFFF {
+				self.flag_timer(t, mode & 0x0200 != 0, 0x0800);
+				new &= 0xFFFF;
+			}
+			#[allow(clippy::cast_possible_truncation, reason = "masked to 16 bits")]
+			{
+				self.timer_count[t] = new as u32 & 0xFFFF;
+			}
+		}
+	}
+
+	fn flag_timer(&mut self, timer: usize, interrupt: bool, flag: u32) {
+		let fresh = self.timer_mode[timer] & flag == 0;
+		self.timer_mode[timer] |= flag;
+		if interrupt && fresh {
+			self.intc_stat |= 1 << (9 + timer);
+		}
+	}
+
+	/// Runs the guest handlers of every pending, enabled interrupt, then lets the scheduler
+	/// preempt if a handler woke a more urgent thread.
+	fn dispatch_interrupts(&mut self) {
+		if self.events.in_interrupt {
+			return;
+		}
+		self.fire_due_alarms();
+		if self.cop0[12] & STATUS_EIE == 0 {
+			return;
+		}
+
+		if self.events.pending_dmac != 0 && self.cycles >= self.events.dma_due {
+			let pending = std::mem::take(&mut self.events.pending_dmac);
+			for channel in 0..10u32 {
+				if pending & (1 << channel) != 0 {
+					self.deliver_dmac(channel);
+				}
+			}
+		}
+
+		let ready = self.intc_stat & self.kernel.intc_enabled_mask;
+		if ready != 0 {
+			for cause in 0..16u32 {
+				if ready & (1 << cause) == 0 {
+					continue;
+				}
+				let handlers: Vec<IntcHandler> = self
+					.kernel
+					.intc_handlers
+					.iter()
+					.copied()
+					.filter(|h| h.cause == cause)
+					.collect();
+				if handlers.is_empty() {
+					// Nobody to acknowledge it: leave the bit for code that polls INTC_STAT.
+					continue;
+				}
+				self.intc_stat &= !(1 << cause);
+				for h in handlers {
+					self.kernel.intc_irqs_fired = self.kernel.intc_irqs_fired.saturating_add(1);
+					self.call_handler(h.func, h.gp, [cause, h.arg, 0]);
+				}
+			}
+		}
+
+		self.run_scheduler();
+	}
+
+	fn deliver_dmac(&mut self, channel: u32) {
+		let enabled = self.kernel.dmac_enabled_mask & (1 << channel) != 0;
+		let handlers: Vec<DmacHandler> = if enabled {
+			self.kernel
+				.dmac_handlers
+				.iter()
+				.copied()
+				.filter(|h| h.channel == channel)
+				.collect()
+		} else {
+			Vec::new()
+		};
+		if !handlers.is_empty() {
+			self.dmac.acknowledge(channel);
+		}
+		if channel == 5 {
+			// SIF0 carries the IOP's replies, one packet per interrupt.
+			let callbacks = std::mem::take(&mut self.sif.pending_callbacks);
+			while self.sif.deliver_sif0_reply(&mut self.ram) {
+				self.run_dmac_handlers(channel, &handlers);
+			}
+			// Without a kernel handler, the client's `end_function` is called directly.
+			if handlers.is_empty() {
+				let gp = self.gpr_u32(28);
+				for (func, arg) in callbacks {
+					self.call_handler(func, gp, [arg, 0, 0]);
+				}
+			}
+		} else {
+			self.run_dmac_handlers(channel, &handlers);
+		}
+	}
+
+	fn run_dmac_handlers(&mut self, channel: u32, handlers: &[DmacHandler]) {
+		for h in handlers {
+			self.kernel.dmac_irqs_fired = self.kernel.dmac_irqs_fired.saturating_add(1);
+			self.call_handler(h.func, h.gp, [channel, h.arg, 0]);
+		}
+	}
+
+	fn fire_due_alarms(&mut self) {
+		if self.kernel.alarms.iter().all(|a| a.due > self.cycles) {
+			return;
+		}
+		let now = self.cycles;
+		let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.kernel.alarms)
+			.into_iter()
+			.partition(|a| a.due <= now);
+		self.kernel.alarms = waiting;
+		for alarm in due {
+			self.call_handler(
+				alarm.func,
+				alarm.gp,
+				[alarm.id.cast_unsigned(), alarm.time, alarm.arg],
+			);
+		}
+	}
+
+	/// Calls guest `func(a0, a1, a2)` in interrupt context and restores the interrupted registers.
+	fn call_handler(&mut self, func: u32, gp: u32, args: [u32; 3]) {
+		if func < 0x0001_0000 {
+			return;
+		}
+		let saved_gpr = self.gpr;
+		let saved_pc = self.pc;
+		let saved_hilo = (self.hi, self.lo, self.hi1, self.lo1, self.sa);
+		let was_idle = std::mem::replace(&mut self.kernel.idle, false);
+		self.events.in_interrupt = true;
+
+		self.set_gpr_u32(4, args[0]);
+		self.set_gpr_u32(5, args[1]);
+		self.set_gpr_u32(6, args[2]);
+		if gp != 0 {
+			self.set_gpr_u32(28, gp);
+		}
+		self.set_gpr_u32(29, INTERRUPT_STACK);
+		self.set_gpr_u32(31, HANDLER_RETURN);
+		self.pc = func;
+
+		for _ in 0..HANDLER_STEP_LIMIT {
+			if self.pc == HANDLER_RETURN || self.pc < 0x0001_0000 {
+				break;
+			}
+			if self.step() == StepOutcome::Halt {
+				break;
+			}
+		}
+
+		self.events.in_interrupt = false;
+		self.kernel.idle = was_idle;
+		self.gpr = saved_gpr;
+		self.pc = saved_pc;
+		(self.hi, self.lo, self.hi1, self.lo1, self.sa) = saved_hilo;
+	}
+}
+
+/// EE cycles per count for `Tn_MODE.CLKS`: bus clock, /16, /256 (bus = EE / 2) or `HBLANK`.
+const fn timer_divisor(mode: u32) -> u64 {
+	match mode & 3 {
+		0 => 2,
+		1 => 32,
+		2 => 512,
+		_ => HBLANK_CYCLES,
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Writes a handler that stores `value` at `flag` and returns.
+	fn store_handler(ee: &mut EeState, at: u32, flag: u16, value: u16) {
+		let lui = 0x3C08_0020; // lui t0, 0x0020
+		let ori = 0x3409_0000 | u32::from(value); // ori t1, zero, value
+		let sw = 0xAD09_0000 | u32::from(flag); // sw t1, flag(t0)
+		for (i, word) in [lui, ori, sw, 0x03E0_0008, 0].into_iter().enumerate() {
+			#[allow(clippy::cast_possible_truncation)]
+			ee.write_u32(at + i as u32 * 4, word);
+		}
+	}
+
+	#[test]
+	fn dma_completion_reaches_the_registered_handler_after_a_latency() {
+		let mut ee = EeState::new();
+		store_handler(&mut ee, 0x0010_0000, 0x10, 0x55);
+		ee.kernel.dmac_handlers.push(DmacHandler {
+			id: 1,
+			channel: 2,
+			func: 0x0010_0000,
+			arg: 0,
+			gp: 0,
+		});
+		ee.kernel.dmac_enabled_mask = 1 << 2;
+		// Spin at 0x0010_1000 with `beq zero, zero, -1`.
+		ee.write_u32(0x0010_1000, 0x1000_FFFF);
+		ee.pc = 0x0010_1000;
+		ee.raise_dmac(2);
+		for _ in 0..DMA_IRQ_LATENCY * 2 {
+			ee.step();
+		}
+		assert_eq!(ee.read_u32(0x0020_0010), 0x55);
+		assert_eq!(ee.kernel.dmac_irqs_fired, 1);
+		assert!((0x0010_1000..0x0010_1008).contains(&ee.pc));
+	}
+
+	#[test]
+	fn enabled_timer_counts_bus_cycles_and_flags_its_compare_match() {
+		let mut ee = EeState::new();
+		ee.write_u32(0x1000_0020, 100); // T0_COMP
+		ee.write_u32(0x1000_0010, 0x0180); // CUE | CMPE, bus clock
+		ee.cycles = 202;
+		ee.advance_timers();
+		assert_eq!(ee.read_u32(0x1000_0000), 101);
+		assert_ne!(ee.read_u32(0x1000_0010) & 0x0400, 0);
+		assert_ne!(ee.intc_stat & (1 << 9), 0);
+	}
+
+	#[test]
+	fn vertical_blank_arrives_once_per_field_of_guest_cycles() {
+		let mut ee = EeState::new();
+		for _ in 0..3 {
+			ee.cycles += FRAME_CYCLES_NTSC;
+			ee.process_events();
+			ee.process_events();
+		}
+		assert_eq!(ee.gs.frames_presented, 3);
+		assert_ne!(ee.read_u32(0x1200_1000) & 0x0008, 0);
+		ee.write_u32(0x1200_1000, 0x0008);
+		assert_eq!(ee.read_u32(0x1200_1000) & 0x0008, 0);
+	}
+}
