@@ -15,7 +15,7 @@
 
 Every contributor and AI agent working on this crate shall follow these binding rules:
 
-1. **Clean-room only:** Implement exclusively from public PlayStation 2 hardware documentation (EE Core Instruction Set, EE User's Manual, VU User's Manual, GS User's Manual, SPU2 specifications) and empirical metadata telemetry. Never copy or port third-party copyleft emulator source code (`ADR-0001`).
+1. **Clean-room only:** Implement from public PlayStation 2 hardware documentation (EE Core Instruction Set, EE User's Manual, VU User's Manual, GS User's Manual, SPU2 specifications) and empirical metadata telemetry. Copyleft emulators such as PCSX2 may be read only to observe behaviour (`ADR-0001`); never copy, port or translate their source.
 2. **Memory safety:** Keep `#![forbid(unsafe_code)]` across `reforgeon-ps2`, `reforgeon-disc`, and `reforgeon-input`. Never panic (`unwrap`/`expect`/unchecked indexing) on guest-controlled memory, addresses, or disc bytes.
 3. **No game data in the repository:** Never commit, paste, or log disc contents, BIOS dumps, file listings, disassembly, or proprietary assets. Diagnostics emit aggregate hardware metadata only (PCs, syscall IDs, SIDs, CIDs, transfer counts, FPS).
 4. **Evidence over claims:** Every hardware fix shall be accompanied by a unit test that fails without the fix and a verified `trace_boot` or standalone `--smoke-seconds` run.
@@ -46,8 +46,11 @@ flowchart LR
 | --- | --- | --- |
 | `elf` | `crates/reforgeon-ps2/src/elf.rs` | Bounds-checked MIPS ELF32 parser and executable word iterator |
 | `r5900` | `crates/reforgeon-ps2/src/r5900.rs` | Typed MIPS R5900 instruction decoder (MIPS-III, MMI, COP0, FPU, COP2) |
-| `ee` | `crates/reforgeon-ps2/src/ee.rs` | `EeState` (32 MiB RAM, 16 KiB Scratchpad, Timers T0–T3, INTC) and `KernelHle` (syscalls, threads, semaphores, alarms, INTC/DMAC handlers) |
-| `dmac` | `crates/reforgeon-ps2/src/dmac.rs` | `DmacState` normal/chain/interleave DMA engine for Ch1 (`VIF1`), Ch2 (`GIF`), and Ch6 (`SIF1`) |
+| `ee` | `crates/reforgeon-ps2/src/ee.rs` | `EeState` (32 MiB RAM, 16 KiB Scratchpad, MMIO, instruction execution) and `KernelHle` syscalls |
+| `events` | `crates/reforgeon-ps2/src/events.rs` | Guest clock in EE cycles: vertical blank, timers T0–T3, alarms, DMA completion, GS events and interrupt delivery |
+| `sched` | `crates/reforgeon-ps2/src/sched.rs` | Priority scheduler without time slicing; blocking and idle |
+| `mmi` | `crates/reforgeon-ps2/src/mmi.rs` | 128-bit multiply, divide, shuffle and `HI`/`LO` transfers |
+| `dmac` | `crates/reforgeon-ps2/src/dmac.rs` | `DmacState` normal/chain DMA engine for `VIF0`, `VIF1`, `GIF`, `SIF1`, `fromSPR` and `toSPR` |
 | `vif` | `crates/reforgeon-ps2/src/vif.rs` | `Vif1State` packet parser (`STCYCL`, `OFFSET`, `BASE`, `ITOP`, `STMOD`, `MARK`, `STMASK`, `STROW`, `STCOL`, `MPG`, `MSCAL`/`MSCALF`/`MSCNT`, `DIRECT`/`DIRECTHL`, and all 13 `UNPACK` formats) |
 | `vu` | `crates/reforgeon-ps2/src/vu.rs` | `Vu1State` 16 KiB MicroMem + 16 KiB DataMem dual-issue Upper/Lower executor with `XGKICK` streaming to `GsState` |
 | `gs` | `crates/reforgeon-ps2/src/gs.rs` | `GsState` 4 MiB VRAM, 32-bit Z-buffer, `GIFtag` (`PACKED`/`REGLIST`/`IMAGE`/`A+D`), rasterizer (`POINT`/`LINE`/`SPRITE`/`TRIANGLE`), textures (`PSMCT32`/`24`/`16`, `PSMT8`/`4` CLUT, `TFX`), alpha test/blend, and 32bpp top-down BMP scanout |
@@ -94,9 +97,9 @@ The R5900 primary opcode `0x1C` (`MMI`) dispatches four SIMD sub-tables by `func
 
 | Syscall | Name | Critical ABI requirement |
 | --- | --- | --- |
-| `0x10..0x17` | `Add/Remove/Enable/Disable` `Intc`/`Dmac` | Store handlers and enable masks; fire `INTC` causes `0` (GS), `2`/`3` (VBlank), `9..=12` (Timers T0–T3) on `tick_vsync`, and `DMAC 5` (`SIF0`) when IOP posts a reply |
-| `0x20..0x33` | Thread scheduler | Preserve full per-thread `(gpr, pc, hi, lo, sleeping, waiting_sema)` context; return sentinel `0x0000_0FF4` terminates exiting threads cleanly |
-| `0x40..0x46` | Semaphores | **`WaitSema (0x44)` and `SignalSema (0x42/0x43)` shall return `sid` (positive), never `0`.** `PollSema (0x45)` returns `sid` on acquire or `-1` when count is `0`. `WaitSema` blocks the calling thread (`waiting_sema = Some(sid)`) when count is `0` and another runnable thread exists, preventing worker threads from starving the main thread |
+| `0x10..0x1F` | `Add/Remove/Enable/Disable` `Intc`/`Dmac`, alarms | Store handlers with their `$gp`; deliver each interrupt when its cause happens, on an interrupt stack below 1 MiB, only while `Status.EIE` is set; handlers never switch threads |
+| `0x20..0x3A` | Thread scheduler | Lowest priority number runs; no time slicing; `WakeupThread` before `SleepThread` is counted; return sentinel `0x0000_0FF4` ends a thread |
+| `0x40..0x49` | Semaphores | `CreateSema` reads `ee_sema_t.init_count` (+8) and `max_count` (+4). `WaitSema (0x44)` and `SignalSema (0x42/0x43)` return `sid`; `PollSema (0x45/0x46)` returns `sid` or `-1`; `ReferSemaStatus` is `0x47/0x48`. `WaitSema` with no token blocks, and the CPU idles until an interrupt when nothing can run |
 | `0x74` / `0x83` | `SetSyscall` / `FindAddress` | Store handlers in `0x8001_0000 + num * 4` so `libkernel` `FindAddress(0x8000_0000, 0x8008_0000, ...)` resolves syscall table slots |
 | `0x77` / `0x79` / `0x7A` | `SifSetDma` / `SifSetReg` / `SifGetReg` | Preserve `sys_regs[0..4]` (`SUBADDR`, `MAINADDR`, `RPCINIT`); negative syscall IDs (`-1..-127`) map via `raw_v1.unsigned_abs()` without `i8` truncation so `0x83` and `0xFC` remain positive |
 | `0x7C` | `Deci2Call` | Must return `-1` (`0xFFFF_FFFF`) on retail profiles so games do not spin forever awaiting a DevKit DECI2 TTY response |
@@ -110,6 +113,11 @@ The R5900 primary opcode `0x1C` (`MMI`) dispatches four SIMD sub-tables by `func
 4. **Real ISO 9660 LSN sector reads:** `SID_CDVD_SEARCHFILE` calls `DiscImage::locate_file` to return exact `(lsn, size)` in `sceCdlFILE`; `SID_CDVD_NCMD` (`sceCdRead` / `sceCdReadDVDV`) calls `DiscImage::read_sectors` directly into EE RAM; `SID_LOADFILE` RPC `1` (`SifLoadElf`) loads secondary ELF segments directly from the mounted disc image.
 5. **Live `PADMAN` DMA injection:** `SifState::write_pad_state` writes the 32-byte DualShock 2 `padButtonStatus` packet (status `0x00`, mode `0x79`, active-low buttons, right/left sticks, L2/R2 pressures) to both 128-byte `libpad` double-buffer slots (`+0` and `+128`).
 
+6. **`SIF0` replies:** RPC completions use the `SifRpcRendPkt_t` layout (16-byte header, `rec_id`, `pkt_addr`, `rpc_id`, `client`, `cid`, `server`, `buf`, `cbuf`), are queued, and each one is written to `MAINADDR` right before its `DMAC 5` handler runs.
+
+7. **Library version:** `LOADFILE` and `FILEIO` function `0xFF` answer with the four-digit release tag embedded in the program (`PsIIlibkernl3000`); any other answer makes the library retry forever.
+8. **Asynchronous `FILEIO` (3.x):** the `0xFF` call passes an EE buffer. Later calls carry `{semaphore, result pointer, result size, flags}` before the arguments; the IOP writes `{semaphore, result pointer, result size, 0, result}` to the buffer and sends command `0x8000_0011`.
+
 ## 5. Diagnostic and bring-up workflow for future AI agents
 
 When unblocking a new commercial title or investigating a hang/visual regression, follow this loop:
@@ -119,6 +127,8 @@ When unblocking a new commercial title or investigating a hang/visual regression
    ```bash
    REFORGEON_TRACE_STEPS=5000000 cargo run --release -p reforgeon-ps2 --example trace_boot -- <path-to-local-iso>
    ```
+
+   Set `REFORGEON_TRACE_CALLS=1` to also print the last guest calls and syscalls (addresses and arguments only).
 
 2. **Read the telemetry lines in order:**
    - `unimpl=[...]`: Fix any missing R5900/MMI/FPU/COP2 instructions first.

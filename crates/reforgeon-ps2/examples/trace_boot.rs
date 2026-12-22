@@ -4,7 +4,7 @@
 //! aggregate hardware telemetry (entry PC, final PC, syscall ID histogram, hot-loop state, and
 //! DMAC/GIF/GS/SIF counters) so hardware bottlenecks can be resolved systematically.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::path::Path;
 
@@ -37,6 +37,8 @@ fn trace_one(iso_path: &Path, budget: u64) {
 	let mut last_syscall = 0u32;
 	// Last guest calls as `(site, target, a0, a1, a2)`, with consecutive repeats folded.
 	let mut calls: VecDeque<(u32, u32, u32, u32, u32)> = VecDeque::new();
+	let mut loads: BTreeMap<(u32, u32), u64> = BTreeMap::new();
+	let mut commands: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
 	// Last syscalls as `(number, a0, a1, ra)`.
 	let mut recent_syscalls: VecDeque<(u32, u32, u32, u32)> = VecDeque::new();
 	for i in 0..budget {
@@ -79,11 +81,44 @@ fn trace_one(iso_path: &Path, budget: u64) {
 			}
 			_ => {}
 		}
+		let load = match decoded {
+			Instr::Lw { rs, offset, .. }
+			| Instr::Lbu { rs, offset, .. }
+			| Instr::Lb { rs, offset, .. }
+			| Instr::Lhu { rs, offset, .. }
+			| Instr::Lh { rs, offset, .. }
+			| Instr::Ld { rs, offset, .. } => Some(
+				machine
+					.ee
+					.gpr_u32(rs)
+					.wrapping_add_signed(i32::from(offset)),
+			),
+			_ => None,
+		};
+		// Addresses polled at the very end of the run, skipping the current stack frame.
+		if let Some(addr) = load
+			&& i + 200_000 >= budget
+			&& addr.wrapping_sub(machine.ee.gpr_u32(29)) > 0x400
+		{
+			*loads.entry((pc, addr)).or_insert(0) += 1;
+		}
 		let target = match decoded {
 			Instr::Jal { target } => Some((pc & 0xF000_0000) | (target << 2)),
 			Instr::Jalr { rs, .. } => Some(machine.ee.gpr_u32(rs)),
 			_ => None,
 		};
+		// `sceSifAddCmdHandler(cid, handler, data)`-shaped calls.
+		let watched = env::var("REFORGEON_TRACE_TARGET")
+			.ok()
+			.and_then(|a| u32::from_str_radix(&a, 16).ok());
+		if let Some(target) = target
+			&& (watched == Some(target)
+				|| watched.is_none()
+					&& (0x8000_0000..0x8000_0100).contains(&machine.ee.gpr_u32(4))
+					&& (0x0001_0000..0x0200_0000).contains(&machine.ee.gpr_u32(5)))
+		{
+			commands.insert((machine.ee.gpr_u32(4), target, machine.ee.gpr_u32(5)));
+		}
 		if let Some(target) = target
 			&& !calls
 				.iter()
@@ -211,9 +246,60 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		machine.ee.vu0.instructions_executed,
 		machine.ee.vu1.instructions_executed,
 	);
+	// Locate a function pointer in RAM and dump the `{handler, data}` table around it.
+	if let Some(needle) = env::var("REFORGEON_TRACE_FINDWORD")
+		.ok()
+		.and_then(|a| u32::from_str_radix(&a, 16).ok())
+	{
+		for base in (0x0010_0000u32..0x0200_0000)
+			.step_by(4)
+			.filter(|a| machine.ee.read_u32(*a) == needle)
+			.take(4)
+		{
+			let around: Vec<String> = (0..48u32)
+				.filter_map(|i| {
+					let at = base.wrapping_sub(64).wrapping_add(i * 4);
+					let word = machine.ee.read_u32(at);
+					(word != 0)
+						.then(|| format!("{:+}:0x{word:08X}", i64::from(at) - i64::from(base)))
+				})
+				.collect();
+			println!("    found at 0x{base:08X}: {}", around.join(" "));
+		}
+	}
+	// Short strings only (at most 24 bytes), e.g. library version tags.
+	if let Ok(list) = env::var("REFORGEON_TRACE_PEEK") {
+		for addr in list
+			.split(',')
+			.filter_map(|a| u32::from_str_radix(a.trim_start_matches("0x"), 16).ok())
+		{
+			let text: String = (0..24)
+				.map(|i| machine.ee.read_u8(addr + i))
+				.map(|b| {
+					if b.is_ascii_graphic() || b == b' ' {
+						char::from(b)
+					} else {
+						'.'
+					}
+				})
+				.collect();
+			println!("    str [0x{addr:08X}] = \"{text}\"");
+		}
+	}
 	if env::var_os("REFORGEON_TRACE_CALLS").is_some() {
+		let mut polled: Vec<((u32, u32), u64)> = loads.into_iter().collect();
+		polled.sort_by_key(|p| std::cmp::Reverse(p.1));
+		for ((site, addr), count) in polled.into_iter().take(10) {
+			println!(
+				"    load 0x{site:08X} <- [0x{addr:08X}] = 0x{:08X} ({count}x)",
+				machine.ee.read_u32(addr & !3)
+			);
+		}
 		for (site, target, a0, a1, a2) in calls {
 			println!("    call 0x{site:08X} -> 0x{target:08X} (0x{a0:X}, 0x{a1:X}, 0x{a2:X})");
+		}
+		for (cid, target, handler) in commands {
+			println!("    cmd 0x{cid:08X} handler=0x{handler:08X} via 0x{target:08X}");
 		}
 		for (number, a0, a1, ra) in recent_syscalls {
 			println!("    syscall 0x{number:02X} (0x{a0:X}, 0x{a1:X}) ra=0x{ra:08X}");

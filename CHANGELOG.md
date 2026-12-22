@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **ps2:** IOP replies use the `SifRpcRendPkt` layout and are queued, so bound RPC clients wake up
+- **ps2:** `LOADFILE`/`FILEIO` report the program's library version, and `FILEIO` 3.x results arrive through command `0x8000_0011`, so file opens no longer hang
+- **ps2:** `FILEIO` reads files on demand, so files above 32 MiB open
 - **ps2:** Word accesses to the scratchpad no longer hit the timer registers
 - **ps2:** `VU1` decodes `XGKICK`/`XTOP`, the `ITOF`/`FTOI` conversions and branch delay slots correctly
 - **ps2:** `VIF1` `UNPACK` keeps narrow formats in sync and applies `STMASK`/`STMOD`

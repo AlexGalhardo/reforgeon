@@ -31,6 +31,12 @@ const SIF_CMD_SET_SREG: u32 = 0x8000_0001;
 const SIF_CMD_INIT: u32 = 0x8000_0002;
 const SIF_CMD_RESET: u32 = 0x8000_0003;
 const SIF_CMD_REND: u32 = 0x8000_0008;
+/// Completion of an asynchronous `FILEIO` 3.x call.
+const SIF_CMD_FILEIO_DONE: u32 = 0x8000_0011;
+/// Synthetic `rom0:ROMVER` text (version, region, type and build date); no BIOS content.
+const ROM_VERSION: &[u8] = b"0160AC20020207\n\0";
+/// A queued `SIF0` packet and the data the IOP writes to EE memory just before it.
+type SifReply = ([u8; 48], Option<(u32, [u8; 20])>);
 /// IOP addresses reported as the RPC server's receive buffers.
 const IOP_RPC_BUFFER: u32 = 0x0005_0000;
 const IOP_RPC_CALLBACK_BUFFER: u32 = 0x0005_8000;
@@ -40,8 +46,71 @@ const SIF_CMD_CALL: u32 = 0x8000_000A;
 /// Open virtual file descriptor served by the clean-room `FILEIO` HLE.
 #[derive(Debug, Clone)]
 struct OpenFile {
-	bytes: Vec<u8>,
+	source: FileSource,
+	size: usize,
 	cursor: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FileSource {
+	/// Contiguous ISO 9660 extent, read on demand.
+	Disc { lsn: u32 },
+	/// Contents the runtime provides itself.
+	Memory(&'static [u8]),
+}
+
+impl OpenFile {
+	const fn disc(lsn: u32, size: u32) -> Self {
+		Self {
+			source: FileSource::Disc { lsn },
+			size: size as usize,
+			cursor: 0,
+		}
+	}
+
+	const fn memory(bytes: &'static [u8]) -> Self {
+		Self {
+			source: FileSource::Memory(bytes),
+			size: bytes.len(),
+			cursor: 0,
+		}
+	}
+
+	/// Reads from the cursor into `out`, returning the number of bytes copied.
+	fn read(&mut self, disc: Option<&DiscImage>, out: &mut [u8]) -> usize {
+		const SECTOR: usize = 2048;
+		let wanted = out.len().min(self.size.saturating_sub(self.cursor));
+		if wanted == 0 {
+			return 0;
+		}
+		match self.source {
+			FileSource::Memory(bytes) => {
+				out[..wanted].copy_from_slice(&bytes[self.cursor..self.cursor + wanted]);
+			}
+			FileSource::Disc { lsn } => {
+				let Some(disc) = disc else {
+					return 0;
+				};
+				let skip = self.cursor % SECTOR;
+				let (Ok(first), Ok(count)) = (
+					u32::try_from(self.cursor / SECTOR),
+					u32::try_from((skip + wanted).div_ceil(SECTOR)),
+				) else {
+					return 0;
+				};
+				let mut sectors = vec![0u8; count as usize * SECTOR];
+				if disc
+					.read_sectors(lsn.saturating_add(first), count, &mut sectors)
+					.is_err()
+				{
+					return 0;
+				}
+				out[..wanted].copy_from_slice(&sectors[skip..skip + wanted]);
+			}
+		}
+		self.cursor += wanted;
+		wanted
+	}
 }
 
 /// Clean-room `SIF` register bank + 2 MiB IOP RAM + `IOP` RPC & `CDVD` HLE.
@@ -68,7 +137,11 @@ pub struct SifState {
 	pub pending_callbacks: Vec<(u32, u32)>,
 	/// IOP packets waiting for `SIF0`, oldest first: each one owns the EE receive buffer
 	/// (`sys_regs[1]`) only while its interrupt is handled.
-	sif0_queue: VecDeque<[u8; 48]>,
+	sif0_queue: VecDeque<SifReply>,
+	/// EE address where `FILEIO` 3.x expects its asynchronous results, or zero.
+	fio_result_buffer: u32,
+	/// Cached result of [`find_library_version`].
+	library_version: Option<[u8; 4]>,
 	/// Live `PADMAN` DMA buffer addresses registered by guest games for controller injection.
 	pub pad_dma_buffers: Vec<u32>,
 	/// Last non-command DMA payload sent from EE to IOP (`sdd[0]` in `sceSifCallRpc`).
@@ -111,6 +184,8 @@ impl SifState {
 			rpc_trace: Vec::new(),
 			pending_callbacks: Vec::new(),
 			sif0_queue: VecDeque::new(),
+			library_version: None,
+			fio_result_buffer: 0,
 			pad_dma_buffers: Vec::new(),
 			last_send_payload: Vec::new(),
 			iop_heap_cursor: 0x0008_0000,
@@ -238,19 +313,27 @@ impl SifState {
 	/// Copies the oldest waiting packet into the EE receive buffer (`SIF_SYSREG_MAINADDR`), ready
 	/// for the guest's `DMAC 5` handler. Returns `false` when nothing was waiting.
 	pub fn deliver_sif0_reply(&mut self, ram: &mut [u8]) -> bool {
-		let Some(packet) = self.sif0_queue.pop_front() else {
+		let Some((packet, data)) = self.sif0_queue.pop_front() else {
 			return false;
 		};
+		if let Some((address, bytes)) = data {
+			write_ram_bytes(ram, address, &bytes);
+		}
 		write_ram_bytes(ram, self.sys_regs[1], &packet);
 		true
 	}
 
 	fn queue_sif0(&mut self, packet: [u8; 48]) {
+		self.queue_sif0_with_data(packet, None);
+	}
+
+	/// Queues a command together with the data the IOP transfers ahead of it.
+	fn queue_sif0_with_data(&mut self, packet: [u8; 48], data: Option<(u32, [u8; 20])>) {
 		let main_addr = self.sys_regs[1];
 		if (0x0001_0000..0x0200_0000).contains(&(main_addr & 0x01FF_FFFF))
 			&& self.sif0_queue.len() < 64
 		{
-			self.sif0_queue.push_back(packet);
+			self.sif0_queue.push_back((packet, data));
 		}
 	}
 
@@ -419,13 +502,32 @@ impl SifState {
 		} else {
 			Vec::new()
 		};
-		if self.rpc_trace.len() < 32 {
-			#[allow(clippy::cast_possible_truncation)]
-			self.rpc_trace
-				.push((sid, rpc_number, args.len() as u32, recv_size));
+		// Most recent calls, for boot tracing.
+		if self.rpc_trace.len() >= 32 {
+			self.rpc_trace.remove(0);
 		}
+		#[allow(clippy::cast_possible_truncation)]
+		self.rpc_trace
+			.push((sid, rpc_number, args.len() as u32, recv_size));
 
 		match sid {
+			// Function 0xFF of the file services binds the client library to the IOP module of
+			// the same release, identified by its four-digit version text.
+			SID_LOADFILE | SID_FILEIO if rpc_number == 0xFF => {
+				// FILEIO 3.x also passes the EE buffer where asynchronous results are written.
+				if sid == SID_FILEIO && args.len() >= 8 {
+					self.fio_result_buffer = read_le_u32(&args, 0);
+				}
+				if recv_size >= 4 {
+					let version = *self
+						.library_version
+						.get_or_insert_with(|| find_library_version(ram));
+					write_ram_bytes(ram, recv_ptr, &version);
+					if recv_size >= 8 {
+						write_ram_u32(ram, recv_ptr.wrapping_add(4), 0);
+					}
+				}
+			}
 			SID_IOPHEAP => self.handle_iopheap(rpc_number, &args, recv_ptr, recv_size, ram),
 			SID_LOADFILE => self.handle_loadfile(rpc_number, &args, recv_ptr, recv_size, ram),
 			SID_CDVD_INIT | SID_CDVD_DISKREADY => {
@@ -608,6 +710,10 @@ impl SifState {
 		}
 	}
 
+	/// Runs one `FILEIO` function and returns its result. Libraries of release 3.x prefix the
+	/// arguments with `{semaphore, result pointer, result size, flags}` and wait on the semaphore
+	/// until the IOP writes `{semaphore, result pointer, result size, 0, result}` to their buffer
+	/// and raises command `0x8000_0011`.
 	fn handle_fileio(
 		&mut self,
 		rpc_number: u32,
@@ -616,100 +722,84 @@ impl SifState {
 		recv_size: u32,
 		ram: &mut [u8],
 	) {
+		let asynchronous = self.fio_result_buffer != 0 && args.len() >= 16;
+		let body = if asynchronous { &args[16..] } else { args };
+		let result = self.run_fileio(rpc_number, body, ram);
+		if recv_size >= 4 {
+			write_ram_u32(ram, recv_ptr, result);
+		}
+		if asynchronous {
+			let mut data = [0u8; 20];
+			data[0..12].copy_from_slice(&args[0..12]);
+			data[16..20].copy_from_slice(&result.to_le_bytes());
+			data[8..12].copy_from_slice(&4u32.to_le_bytes());
+			let mut command = [0u8; 48];
+			command[0..4].copy_from_slice(&24u32.to_le_bytes());
+			command[8..12].copy_from_slice(&SIF_CMD_FILEIO_DONE.to_le_bytes());
+			self.queue_sif0_with_data(command, Some((self.fio_result_buffer, data)));
+		}
+	}
+
+	#[allow(clippy::cast_sign_loss, clippy::cast_possible_wrap)]
+	fn run_fileio(&mut self, rpc_number: u32, args: &[u8], ram: &mut [u8]) -> u32 {
+		let fd = read_le_u32(args, 0) as i32;
 		match rpc_number {
 			0 => {
 				// fioOpen: +0 mode: i32, +4 path: cstr
 				let path = extract_cstr(args, 4);
-				let clean = normalize_cdrom_path(&path);
-				let fd = if let Some(disc) = &self.disc
-					&& let Ok(data) = disc.read_file(&clean, 32 * 1024 * 1024)
-				{
-					let id = self.next_fd;
-					self.next_fd = self.next_fd.saturating_add(1);
-					self.open_files.insert(
-						id,
-						OpenFile {
-							bytes: data,
-							cursor: 0,
-						},
-					);
-					self.disc_reads = self.disc_reads.saturating_add(1);
-					id
+				let file = if path.starts_with("rom0:ROMVER") {
+					Some(OpenFile::memory(ROM_VERSION))
 				} else {
-					-1
+					self.locate_disc_file(&path)
+						.map(|(lsn, size)| OpenFile::disc(lsn, size))
 				};
-				if recv_size >= 4 {
-					#[allow(clippy::cast_sign_loss, reason = "PS2 file descriptor return code")]
-					write_ram_u32(ram, recv_ptr, fd as u32);
-				}
+				let Some(file) = file else {
+					return u32::MAX;
+				};
+				let id = self.next_fd;
+				self.next_fd = self.next_fd.saturating_add(1);
+				self.open_files.insert(id, file);
+				id as u32
 			}
 			1 => {
-				// fioClose: +0 fd
-				#[allow(clippy::cast_possible_wrap, reason = "PS2 fd is signed i32")]
-				let fd = read_le_u32(args, 0) as i32;
 				self.open_files.remove(&fd);
-				if recv_size >= 4 {
-					write_ram_u32(ram, recv_ptr, 0);
-				}
+				0
 			}
 			2 => {
 				// fioRead: +0 fd, +4 dst_ptr, +8 size
-				#[allow(clippy::cast_possible_wrap, reason = "PS2 fd is signed i32")]
-				let fd = read_le_u32(args, 0) as i32;
-				let dst = read_le_u32(args, 4);
+				let dst = (read_le_u32(args, 4) & 0x01FF_FFFF) as usize;
 				let len = read_le_u32(args, 8) as usize;
-				let mut n = 0usize;
-				if let Some(file) = self.open_files.get_mut(&fd) {
-					let avail = file.bytes.len().saturating_sub(file.cursor);
-					n = len.min(avail);
-					if n > 0 {
-						write_ram_bytes(ram, dst, &file.bytes[file.cursor..file.cursor + n]);
-						file.cursor += n;
-						self.disc_reads = self.disc_reads.saturating_add(1);
-					}
+				let end = dst.saturating_add(len).min(ram.len());
+				let (Some(file), Some(target)) =
+					(self.open_files.get_mut(&fd), ram.get_mut(dst..end))
+				else {
+					return u32::MAX;
+				};
+				let read = file.read(self.disc.as_ref(), target);
+				if read > 0 {
+					self.disc_reads = self.disc_reads.saturating_add(1);
 				}
-				if recv_size >= 4 {
-					#[allow(clippy::cast_possible_truncation, reason = "read size fits u32")]
-					write_ram_u32(ram, recv_ptr, n as u32);
-				}
+				u32::try_from(read).unwrap_or(0)
 			}
-			3 => {
-				// fioWrite: +8 size -> report written bytes cleanly
-				let len = read_le_u32(args, 8);
-				if recv_size >= 4 {
-					write_ram_u32(ram, recv_ptr, len);
-				}
-			}
+			// fioWrite: the disc is read-only; report the bytes as written
+			3 => read_le_u32(args, 8),
 			4 => {
 				// fioLseek: +0 fd, +4 offset, +8 whence
-				#[allow(clippy::cast_possible_wrap, reason = "PS2 fd and offset are signed")]
-				let fd = read_le_u32(args, 0) as i32;
-				#[allow(clippy::cast_possible_wrap, reason = "PS2 lseek offset is signed")]
 				let off = read_le_u32(args, 4) as i32;
 				let whence = read_le_u32(args, 8);
-				let pos = if let Some(file) = self.open_files.get_mut(&fd) {
-					let base = match whence {
-						1 => i64::try_from(file.cursor).unwrap_or(0),
-						2 => i64::try_from(file.bytes.len()).unwrap_or(0),
-						_ => 0,
-					};
-					let next = base.saturating_add(i64::from(off)).max(0);
-					file.cursor = usize::try_from(next)
-						.unwrap_or(file.bytes.len())
-						.min(file.bytes.len());
-					u32::try_from(file.cursor).unwrap_or(0)
-				} else {
-					0xFFFF_FFFF
+				let Some(file) = self.open_files.get_mut(&fd) else {
+					return u32::MAX;
 				};
-				if recv_size >= 4 {
-					write_ram_u32(ram, recv_ptr, pos);
-				}
+				let base = match whence {
+					1 => i64::try_from(file.cursor).unwrap_or(0),
+					2 => i64::try_from(file.size).unwrap_or(0),
+					_ => 0,
+				};
+				let next = base.saturating_add(i64::from(off)).max(0);
+				file.cursor = usize::try_from(next).unwrap_or(file.size).min(file.size);
+				u32::try_from(file.cursor).unwrap_or(0)
 			}
-			_ => {
-				if recv_size >= 4 {
-					write_ram_u32(ram, recv_ptr, 0);
-				}
-			}
+			_ => 0,
 		}
 	}
 
@@ -772,6 +862,27 @@ fn write_ram_u32(ram: &mut [u8], addr: u32, val: u32) {
 	if phys + 4 <= ram.len() {
 		ram[phys..phys + 4].copy_from_slice(&val.to_le_bytes());
 	}
+}
+
+/// Release of the Sony libraries linked into the running program, read from the version tags they
+/// embed (`PsIIlibkernl3000`, `PsIIlibcdvd 3100`). The `libkernl` tag wins when present.
+fn find_library_version(ram: &[u8]) -> [u8; 4] {
+	let mut fallback = None;
+	for (start, _) in ram.windows(7).enumerate().filter(|(_, w)| *w == b"PsIIlib") {
+		let tag = &ram[start..ram.len().min(start + 20)];
+		let Some(digits) = tag
+			.get(7..)
+			.and_then(|rest| rest.windows(4).find(|w| w.iter().all(u8::is_ascii_digit)))
+		else {
+			continue;
+		};
+		let version = [digits[0], digits[1], digits[2], digits[3]];
+		if tag.starts_with(b"PsIIlibkernl") {
+			return version;
+		}
+		fallback.get_or_insert(version);
+	}
+	fallback.unwrap_or(*b"3000")
 }
 
 fn write_ram_bytes(ram: &mut [u8], addr: u32, data: &[u8]) {
@@ -859,6 +970,46 @@ mod tests {
 			assert_eq!(ram[slot + 18], 180);
 			assert_eq!(ram[slot + 19], 240);
 		}
+	}
+
+	#[test]
+	fn asynchronous_fileio_writes_the_result_before_raising_its_command() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+		sif.sys_regs[1] = 0x0012_0000;
+		sif.fio_result_buffer = 0x0013_0000;
+		// {semaphore 9, result pointer, size 4, flags 1} then open(mode, "rom0:ROMVER").
+		let mut args = Vec::new();
+		for word in [9u32, 0x0010_0000, 4, 1, 1] {
+			args.extend_from_slice(&word.to_le_bytes());
+		}
+		args.extend_from_slice(b"rom0:ROMVER\0");
+		sif.handle_fileio(0, &args, 0x0014_0000, 4, &mut ram);
+
+		assert!(sif.deliver_sif0_reply(&mut ram));
+		assert_eq!(read_le_u32(&ram, 0x0012_0008), SIF_CMD_FILEIO_DONE);
+		assert_eq!(read_le_u32(&ram, 0x0013_0000), 9);
+		assert_eq!(read_le_u32(&ram, 0x0013_0004), 0x0010_0000);
+		let fd = read_le_u32(&ram, 0x0013_0010);
+		assert_eq!(fd, 3);
+
+		let mut read = Vec::new();
+		for word in [9u32, 0x0010_0000, 4, 1, fd, 0x0015_0000, 16] {
+			read.extend_from_slice(&word.to_le_bytes());
+		}
+		sif.handle_fileio(2, &read, 0x0014_0000, 4, &mut ram);
+		assert_eq!(read_le_u32(&ram, 0x0014_0000), 16);
+		assert_eq!(&ram[0x0015_0000..0x0015_0006], b"0160AC");
+	}
+
+	#[test]
+	fn library_version_comes_from_the_program_tags_preferring_libkernl() {
+		let mut ram = vec![0u8; 4096];
+		assert_eq!(&find_library_version(&ram), b"3000");
+		ram[100..116].copy_from_slice(b"PsIIlibcdvd 3100");
+		assert_eq!(&find_library_version(&ram), b"3100");
+		ram[200..216].copy_from_slice(b"PsIIlibkernl2800");
+		assert_eq!(&find_library_version(&ram), b"2800");
 	}
 
 	#[test]
