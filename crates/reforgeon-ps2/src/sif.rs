@@ -24,6 +24,20 @@ pub const SID_CDVD_SCMD: u32 = 0x8000_0593;
 pub const SID_CDVD_NCMD: u32 = 0x8000_0595;
 pub const SID_CDVD_SEARCHFILE: u32 = 0x8000_0597;
 pub const SID_CDVD_DISKREADY: u32 = 0x8000_059A;
+pub const SID_DBCMAN: u32 = 0x8000_1300;
+
+// Releases the IOP modules report. `libdbc` and `libpad` demand the one they were built with;
+// `libmc` only refuses an older one.
+const DBCMAN_VERSION: u32 = 0x0310;
+const PADMAN_VERSION: u32 = 0x0400;
+const MCMAN_VERSION: u32 = 0x0A00;
+
+const DBC_GET_VERSION: u32 = 0x8000_1363;
+const MC_INIT: u32 = 0xFE;
+/// `PADMAN` commands, carried in the first word of the request.
+const PAD_CMD_OPEN: u32 = 0x01;
+const PAD_CMD_INIT: u32 = 0x10;
+const PAD_CMD_GET_VERSION: u32 = 0x12;
 
 /// SIF command IDs exchanged between EE and IOP.
 const SIF_CMD_CHANGE_SADDR: u32 = 0x8000_0000;
@@ -516,22 +530,12 @@ impl SifState {
 			.push((sid, rpc_number, args.len() as u32, recv_size));
 
 		match sid {
-			// Function 0xFF of the file services binds the client library to the IOP module of
-			// the same release, identified by its four-digit version text.
 			SID_LOADFILE | SID_FILEIO if rpc_number == 0xFF => {
 				// FILEIO 3.x also passes the EE buffer where asynchronous results are written.
 				if sid == SID_FILEIO && args.len() >= 8 {
 					self.fio_result_buffer = read_le_u32(&args, 0);
 				}
-				if recv_size >= 4 {
-					let version = *self
-						.library_version
-						.get_or_insert_with(|| find_library_version(ram));
-					write_ram_bytes(ram, recv_ptr, &version);
-					if recv_size >= 8 {
-						write_ram_u32(ram, recv_ptr.wrapping_add(4), 0);
-					}
-				}
+				self.reply_library_version(recv_ptr, recv_size, ram);
 			}
 			SID_IOPHEAP => self.handle_iopheap(rpc_number, &args, recv_ptr, recv_size, ram),
 			SID_LOADFILE => self.handle_loadfile(rpc_number, &args, recv_ptr, recv_size, ram),
@@ -557,11 +561,40 @@ impl SifState {
 			SID_PADMAN | SID_PADMAN_OLD => {
 				self.handle_padman(&args, recv_ptr, recv_size, ram);
 			}
+			// `libdbc` retries forever unless the module reports its own release.
+			SID_DBCMAN if rpc_number == DBC_GET_VERSION => {
+				if recv_size >= 4 {
+					write_ram_u32(ram, recv_ptr, DBCMAN_VERSION);
+				}
+			}
+			// `mcInit` reads `{result, mcserv release, mcman release}`.
+			SID_MCMAN if rpc_number == MC_INIT => {
+				if recv_size >= 12 {
+					write_ram_u32(ram, recv_ptr, 0);
+					write_ram_u32(ram, recv_ptr.wrapping_add(4), MCMAN_VERSION);
+					write_ram_u32(ram, recv_ptr.wrapping_add(8), MCMAN_VERSION);
+				}
+			}
 			_ => {
 				if recv_size >= 4 {
 					write_ram_u32(ram, recv_ptr, 1);
 				}
 			}
+		}
+	}
+
+	/// Function 0xFF of the file services binds the client library to the IOP module of the same
+	/// release, identified by its four-digit version text.
+	fn reply_library_version(&mut self, recv_ptr: u32, recv_size: u32, ram: &mut [u8]) {
+		if recv_size < 4 {
+			return;
+		}
+		let version = *self
+			.library_version
+			.get_or_insert_with(|| find_library_version(ram));
+		write_ram_bytes(ram, recv_ptr, &version);
+		if recv_size >= 8 {
+			write_ram_u32(ram, recv_ptr.wrapping_add(4), 0);
 		}
 	}
 
@@ -659,6 +692,15 @@ impl SifState {
 		}
 		if recv_size >= 4 {
 			write_ram_u32(ram, recv_ptr, 1);
+		}
+		// The request buffer is also the reply buffer, with the result in its fourth word.
+		let result = match read_le_u32(args, 0) {
+			PAD_CMD_OPEN | PAD_CMD_INIT => 1,
+			PAD_CMD_GET_VERSION => PADMAN_VERSION,
+			_ => return,
+		};
+		if recv_size >= 16 {
+			write_ram_u32(ram, recv_ptr.wrapping_add(12), result);
 		}
 	}
 
@@ -1078,6 +1120,44 @@ mod tests {
 		assert_eq!(&ram[0x0015_0000..0x0015_0006], b"0160AC");
 		assert_eq!(call(&mut sif, &mut ram, 1, &[fd]), 0);
 		assert!(sif.open_files.is_empty());
+	}
+
+	/// Calls function `number` of service `sid` and returns the first four words of the reply.
+	fn rpc(sif: &mut SifState, ram: &mut [u8], sid: u32, number: u32, request: &[u32]) -> [u32; 4] {
+		let packet = words(&[
+			64,
+			0,
+			SIF_CMD_CALL,
+			0,
+			0,
+			0,
+			0,
+			0x0010_0000,
+			number,
+			0,
+			0x0014_0000,
+			128,
+			0,
+			sid,
+		]);
+		sif.last_send_payload = words(request);
+		sif.handle_rpc_call(&packet, ram);
+		std::array::from_fn(|i| read_le_u32(ram, 0x0014_0000 + i * 4))
+	}
+
+	#[test]
+	fn module_version_queries_report_releases_the_libraries_accept() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+		assert_eq!(
+			rpc(&mut sif, &mut ram, SID_DBCMAN, 0x8000_1363, &[0])[0],
+			0x0310
+		);
+		assert_eq!(rpc(&mut sif, &mut ram, SID_PADMAN, 1, &[0x12])[3], 0x0400);
+		assert_eq!(rpc(&mut sif, &mut ram, SID_PADMAN, 1, &[0x10])[3], 1);
+		let [result, mcserv, mcman, _] = rpc(&mut sif, &mut ram, SID_MCMAN, 0xFE, &[0]);
+		assert_eq!(result, 0);
+		assert!(mcserv > 0x0205 && mcman > 0x0206, "{mcserv:X} {mcman:X}");
 	}
 
 	#[test]
