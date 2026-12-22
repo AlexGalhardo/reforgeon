@@ -17,6 +17,7 @@ pub mod elf;
 pub mod events;
 pub mod gs;
 pub mod hw;
+mod idle;
 mod mmi;
 pub mod package;
 pub mod r5900;

@@ -7,6 +7,7 @@ use crate::dmac::{DmaTargets, DmacState};
 use crate::elf::ElfImage;
 use crate::events::{EventState, STATUS_EIE, STATUS_IE};
 use crate::gs::GsState;
+use crate::idle::MAX_BACK_EDGE;
 use crate::r5900::{Instr, decode};
 use crate::sif::SifState;
 use crate::vif::Vif1State;
@@ -1359,7 +1360,11 @@ impl EeState {
 		self.cycles = self.cycles.saturating_add(1);
 		self.executed_instructions += 1;
 		let next_pc = pc.wrapping_add(4);
-		self.execute_one(instr, pc, next_pc)
+		let outcome = self.execute_one(instr, pc, next_pc);
+		if pc.wrapping_sub(self.pc) < MAX_BACK_EDGE && outcome == StepOutcome::Continue {
+			self.on_back_edge();
+		}
+		outcome
 	}
 
 	#[allow(
@@ -1368,7 +1373,7 @@ impl EeState {
 		clippy::cast_possible_wrap,
 		clippy::cast_possible_truncation
 	)]
-	fn execute_one(&mut self, instr: Instr, pc: u32, next_pc: u32) -> StepOutcome {
+	pub(crate) fn execute_one(&mut self, instr: Instr, pc: u32, next_pc: u32) -> StepOutcome {
 		match instr {
 			Instr::Add { rd, rs, rt } | Instr::Addu { rd, rs, rt } => {
 				self.set_gpr_u32(rd, self.gpr_u32(rs).wrapping_add(self.gpr_u32(rt)));

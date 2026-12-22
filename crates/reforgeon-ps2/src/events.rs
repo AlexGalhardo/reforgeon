@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use crate::ee::{DmacHandler, EeState, IntcHandler, StepOutcome};
+use crate::idle::IdleLoop;
 
 /// EE core clock in Hz.
 pub const EE_CLOCK_HZ: u64 = 294_912_000;
@@ -46,6 +47,11 @@ pub struct EventState {
 	pending_dmac: u32,
 	dma_due: u64,
 	pub(crate) in_interrupt: bool,
+	/// Guest handlers called so far.
+	handlers_run: u64,
+	/// Cycle of the last event check that ran no handler, so left nothing for the next one.
+	quiet_check: u64,
+	pub(crate) idle_loop: IdleLoop,
 }
 
 impl EeState {
@@ -66,6 +72,7 @@ impl EeState {
 
 	/// Advances every time-driven unit to the current cycle and delivers due interrupts.
 	pub(crate) fn process_events(&mut self) {
+		let handlers_run = self.events.handlers_run;
 		self.advance_timers();
 
 		let frame = self.frame_cycles();
@@ -92,16 +99,75 @@ impl EeState {
 
 		self.dispatch_interrupts();
 
-		let boundary = if self.events.in_vblank {
+		if !self.events.in_interrupt && self.events.handlers_run == handlers_run {
+			self.events.quiet_check = self.cycles;
+		}
+		self.events.next_event = self.next_event_after(self.cycles);
+	}
+
+	/// Cycle of the next vertical blank start or end.
+	fn vblank_boundary(&self) -> u64 {
+		let frame = self.frame_cycles();
+		if self.events.in_vblank {
 			self.events.frame_start + frame
 		} else {
 			self.events.frame_start + frame - frame / VBLANK_DIVISOR
-		};
-		let mut next = boundary.min(self.cycles.saturating_add(EVENT_QUANTUM));
+		}
+	}
+
+	/// Cycle of the check that follows one made at `cycle`, while nothing else changes.
+	pub(crate) fn next_event_after(&self, cycle: u64) -> u64 {
+		let mut next = self
+			.vblank_boundary()
+			.min(cycle.saturating_add(EVENT_QUANTUM));
 		if self.events.pending_dmac != 0 {
 			next = next.min(self.events.dma_due);
 		}
-		self.events.next_event = next.max(self.cycles.saturating_add(1));
+		next.max(cycle.saturating_add(1))
+	}
+
+	/// Whether a DMA completion is due at `cycle` and only waits for interrupts to be enabled.
+	pub(crate) fn dma_overdue(&self, cycle: u64) -> bool {
+		self.events.pending_dmac != 0 && self.events.dma_due <= cycle
+	}
+
+	/// First cycle at which an event check may change something, assuming the guest writes
+	/// nothing after `since`. The current cycle when that cannot be promised.
+	pub(crate) fn event_horizon(&self, since: u64) -> u64 {
+		// A check that ran handlers, or none since the loop began, may have left work behind.
+		if self.events.quiet_check < since {
+			return self.cycles;
+		}
+		let mut horizon = self.vblank_boundary();
+		if self.gs.csr & 0x0004 == 0 {
+			horizon = horizon.min((self.events.hblank_seen + 1) * HBLANK_CYCLES);
+		}
+		for timer in 0..4 {
+			let mode = self.timer_mode[timer];
+			if mode & 0x80 == 0 {
+				continue;
+			}
+			let (count, compare) = (
+				u64::from(self.timer_count[timer]),
+				u64::from(self.timer_comp[timer]),
+			);
+			let to_compare = if compare > count {
+				compare - count
+			} else {
+				compare + 0x1_0000 - count
+			};
+			let ticks = to_compare.min(0x1_0000_u64.saturating_sub(count));
+			let cycles =
+				(ticks * timer_divisor(mode)).saturating_sub(self.events.timer_remainder[timer]);
+			horizon = horizon.min(self.events.timer_clock + cycles);
+		}
+		for alarm in &self.kernel.alarms {
+			horizon = horizon.min(alarm.due);
+		}
+		if self.events.pending_dmac != 0 && self.cop0[12] & STATUS_EIE != 0 {
+			horizon = horizon.min(self.events.dma_due);
+		}
+		horizon.max(self.cycles)
 	}
 
 	/// Real-time length of one guest video field (59.94 Hz NTSC or 50 Hz PAL).
@@ -322,6 +388,7 @@ impl EeState {
 		if func < 0x0001_0000 {
 			return;
 		}
+		self.events.handlers_run += 1;
 		let saved_gpr = self.gpr;
 		let saved_pc = self.pc;
 		let saved_hilo = (self.hi, self.lo, self.hi1, self.lo1, self.sa);
