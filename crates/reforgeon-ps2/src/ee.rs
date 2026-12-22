@@ -893,6 +893,8 @@ pub struct EeState {
 	pub ram: Vec<u8>,
 	pub scratchpad: [u8; EE_SCRATCHPAD_SIZE],
 	pub cycles: u64,
+	/// Instructions actually executed; `cycles` also counts skipped waits.
+	pub executed_instructions: u64,
 	pub intc_stat: u32,
 	pub intc_mask: u32,
 	/// EE Hardware Timers T0..T3 (`COUNT`, `MODE`, `COMP`, `HOLD` at `0x1000_0000..=0x1000_1830`).
@@ -938,6 +940,7 @@ impl EeState {
 			ram: vec![0u8; EE_RAM_SIZE],
 			scratchpad: [0u8; EE_SCRATCHPAD_SIZE],
 			cycles: 0,
+			executed_instructions: 0,
 			intc_stat: 0,
 			intc_mask: 0,
 			timer_count: [0; 4],
@@ -955,6 +958,20 @@ impl EeState {
 		};
 		ee.set_gpr_u32(29, 0x01FF_FFF0); // default $sp near top of 32 MiB EE RAM
 		ee
+	}
+
+	/// Runs the pending syscall. Kept out of line: inlined, the kernel's unwinding and large
+	/// frame would be set up on every interpreted instruction.
+	#[inline(never)]
+	fn enter_kernel(&mut self) -> StepOutcome {
+		let mut kernel = std::mem::take(&mut self.kernel);
+		let outcome = kernel.handle_syscall(self);
+		// Blocking, waking or re-prioritising may hand the CPU to another thread.
+		if !self.events.in_interrupt {
+			kernel.reschedule(self);
+		}
+		self.kernel = kernel;
+		outcome
 	}
 
 	/// Lets the kernel pick the thread that owns the CPU.
@@ -988,12 +1005,10 @@ impl EeState {
 		clippy::cast_possible_truncation,
 		reason = "low 32 bits of 128-bit GPR"
 	)]
+	#[inline]
 	pub fn gpr_u32(&self, r: u8) -> u32 {
-		if r == 0 {
-			0
-		} else {
-			self.gpr[usize::from(r & 31)] as u32
-		}
+		// `gpr[0]` stays zero: every setter skips register 0.
+		self.gpr[usize::from(r & 31)] as u32
 	}
 
 	#[must_use]
@@ -1001,12 +1016,9 @@ impl EeState {
 		clippy::cast_possible_truncation,
 		reason = "low 64 bits of 128-bit GPR"
 	)]
+	#[inline]
 	pub fn gpr_u64(&self, r: u8) -> u64 {
-		if r == 0 {
-			0
-		} else {
-			self.gpr[usize::from(r & 31)] as u64
-		}
+		self.gpr[usize::from(r & 31)] as u64
 	}
 
 	#[allow(
@@ -1331,6 +1343,7 @@ impl EeState {
 		let word = self.read_u32(pc);
 		let instr = decode(word);
 		self.cycles = self.cycles.saturating_add(1);
+		self.executed_instructions += 1;
 		let next_pc = pc.wrapping_add(4);
 		self.execute_one(instr, pc, next_pc)
 	}
@@ -1869,14 +1882,7 @@ impl EeState {
 			}
 			Instr::Syscall { .. } => {
 				self.pc = next_pc;
-				let mut kernel = std::mem::take(&mut self.kernel);
-				let outcome = kernel.handle_syscall(self);
-				// Blocking, waking or re-prioritising may hand the CPU to another thread.
-				if !self.events.in_interrupt {
-					kernel.reschedule(self);
-				}
-				self.kernel = kernel;
-				outcome
+				self.enter_kernel()
 			}
 			Instr::Break { .. } => StepOutcome::Halt,
 			_ => {
@@ -2516,6 +2522,7 @@ impl EeState {
 		let word = self.read_u32(slot_pc);
 		let instr = decode(word);
 		self.cycles = self.cycles.saturating_add(1);
+		self.executed_instructions += 1;
 		let _ = self.execute_one(instr, slot_pc, slot_pc.wrapping_add(4));
 	}
 
