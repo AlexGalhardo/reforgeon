@@ -45,8 +45,9 @@ Last updated: 2026-12-22. The maintainer ended the session before the work was f
 | `cargo test --workspace` | 2064 passed, 1 failed; the failure (`data_dir_an_engine_prepared_again_is_not_reset_by_a_later_start`) passes when run alone |
 | Release tooling tests | 409 passed |
 | Portable package built locally (15 MB), extracted, The Punisher built with its player and run without Rust on `PATH` | exit 0, window at 60 fps, 14,742 primitives |
+| `cargo deny check licenses` | ok |
 
-Not verified: the launcher buttons were not clicked; no installer was built; `cargo deny` was not rerun after the last edit of `deny.toml`; no rendered picture was looked at.
+Not verified: the launcher buttons were not clicked; no installer was built; no rendered picture was looked at.
 
 ## Title state
 
