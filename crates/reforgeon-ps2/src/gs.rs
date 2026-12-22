@@ -898,12 +898,22 @@ impl GsState {
 			frag.rgba
 		};
 
-		// 2. Alpha test (TEST.ATE bit 0)
+		// 2. Alpha test (TEST.ATE bit 0). A failing pixel still updates what AFAIL names.
+		let (mut write_colour, mut keep_alpha, mut write_depth) = (true, false, true);
 		if (p.test & 1) != 0 {
 			let atst = ((p.test >> 1) & 0x07) as u8;
 			let aref = ((p.test >> 4) & 0xFF) as u8;
 			if !passes_alpha_test(color[3], atst, aref) {
-				return;
+				match (p.test >> 12) & 0x03 {
+					0 => return,               // KEEP
+					1 => write_depth = false,  // FB_ONLY
+					2 => write_colour = false, // ZB_ONLY
+					// RGB_ONLY keeps destination alpha in PSMCT32 and is FB_ONLY otherwise.
+					_ => {
+						write_depth = false;
+						keep_alpha = p.psm == PixelFormat::Psmct32;
+					}
+				}
 			}
 		}
 
@@ -934,15 +944,23 @@ impl GsState {
 			}
 		}
 
-		// 4. Alpha blending (PRIM.ABE bit 6): ((A - B) * C) >> 7 + D
-		if p.abe() {
-			let dst = self.read_vram_pixel(p.fbp, p.fbw, p.psm, frag.px, frag.py);
-			color = blend_ps2(color, dst, p.alpha);
+		// 4. Alpha blending (PRIM.ABE bit 6): ((A - B) * C) >> 7 + D, then the colour write
+		if write_colour {
+			if p.abe() || keep_alpha {
+				let dst = self.read_vram_pixel(p.fbp, p.fbw, p.psm, frag.px, frag.py);
+				if p.abe() {
+					color = blend_ps2(color, dst, p.alpha);
+				}
+				if keep_alpha {
+					color[3] = dst[3];
+				}
+			}
+			self.write_vram_pixel(p.fbp, p.fbw, p.psm, frag.px, frag.py, color);
 		}
 
-		// 5. Commit color & depth
-		self.write_vram_pixel(p.fbp, p.fbw, p.psm, frag.px, frag.py, color);
-		if !p.zmsk
+		// 5. Commit depth
+		if write_depth
+			&& !p.zmsk
 			&& let Some(idx) = z_idx
 			&& idx < self.zbuffer.len()
 		{
@@ -1563,6 +1581,28 @@ mod tests {
 		let px = gs.framebuffer[10 * 64 + 10];
 		assert_eq!(px & 0xFF, 255, "near red triangle must stay visible");
 		assert_eq!((px >> 16) & 0xFF, 0, "far blue triangle must be occluded");
+	}
+
+	#[test]
+	fn a_failed_alpha_test_writes_what_afail_names() {
+		// ATE = 1, ATST = NEVER, ZTE = 1, ZTST = ALWAYS, with AFAIL varied.
+		let draw = |afail: u64| {
+			let mut gs = GsState::new(16, 16);
+			gs.vram[..4].copy_from_slice(&[1, 2, 3, 4]);
+			gs.write_internal_reg(0x47, 1 | (afail << 12) | (1 << 16) | (1 << 17));
+			gs.write_internal_reg(0x00, 6);
+			gs.write_internal_reg(0x01, 0x6432_1EC8);
+			gs.write_internal_reg(0x05, xyz2(0, 0, 9));
+			gs.write_internal_reg(0x05, xyz2(2, 2, 9));
+			(
+				[gs.vram[0], gs.vram[1], gs.vram[2], gs.vram[3]],
+				gs.zbuffer[0],
+			)
+		};
+		assert_eq!(draw(0), ([1, 2, 3, 4], 0), "KEEP");
+		assert_eq!(draw(1), ([0xC8, 0x1E, 0x32, 0x64], 0), "FB_ONLY");
+		assert_eq!(draw(2), ([1, 2, 3, 4], 9), "ZB_ONLY");
+		assert_eq!(draw(3), ([0xC8, 0x1E, 0x32, 4], 0), "RGB_ONLY");
 	}
 
 	#[test]
