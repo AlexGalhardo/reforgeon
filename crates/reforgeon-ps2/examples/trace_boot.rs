@@ -10,6 +10,27 @@ use std::path::Path;
 
 use reforgeon_ps2::{Instr, Ps2Machine, StepOutcome, decode, open_disc_and_boot_elf};
 
+const DECI2_CALL: u32 = 0x7C;
+const DECI2_KPUTS: u32 = 0x10;
+/// Longest guest string printed: enough to name an error, too short to carry game content.
+const SHORT_STRING: u32 = 96;
+const MAX_MESSAGES: usize = 24;
+
+/// Printable text at `addr`, cut at its terminator or at [`SHORT_STRING`] bytes.
+fn short_string(machine: &Ps2Machine, addr: u32) -> String {
+	(0..SHORT_STRING)
+		.map(|i| machine.ee.read_u8(addr.wrapping_add(i)))
+		.take_while(|&b| b != 0)
+		.map(|b| {
+			if b.is_ascii_graphic() || b == b' ' {
+				char::from(b)
+			} else {
+				'.'
+			}
+		})
+		.collect()
+}
+
 #[allow(clippy::too_many_lines)]
 fn trace_one(iso_path: &Path, budget: u64) {
 	let label = iso_path
@@ -29,6 +50,8 @@ fn trace_one(iso_path: &Path, budget: u64) {
 
 	let mut hot_pcs: BTreeMap<u32, u64> = BTreeMap::new();
 	let mut syscalls: BTreeMap<u32, (u64, u32, u32)> = BTreeMap::new();
+	// Distinct debug messages of the program's libraries with their counts, in first-seen order.
+	let mut messages: Vec<(String, u64)> = Vec::new();
 	let mut unimpl_ops: BTreeMap<String, u64> = BTreeMap::new();
 	let mut steps = 0u64;
 	let mut halted = false;
@@ -62,6 +85,15 @@ fn trace_one(iso_path: &Path, budget: u64) {
 				last_syscall = v1;
 				let a0 = machine.ee.gpr_u32(4);
 				let a1 = machine.ee.gpr_u32(5);
+				// `Deci2Call(Kputs, &text_pointer)`: what the libraries print when they give up.
+				if v1 == DECI2_CALL && a0 == DECI2_KPUTS {
+					let text = short_string(&machine, machine.ee.read_u32(a1));
+					if let Some(message) = messages.iter_mut().find(|m| m.0 == text) {
+						message.1 += 1;
+					} else if messages.len() < MAX_MESSAGES {
+						messages.push((text, 1));
+					}
+				}
 				recent_syscalls.push_back((v1, a0, a1, machine.ee.gpr_u32(31)));
 				if recent_syscalls.len() > 24 {
 					recent_syscalls.pop_front();
@@ -246,6 +278,24 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		machine.ee.vu0.instructions_executed,
 		machine.ee.vu1.instructions_executed,
 	);
+	for (text, count) in &messages {
+		println!("  tty({count}x) {text:?}");
+	}
+	// Release tags the linked Sony libraries embed, e.g. `PsIIlibkernl3000`.
+	let libraries: BTreeSet<String> = (0x0010_0000u32..0x0200_0000)
+		.step_by(4)
+		.filter(|a| machine.ee.read_u32(*a) == u32::from_le_bytes(*b"PsII"))
+		.map(|a| {
+			// Tags sit back to back, padded with NULs or dots.
+			let text = short_string(&machine, a.wrapping_add(4));
+			let tag = text.split("PsII").next().unwrap_or_default();
+			tag.chars().take(12).collect::<String>().replace('.', "")
+		})
+		.filter(|tag| tag.starts_with("lib"))
+		.collect();
+	if !libraries.is_empty() {
+		println!("  libs={libraries:?}");
+	}
 	if !machine.ee.sif.open_trace.is_empty() {
 		println!("  opens={:?}", machine.ee.sif.open_trace);
 	}
@@ -270,23 +320,16 @@ fn trace_one(iso_path: &Path, budget: u64) {
 			println!("    found at 0x{base:08X}: {}", around.join(" "));
 		}
 	}
-	// Short strings only (at most 24 bytes), e.g. library version tags.
+	// Short strings only, e.g. library version tags.
 	if let Ok(list) = env::var("REFORGEON_TRACE_PEEK") {
 		for addr in list
 			.split(',')
 			.filter_map(|a| u32::from_str_radix(a.trim_start_matches("0x"), 16).ok())
 		{
-			let text: String = (0..24)
-				.map(|i| machine.ee.read_u8(addr + i))
-				.map(|b| {
-					if b.is_ascii_graphic() || b == b' ' {
-						char::from(b)
-					} else {
-						'.'
-					}
-				})
-				.collect();
-			println!("    str [0x{addr:08X}] = \"{text}\"");
+			println!(
+				"    str [0x{addr:08X}] = {:?}",
+				short_string(&machine, addr)
+			);
 		}
 	}
 	if env::var_os("REFORGEON_TRACE_CALLS").is_some() {
