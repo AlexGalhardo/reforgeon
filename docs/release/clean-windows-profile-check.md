@@ -10,6 +10,8 @@
 - It does not say that any game works, is playable or is supported. The play itself is the [play-session checklist](../testing/play-session-checklist.md). A level shown by the launcher comes from the program's own evidence files, and levels C5 and C6 need a person who has played. A screenshot or your own words are not that attestation.
 - Read part A before you start any program.
 
+**Note of 2026-12-22:** this file was written against the launcher as it was before its rebuild in GPUI Kit (`v0.8.0`, [ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)). The screen names, buttons and missing items below were not re-checked against the current launcher, whose left list is Forge, Library, Jobs, Shortcuts and Settings.
+
 ## Part A. Before you start anything
 
 - **Do this check only in a clean profile.** A new launcher version that starts with the normal data folder can migrate old data (`crates/reforgeon-core/src/data_dir.rs`, top of the file; `docs/release/rename-migration-check.md`, Summary). It renames the folder `ps2-reforge` in `%LOCALAPPDATA%` to `reforgeon`, only when `reforgeon` does not exist yet, and it marks every prepared engine as not prepared. This happens at the start of **either** program, the launcher or `reforgeon.exe`, so it also applies to the terminal step in part C. A clean profile has no old data, so there is nothing to migrate.
@@ -30,10 +32,10 @@ What is not available yet. Checked against the code at commit `452f148`; the scr
 
 | Missing | Task | Effect on this check |
 | --- | --- | --- |
-| A button to prepare the engine, and the consent dialog before the download. The Engine screen says "there is no Prepare button yet" (`crates/reforgeon-app/ui/screens/engine.slint`) | `TASK-483` of EPIC-025 | Step 3.1 fails (F) and step 3.2 needs the command line. **The check cannot pass today.** Write "needed a terminal" |
+| A button to prepare the engine, and the consent dialog before the download. The Engine screen says "there is no Prepare button yet" | `TASK-483` of EPIC-025 | Step 3.1 fails (F) and step 3.2 needs the command line. **The check cannot pass today.** Write "needed a terminal" |
 | The Home screen with one Build button, and the file chooser and drop of a disc image | `TASK-482`, `TASK-485`, `TASK-487` of EPIC-025 | Step 4.1 uses the Library and a typed path |
 
-Other facts checked in the code: the engine default needs no setting (`crates/reforgeon-core/tests/engine_default.rs`, `TASK-471`), and the game page has a **Build** button (it reads **Build again** after a build) and a **Play** button (`crates/reforgeon-app/ui/screens/detail.slint`). In this file, "launcher Settings" is the **Settings** entry in the left list of the launcher (Library, Jobs, Engine, Settings), and "Windows Settings" is the Windows program.
+Other facts checked in the code: the engine default needs no setting (`crates/reforgeon-core/tests/engine_default.rs`, `TASK-471`), and the game page has a **Build** button (it reads **Build again** after a build) and a **Play** button. In this file, "launcher Settings" is the **Settings** entry in the left list of the launcher (Library, Jobs, Engine, Settings), and "Windows Settings" is the Windows program.
 
 ## Part C. Check
 

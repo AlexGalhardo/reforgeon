@@ -10,6 +10,8 @@
 - If a step fails, write the step number, what you did, what you saw, and what you expected. Then go on to the next step, or stop if the game cannot go on.
 - Read "Read this before you start anything" first. It comes before the first start of any program.
 
+**Note of 2026-12-22:** this file was written against the launcher as it was before its rebuild in GPUI Kit (`v0.8.0`, [ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)). The screen names, buttons and missing items below were not re-checked against the current launcher.
+
 ## Read this before you start anything
 
 - **Back up your data folder before you start any new version, of the launcher or of `reforgeon.exe`.** Any start of either program with the normal data folder may migrate old data. It renames the folder `ps2-reforge` in `%LOCALAPPDATA%` to `reforgeon`, only when `reforgeon` does not exist yet and `ps2-reforge` does (`crates/reforgeon-core/src/data_dir.rs`, top of the file). It also marks every prepared engine as not prepared, so you must prepare the engine again and rebuild games built before (`docs/plans/028-rename-to-reforgeon.md`, `TASK-568`; `docs/release/rename-migration-check.md`, Summary). This is true for the command line step that prepares the engine too, so back up **before** it, not only before the launcher.
@@ -25,7 +27,7 @@ This list is checked against the code at commit `452f148`. Where a step needs so
 
 | Missing | Task | What you do instead |
 | --- | --- | --- |
-| A button to prepare the engine (`crates/reforgeon-app/ui/screens/engine.slint`: "there is no Prepare button yet") and its consent dialog | `TASK-483` of EPIC-025 | Not available yet. The engine is prepared with the command line, once, before this checklist (see `docs/testing/smoke-run.md`, section 3). **That is a terminal step. Back up first (see above). It means this session cannot pass `TASK-585`.** Write "needed a terminal" in the results table |
+| A button to prepare the engine (the Engine screen says "there is no Prepare button yet") and its consent dialog | `TASK-483` of EPIC-025 | Not available yet. The engine is prepared with the command line, once, before this checklist (see `docs/testing/smoke-run.md`, section 3). **That is a terminal step. Back up first (see above). It means this session cannot pass `TASK-585`.** Write "needed a terminal" in the results table |
 | The Home screen with one Build button, and the file chooser | `TASK-482`, `TASK-485`, `TASK-487` of EPIC-025 | Not available yet. Add the disc image by typing or pasting its path in the Library, then use the game page |
 | Saving that you played, from the launcher | `TASK-580` of this epic | Not available yet. The game page shows no way to record it (the Reports tab only says that reports are written by the report command). Write your results in the table at the end of this file, outside the repository |
 | A list of what each button does in the game | `TASK-578` of this epic | The map is not documented yet (see section 4). Do not assume one |

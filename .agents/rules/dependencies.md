@@ -21,12 +21,11 @@ Dev-only: `proptest`, `tempfile`.
 
 | Crate | Pin | Allowed in | Use |
 | --- | --- | --- | --- |
-| `slint`, `slint-build` | `=1.19.1` | `reforgeon-app` | Desktop launcher UI (EPIC-008) |
-| `i-slint-backend-testing` (dev) | `=1.19.1` | `reforgeon-app` | Headless UI tests |
+| `gpui-kit` | `=1.0.0` | `reforgeon-app` | Desktop launcher UI (ADR-0020); Apache-2.0 |
 | `minisign-verify` | `=0.3.0` | `reforgeon-core` | Verify signed launcher updates (EPIC-023); MIT, no dependencies |
 | `fs4` | `=1.1.0` | `reforgeon-core` | Free disk space of a volume (`available_space`) for `FR-RECOMP-014` (EPIC-025, D-5); `MIT OR Apache-2.0`; `default-features = false, features = ["sync"]` |
 
-Slint is GPL-3.0 here. ADR-0001 rule 2 is the only exception to the copyleft rule below: it covers `reforgeon-app` and Slint's own crates, which makes `reforgeon-app` GPL-3.0-only. No other crate may depend on them, and `deny.toml` grants the exception per crate, never globally.
+No other crate may depend on `gpui-kit`. Some of its transitive crates have licences outside the general list; `deny.toml` grants each one per crate, never globally.
 
 ## Approved in principle, not yet added
 
@@ -44,7 +43,7 @@ Nothing else in ADR-0015 to ADR-0019 approves a crate. A crate for decryption, b
 ## Everything else
 
 - Any other crate, build tool, system library or toolchain component is a blocker that needs maintainer approval before it is added. Record the request with: purpose, alternatives, licence, maintenance status, size, and `unsafe`/build-script use.
-- Licences must be compatible with ADR-0001; no GPL, LGPL or AGPL code linked, except the one-crate Slint exception above. `cargo-deny` enforces the allow-list once configured.
+- Licences must be compatible with the project licence (`AGPL-3.0-or-later`, ADR-0021); no third-party GPL, LGPL or AGPL code linked. `cargo-deny` enforces the allow-list of `deny.toml`.
 - Do not enable features beyond what is needed; prefer `default-features = false` where practical.
 - Dependency updates are separate commits with a reviewed changelog and a green test run.
 - Docker images and tool downloads are also pinned (fixed tag or digest, SHA-256 verified); never `latest`.

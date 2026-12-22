@@ -105,7 +105,7 @@ The dependency rules (`.agents/rules/dependencies.md`) allow neither crate; the 
 | Item | Finding (checked on crates.io on 2026-11-28) |
 | --- | --- |
 | Crate | `rmcp` `3.12.0`, published 2026-11-26, the latest stable release (no pre-release is used); repository `modelcontextprotocol/rust-sdk` (the official MCP Rust SDK) |
-| Licence | Apache-2.0, in the `deny.toml` allow-list and compatible with `ADR-0001` (the project is `MIT OR Apache-2.0`); no copyleft |
+| Licence | Apache-2.0, in the `deny.toml` allow-list and compatible with the project licence (`AGPL-3.0-or-later`, ADR-0021); no copyleft |
 | Minimum Rust | 1.88; the workspace uses 1.100.1 |
 | Maintenance | Frequent releases (8 in the last 8 weeks), very high download count |
 | Features used | `default-features = false`, `features = ["server", "transport-io"]`. The default set also enables `macros`, `chrono` and `base64`; the tool table is written by hand (D-2), so the macros are not needed. `server` pulls `schemars`, which only describes tool inputs |

@@ -112,4 +112,3 @@
 | PRD | Product requirements document, in `docs/prds/` |
 | Epic | A group of tasks delivering one capability, `EPIC-NNN` |
 | GUI design gate | The point before any GUI implementation at which three visual directions are presented and the maintainers choose |
-| Slint | The Rust GUI toolkit of the launcher up to `v0.7`; replaced by GPUI Kit |

@@ -814,7 +814,7 @@ pub struct LibraryEntry { /* fields of section 11.7 */ }
 ### 13.5 `reforgeon-cli` and `reforgeon-app` (planned)
 
 - `reforgeon-cli` (binary `reforgeon`): parses arguments (section 6), calls `Core`, renders human output or JSON, maps `ErrorCode` to exit code (section 6.3). It exposes no public library API.
-- `reforgeon-app` (binary `reforgeon-app`): Slint GUI over `Core`; created only after the GUI design gate. It uses `Core::subscribe` for live state and issues the same operations as the CLI.
+- `reforgeon-app` (binary `reforgeon-app`): GPUI Kit GUI over `Core`; created only after the GUI design gate. It uses `Core::subscribe` for live state and issues the same operations as the CLI.
 
 ### 13.6 Error type shared by all crates
 

@@ -9,12 +9,12 @@ Licence observations are engineering notes, not legal advice. See [ADR-0001](adr
 - No code without an explicit licence, no proprietary code, no leaked code.
 - Disc images, BIOS, firmware, keys and game assets are never distributed.
 - Reference sources are kept outside the repository and are never built or executed without a specific decision.
-- Copyleft sources are read only for test, oracle and audit work. Implementation follows specifications and permissively licensed sources.
+- Since 2026-12-22 ([ADR-0021](adrs/0021-agpl-licence-and-own-rust-engine.md)) other projects, copyleft ones included, may be read as reference. Their code is not copied, translated or linked, and a commit names the reference that informed it. The restrictions in the tables below were written under the earlier, narrower reading rule.
 - Each reference has one integration decision: direct dependency, FFI, external process, fork, upstream contribution, independent implementation, or discard.
 
 ## In use since 2026-12-22
 
-The launcher depends on GPUI Kit (`gpui-kit` 1.0.0, Apache-2.0) through crates.io, in place of Slint ([ADR-0020](adrs/0020-launcher-ui-in-gpui-kit.md)). The PlayStation 2 engine is the project's own code; the sources below that describe a C++ engine or Slint as a choice record the state of their date.
+The launcher depends on GPUI Kit (`gpui-kit` 1.0.0, Apache-2.0) through crates.io ([ADR-0020](adrs/0020-launcher-ui-in-gpui-kit.md)). The PlayStation 2 engine is the project's own code; the sources below that describe a C++ engine as a choice record the state of their date.
 
 ## Acquired for study
 
@@ -62,7 +62,7 @@ Three sources can never be a source of code under any project licence: one conso
 | nicolas-fer/AnyPS2 | none | Discarded: no licence, homebrew only |
 | PSI-Rockin/DobieStation | GPL-3.0 | Discarded: stale since 2021 |
 | z3xox/BT3-Recomp | GPL-3.0 | Deferred: game-specific fork, stale |
-| slint-ui/slint, gfx-rs/wgpu, bytecodealliance/wasmtime (Cranelift), gimli-rs/object | see research | Future direct dependencies through crates.io; no source acquisition needed |
+| gfx-rs/wgpu, bytecodealliance/wasmtime (Cranelift), gimli-rs/object | see research | Future direct dependencies through crates.io; no source acquisition needed |
 | NationalSecurityAgency/ghidra, chaoticgd/ghidra-emotionengine-reloaded | Apache-2.0 | Development tools installed locally; not part of the product |
 | Guitar Hero chart tooling (GH-Toolkit-NET, Honeycomb-GUI, FastGH3) | GPL/AGPL | Deferred to the optional extension phase |
 

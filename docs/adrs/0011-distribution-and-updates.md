@@ -37,7 +37,7 @@ Release rules that follow:
 2. The tag is annotated and its commit is an ancestor of `origin/main`.
 3. The content check is allow-list first and never extracts an archive. Unknown means fail.
 4. The release notes are generated from `CHANGELOG.md` (linked commits only) plus fixed data tables. A feature that is not in the changelog is never mentioned.
-5. The tag of a published release is never moved or deleted, because the corresponding-source statement of the GPL-3.0 application points at it.
+5. The tag of a published release is never moved or deleted, because the corresponding-source statement of the application points at it (`AGPL-3.0-or-later` since 2026-12-22, [ADR-0021](0021-agpl-licence-and-own-rust-engine.md); GPL-3.0 for versions published before).
 
 ## Candidate review
 
@@ -50,7 +50,7 @@ Re-verified on 2026-11-28 against the primary sources named in each row. Nothing
 | MSIX (`MakeAppx`) | Packaged app | not applicable | Proprietary SDK licence, not verified | Not recommended before signing exists, a trusted signature is needed to install |
 | NSIS | Installer builder | not verified (the project site did not yield a version in this session) | Page titled "NSIS License" exists; its text was not read | Alternative only; not verified, not used |
 | cargo-dist | Build and release orchestration | v0.34.0 (2026-11-02) | Apache-2.0 (repository metadata) | Not recommended: large behaviour surface and its own generated workflow; the scripts here are smaller and auditable |
-| SignPath Foundation | Free signing for open-source projects | not applicable (service) | Conditions page: OSI-approved licence without commercial dual-licensing for all components; the signing team must be the development team | Apply before the public phase; nothing claimed until a signature is verified. The GPL-only choice of Slint keeps the project eligible in principle; acceptance is at the foundation's discretion |
+| SignPath Foundation | Free signing for open-source projects | not applicable (service) | Conditions page: OSI-approved licence without commercial dual-licensing for all components; the signing team must be the development team | Apply before the public phase; nothing claimed until a signature is verified. A single OSI-approved licence (`AGPL-3.0-or-later`, ADR-0021) keeps the project eligible in principle; acceptance is at the foundation's discretion |
 | Azure Artifact Signing | Windows signing | not verified | Paid service, eligibility not verified | Only if eligible |
 | Apple Developer ID and `notarytool` | macOS signing | not verified | Paid programme | Deferred; needed only for a macOS package |
 | `cargo-cyclonedx` | SBOM tool | cargo-cyclonedx-0.5.10 (2026-11-10) | Apache-2.0 (repository metadata) | Rejected (Q-7); own generator |
@@ -89,7 +89,7 @@ No tool is added to the build by this record. In particular Inno Setup is not pa
 ## Consequences
 
 - `tools/release/` (standard-library Python) holds the checks and generators; two workflows use them.
-- `LICENSE-GPL-3.0` and a notices table that must agree with the dependency graph become release gates.
+- `LICENSE-AGPL-3.0` (the GPL-3.0 text until 2026-12-22, ADR-0021) and a notices table that must agree with the dependency graph become release gates.
 - Update requirements `FR-UPD-001` to `FR-UPD-004` belong to EPIC-023 and are not claimed here; offline installer `FR-DIST-009` stays open.
 
 ## Risks

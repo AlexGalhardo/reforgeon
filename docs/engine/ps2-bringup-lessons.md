@@ -38,7 +38,7 @@ Measured on the interpreter: LTO, `codegen-units`, turning overflow checks off a
 
 | Approach | Status | Why |
 | --- | --- | --- |
-| Rewrite PCSX2 or `ps2-native-recomp` in Rust | Rejected by the maintainer, 2026-12-22 | Current versions are GPL-3.0 (a port would switch the project's licence, ADR-0013), and translating more than 76,000 lines of C++ only reaches where the original already is |
+| Rewrite PCSX2 or `ps2-native-recomp` in Rust | Rejected by the maintainer, 2026-12-22 | Current versions are GPL-3.0 and are read as reference only, never translated (ADR-0021), and translating more than 76,000 lines of C++ only reaches where the original already is |
 | Run the latest `ps2-native-recomp` as a separate program | Not chosen by the maintainer, 2026-12-22 | It is the fastest route to playable titles by its author's reports, which were not verified here; the maintainer chose the Rust engine only |
 | Agents split by title | Rejected before trying | Titles share the engine: conflicts and repeated work |
 

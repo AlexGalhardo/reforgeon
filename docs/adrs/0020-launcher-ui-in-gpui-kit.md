@@ -2,10 +2,10 @@
 
 ## Summary
 
-- `reforgeon-app` is built with GPUI Kit (`gpui-kit` 1.0.0, Apache-2.0). Slint is no longer a dependency.
-- The approved screens and tokens of model B (Shelf) stay the design reference; the parts of the design documents that specify Slint components are historical.
-- The crate no longer needs the `unsafe_code` exception of ADR-0010 and uses the workspace's `forbid`.
-- The reason ADR-0001 gives for distributing the application under GPL-3.0 (Slint) no longer applies. **The licence of the application has not been changed**, and changing it is not decided here.
+- `reforgeon-app` is built with GPUI Kit (`gpui-kit` 1.0.0, Apache-2.0). It replaces the earlier launcher toolkit, which is no longer a dependency.
+- The approved screens and tokens of model B (Shelf) stay the design reference; the parts of the design documents that specify components of the earlier toolkit are historical.
+- The crate needs no `unsafe_code` exception and uses the workspace's `forbid`.
+- The licence of the application is set by [ADR-0021](0021-agpl-licence-and-own-rust-engine.md): `AGPL-3.0-or-later`.
 
 ## Status
 
@@ -13,12 +13,12 @@
 
 **Deciders:** the maintainers.
 
-This ADR supersedes [ADR-0010](0010-slint-generated-unsafe.md), and Slint as the toolkit wherever an earlier document names it.
+This ADR supersedes the earlier launcher toolkit wherever an earlier document assumes it, and the `unsafe_code` exception that was recorded for that toolkit (the number ADR-0010 is not used any more).
 
 ## Context
 
-- Earlier ADRs, plans and design documents assume a Slint interface.
-- The launcher in the repository uses GPUI Kit, and the lock file holds no Slint package.
+- Earlier ADRs, plans and design documents assume another toolkit.
+- The launcher in the repository uses GPUI Kit, and the lock file holds no package of the earlier toolkit.
 - The dependency licence exceptions that GPUI Kit's transitive crates need are recorded one by one in `deny.toml`.
 
 ## Decision
@@ -27,11 +27,10 @@ GPUI Kit is the user interface toolkit of the launcher. New screens and componen
 
 ## Consequences
 
-- Design documents keep their screens, copy, focus order and tokens. Their Slint implementation notes are not instructions.
-- Gamepad navigation and accessibility have to be verified against GPUI Kit; results recorded for Slint do not carry over.
-- Still to be brought in line by a maintainer decision on the application's licence: `LICENSE.md`, the Slint section of `THIRD_PARTY_NOTICES.md`, ADR-0001 rule 2 and the `reforgeon-app` variant in ADR-0013. This is not legal advice.
+- Design documents keep their screens, copy, focus order and tokens. Their implementation notes about the earlier toolkit are not instructions.
+- Gamepad navigation and accessibility have to be verified against GPUI Kit; results recorded for the earlier toolkit do not carry over.
 
 ## References
 
-- [ADR-0001](0001-project-license.md), [ADR-0010](0010-slint-generated-unsafe.md), [ADR-0013](0013-gpl-licence-and-native-engine.md)
+- [ADR-0001](0001-project-license.md), [ADR-0013](0013-gpl-licence-and-native-engine.md), [ADR-0021](0021-agpl-licence-and-own-rust-engine.md)
 - [`../design/README.md`](../design/README.md)

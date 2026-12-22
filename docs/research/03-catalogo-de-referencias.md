@@ -127,7 +127,6 @@ Leitura: **lifters genéricos não resolvem MIPS de console.** Remill, Rellume e
 | [libsdl-org/SDL](https://github.com/libsdl-org/SDL) | Zlib | `3.4.20` | Todos; Android a partir da API 21 | Janela, input, gamepad e áudio. O engine atual usa SDL2 | Já em uso pelo engine; exceção C justificável |
 | [RustAudio/cpal](https://github.com/RustAudio/cpal) | Apache-2.0 | `v0.18.2` | Todos, inclusive Android | Saída de áudio em Rust puro | Dependência candidata |
 | [google/oboe](https://github.com/google/oboe) | Apache-2.0 | `1.11.2` | Android | Áudio de baixa latência no Android | Reserva |
-| [slint-ui/slint](https://github.com/slint-ui/slint) | GPL-3.0-only, royalty-free ou comercial (arquivo) | `v1.19.1` | Desktop; Android por `backend-android-activity-06` (mínimo API 26); iOS documentado | Launcher atual | Já em uso |
 | [rust-windowing/winit](https://github.com/rust-windowing/winit) | Apache-2.0 | `v0.30.13` | Todos | Janela do jogo em Rust, se o runtime sair do SDL | Reserva |
 | [bbqsrc/cargo-ndk](https://github.com/bbqsrc/cargo-ndk), [rust-mobile/android-activity](https://github.com/rust-mobile/android-activity) | Apache-2.0 e MIT OR Apache-2.0 | `v4.1.2`, `0.6.1` | Android | Compilar crates para Android e integrar ao ciclo de vida do app | Ferramentas |
 
@@ -214,7 +213,7 @@ MPL-2.0 é copyleft por arquivo; Cemu e mGBA ficam em `copyleft/` por prudência
 - **Só quando o console entrar no roadmap:** Vita3K e flycast.
 - **Fora de propósito:** recomps e emuladores de consoles ainda à venda (ver `02-tradeoffs.md`, seção 6.2).
 - **Não clonar:** DuckStation, `psxrecomp` e NWiiRecomp, pelas licenças.
-- **Desnecessário:** wgpu, SDL, wasmtime, LLVM, Ghidra e Slint entram como crates ou binários fixados; a documentação online basta.
+- **Desnecessário:** wgpu, SDL, wasmtime, LLVM e Ghidra entram como crates ou binários fixados; a documentação online basta.
 
 ## 8. Não verificado
 

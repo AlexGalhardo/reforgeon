@@ -1,7 +1,7 @@
 ---
 title: FAQ
 description: Short answers about status, games, BIOS files, legality and how this differs from an emulator.
-updated: 2026-11-28
+updated: 2026-12-22
 ---
 
 ## Can I play a game today?
@@ -38,7 +38,7 @@ Yes. Read `CONTRIBUTING.md` in the repository. AI-assisted contributions are acc
 
 ## What licence is it under?
 
-The libraries are `MIT OR Apache-2.0`. The desktop application, when it exists, is GPL-3.0.
+REFORGEON, including the desktop launcher, is licensed `AGPL-3.0-or-later`. Versions published before 2026-12-22 keep the licences they had: `MIT OR Apache-2.0` for the libraries and GPL-3.0 for the launcher.
 
 ## Next step
 

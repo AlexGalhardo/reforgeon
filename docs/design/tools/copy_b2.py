@@ -216,7 +216,7 @@ T = {
     "settings.auto_text": "Off by default. REFORGEON never installs anything without asking.",
     "settings.about": "About",
     "settings.version": "REFORGEON 0.7.0",
-    "settings.licence": "REFORGEON is free software under the GNU General Public License version 3.",
+    "settings.licence": "REFORGEON is free software under the GNU Affero General Public License version 3 or later.",
     "settings.licences": "Licences",
     # Details (sidebar entry)
     "details.title": "Details",

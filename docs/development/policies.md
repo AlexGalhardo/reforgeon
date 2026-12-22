@@ -3,7 +3,7 @@
 ## Summary
 
 - Dependencies: an allow-list of eight runtime crates and two dev-only crates at exact stable versions; anything else needs maintainer approval.
-- Licence: own crates `MIT OR Apache-2.0`, desktop app GPL-3.0, no third-party copyleft code linked or copied; the decision is in ADR-0001.
+- Licence: the project is `AGPL-3.0-or-later`, no third-party copyleft code linked or copied; the decision is in ADR-0021.
 - Contributions: Conventional Commits, small reviewed changes, AI-assisted work allowed with disclosure and human review, provenance rule for copyleft references.
 - Security: private reporting, metadata-only evidence, no telemetry.
 - Release: SemVer, Keep a Changelog, a release branch, and nothing signed or notarised until real evidence exists.
@@ -30,22 +30,22 @@
 ### 1.2 Rules
 
 1. Versions are exact and stable: no pre-release, release-candidate, beta, alpha or "latest" tag. Each is pinned to an exact version in the manifest and the lockfile is committed.
-2. Before adding or updating a crate, check that the version is the latest stable one and record its licence. The licence shall be compatible with ADR-0001 (permissive, or a copyleft crate only if it is never linked into the project's crates).
+2. Before adding or updating a crate, check that the version is the latest stable one and record its licence. The licence shall be compatible with the project licence (ADR-0021) and with `deny.toml` (permissive, or a narrow per-crate exception recorded there).
 3. Any crate not in the allow-list needs prior maintainer approval, with: purpose, alternatives considered (including writing the few lines needed), licence, maintenance state, size of its dependency tree, and whether it needs `unsafe`.
 4. A dev-only crate never appears in a normal dependency section.
 5. No dependency may be added to a crate that forbids `unsafe` if the dependency's purpose requires the crate to use `unsafe` itself.
 6. Dependency changes are recorded in the CHANGELOG and listed in `THIRD_PARTY_NOTICES.md` when they are distributed.
-7. CI shall run licence and advisory checks (`cargo-deny` with an allow-list that matches ADR-0001). Adopting that tool, or any other tool, follows the same approval rule.
+7. CI shall run licence and advisory checks (`cargo-deny` with an allow-list that matches the project licence). Adopting that tool, or any other tool, follows the same approval rule.
 8. Toolchain and Docker images used in CI or tests use fixed version tags, never `latest`, `edge` or `nightly`. CI actions are pinned by commit SHA.
 9. The engine toolchain archives are pinned by SHA-256 in a manifest; the manifest hash is part of the `EngineRef`.
 
 ## 2. Licence policy
 
-- Own crates are licensed `MIT OR Apache-2.0`. The desktop application is distributed under GPL-3.0; the reason recorded in ADR-0001, Slint, no longer applies and the decision is open ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)). The authoritative text is [ADR-0001](../adrs/0001-project-license.md); this section only points to it.
+- The project's own code, including the launcher, is licensed `AGPL-3.0-or-later`. Versions published before 2026-12-22 keep `MIT OR Apache-2.0` (crates) and GPL-3.0 (launcher). The authoritative text is [ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md); this section only points to it.
 - No third-party GPL, LGPL or AGPL code is linked or copied into the crates. Copyleft programs are used only as separate processes or read under the provenance rule.
-- Provenance rule: copyleft sources are read only for test, oracle and audit work. What that work produces is observations of behaviour, not code. Implementation work uses hardware specifications and permissively licensed references.
+- Provenance rule: other projects, copyleft ones included, may be read as reference to learn hardware behaviour and design. Their code is not copied, translated or linked, and a commit names the reference that informed it. Copying code needs a new decision.
 - Nothing proprietary is distributed: no disc images, BIOS, firmware, keys, game assets, generated game code or recompiled game binaries.
-- A licence file is added to the repository at the repository foundation stage; until then the ADR governs.
+- The licence files are at the repository root (`LICENSE.md`).
 - Legal review of anti-circumvention law and trademarks precedes the public phase; none of this is legal advice.
 
 ## 3. Contribution policy

@@ -5,7 +5,7 @@
 - This folder holds the specification of REFORGEON: what it shall do, why it is designed this way, and how it will be checked.
 - REFORGEON is a universal recompilation platform by architecture: PlayStation 2 first, PlayStation Portable planned next ([ADR-0015](adrs/0015-universal-platform-direction.md)). The order of work is in [`plans/00-roadmap.md`](plans/00-roadmap.md).
 - Since 2026-12-22 the PlayStation 2 runtime is the project's own Rust engine ([SDD-060](sdds/060-ps2-native-engine.md)) and the launcher is built with GPUI Kit ([ADR-0020](adrs/0020-launcher-ui-in-gpui-kit.md)). No title is playable yet.
-- Dated records (research, epic plans, engine fork notes, and design or ADR text that names Slint or the C++ engine) describe the project as it was on their date.
+- Dated records (research, epic plans, engine fork notes, and design or ADR text that assumes the earlier launcher toolkit or the C++ engine) describe the project as it was on their date.
 - Documents describe planned behaviour unless they say otherwise, and never claim a feature, a console or a platform as supported without a recorded real test.
 - Start with the architecture overview, then the shared definitions; everything else refers to those two.
 - Documents are in English. Requirements use "shall"; decisions that still need maintainer approval are marked "Proposed".
@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | [`research/`](research/index.md) | Stage 1 research and spike results: feasibility, compiler architecture, hardware, licensing, testing, tooling. Inputs to decisions, not decisions | Present |
 | [`references.md`](references.md) | Index of external projects and sources used, with licences | Present |
-| [`adrs/`](adrs/README.md) | Architecture decision records, `ADR-0001` to `ADR-0020`, with their status | Present |
+| [`adrs/`](adrs/README.md) | Architecture decision records, `ADR-0001` to `ADR-0021` (the number 0010 is not used), with their status | Present |
 | [`architecture/overview.md`](architecture/overview.md) | Context, components, deployment, sequence and data flow diagrams; layering rule; process isolation; the Rust runtime and the external engine adapter | Present |
 | [`engine/ps2-bringup-lessons.md`](engine/ps2-bringup-lessons.md) | Bugs already found in the Rust engine and approaches set aside | Present |
 | [`sdds/000-shared-definitions.md`](sdds/000-shared-definitions.md) | Single source of truth for entities, identifiers, states, commands, events, error codes, configuration, file formats, versioning and crate interfaces | Present |
@@ -41,7 +41,7 @@ Some of the folders marked "Being written" may not exist yet while the documents
 1. [`research/index.md`](research/index.md): what was learned and what remains uncertain.
 2. [`architecture/overview.md`](architecture/overview.md): the shape of the system.
 3. [`sdds/000-shared-definitions.md`](sdds/000-shared-definitions.md): the names and contracts every document uses.
-4. [`adrs/`](adrs/0001-project-license.md): why the main choices were made, starting with the licence.
+4. [`adrs/`](adrs/README.md): why the main choices were made; the licence is in [ADR-0021](adrs/0021-agpl-licence-and-own-rust-engine.md).
 5. `prds/`: what the product shall do.
 6. `sdds/010` to `050`: how each module is designed.
 7. `compatibility/` and `testing/`: how progress is measured.
@@ -51,7 +51,7 @@ Some of the folders marked "Being written" may not exist yet while the documents
 ## Conventions
 
 - One H1 per file, a "Summary" of at most 10 lines directly after it, ATX headings, fenced code blocks with a language.
-- Cross-reference instead of repeating: research stays in `research/`, references in `references.md`, names and contracts in `sdds/000-shared-definitions.md`, the licence decision in `adrs/0001-project-license.md`.
+- Cross-reference instead of repeating: research stays in `research/`, references in `references.md`, names and contracts in `sdds/000-shared-definitions.md`, the licence decision in `adrs/0021-agpl-licence-and-own-rust-engine.md`.
 - No local paths of maintainers' machines, no disc or executable hashes, no file listings of discs, no disassembly, no assets.
 - A change to a name, code, state or schema is made in the shared definitions first.
 

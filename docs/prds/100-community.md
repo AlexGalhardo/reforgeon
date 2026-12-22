@@ -3,7 +3,7 @@
 ## Summary
 
 - Covers licence, contribution rules (including AI-assisted contributions with disclosure), governance outline and security disclosure.
-- Own crates are `MIT OR Apache-2.0`; the desktop application is distributed under GPL-3.0 (ADR-0001). The reason recorded there, Slint, no longer applies and the licence decision is open (ADR-0020).
+- The project, launcher included, is `AGPL-3.0-or-later` (ADR-0021). Versions published before 2026-12-22 keep the licences they had.
 - AI-assisted contributions are allowed in this repository and the engine fork, with disclosure and human review (ADR-0007); third-party repositories follow their own rules.
 - Decisions that await maintainer approval stay `Proposed`.
 - This PRD holds 14 requirements (`FR-COMM-001` to `014`).
@@ -14,7 +14,7 @@ Repository licensing, provenance rules, contribution and review process, governa
 
 ## Provenance rule
 
-Sources under copyleft licences are read only for test, oracle and audit work. Implementation follows specifications and permissively licensed sources. No third-party copyleft code is linked or copied.
+Other projects, copyleft ones included, may be read as reference (ADR-0021). Their code is not copied, translated or linked, and a commit names the reference that informed it.
 
 ## Requirements
 
@@ -22,8 +22,8 @@ Each requirement is one testable statement. Milestones M1 to M5 and phases are d
 
 | ID | Requirement | Milestone | Priority | Epics | Acceptance criterion |
 | --- | --- | --- | --- | --- | --- |
-| `FR-COMM-001` | The project shall license its own crates under `MIT OR Apache-2.0` and the desktop application under GPL-3.0, as decided in ADR-0001, and shall declare the licence in every manifest. | M1 | must | EPIC-001 | `cargo metadata` shows the declared licence for each workspace crate, and the licence files exist at the repository root. |
-| `FR-COMM-002` | The project shall link or copy no third-party copyleft code other than the toolkit used under its GPLv3 option, and shall read copyleft sources only for test, oracle and audit work. | M1 | must | EPIC-001, EPIC-016 | The dependency licence check passes, and the pull-request template contains the provenance statement. |
+| `FR-COMM-001` | The project shall license its own code, including the desktop application, under `AGPL-3.0-or-later`, as decided in ADR-0021, and shall declare the licence in every manifest. | M1 | must | EPIC-001 | `cargo metadata` shows the declared licence for each workspace crate, and the licence files exist at the repository root. |
+| `FR-COMM-002` | The project shall copy, translate or link no code of a project read as reference, unless a new decision allows it, and shall name in the commit the reference that informed it. | M1 | must | EPIC-001, EPIC-016 | The dependency licence check passes, and the pull-request template contains the provenance statement. |
 | `FR-COMM-003` | The project shall publish a contribution guide with the build, test, lint and commit-message rules. | M1 | must | EPIC-001 | The guide exists, and a new contributor can run the documented build and test commands successfully on a clean checkout. |
 | `FR-COMM-004` | The project shall accept AI-assisted contributions to this repository and to the engine fork when the pull request discloses the assistance and a human reviewed the change. | M1 | must | EPIC-001, EPIC-016 | The pull-request template contains a disclosure field and a human-review field, and the contribution guide states the rule. |
 | `FR-COMM-005` | The project shall send no contribution to a third-party repository against that repository's own policy, including its policy on AI-assisted changes, and shall send upstream changes of the engine only case by case with maintainer approval. | M1 | should | EPIC-016 | The fork maintenance guide lists the upstream policy check and the approval step; each upstream submission links to the approval. |

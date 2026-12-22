@@ -17,7 +17,7 @@
 | Senior A | Rust systems: workspace, core library, storage, jobs, CLI | Sonnet 5.6, high | Well-specified implementation with tests suits a fast, strong coding model |
 | Senior B | Compiler and recompilation: engine adapter, analysis, future translator | Sonnet 5.6, high | Implementation under a contract; correctness is checked by review and tests |
 | Senior C | Runtime and hardware: IOP, sound, graphics, input, fork fixes | Sonnet 5.6, high | Same reasoning; hard investigations escalate to the runtime specialist |
-| Senior D | Slint UI and UX, after the design gate | Sonnet 5.6, high | UI implementation from an approved design |
+| Senior D | GPUI Kit UI and UX, after the design gate | Sonnet 5.6, high | UI implementation from an approved design |
 | Senior E | Platform and infrastructure: CI, builds, packaging, cross-platform | Sonnet 5.6, high | Scripted, verifiable work |
 | Compiler specialist | Reviews translation and code-discovery correctness; designs oracle tests | Opus 5.6, high | Subtle semantic errors need deep reasoning |
 | Runtime specialist | Reviews runtime, hardware behaviour, audio and graphics changes | Opus 5.6, high | Finds and fixes the last problems before integration |

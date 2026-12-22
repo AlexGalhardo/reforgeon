@@ -13,7 +13,7 @@ Tags: **[verified]** = verified fact; **[dev claim]**; **[inference]**; **[hypot
 5. SIMD: `std::simd` is still unstable; use `core::arch` or `wide` 1.7.1. [verified]
 6. ISO/CHD: `chd` 0.4.0 (BSD-3-Clause, pure Rust, no C/C++ toolchain) is viable with single-maintainer risk; existing ISO9660 crates are unmaintained, so an own parser is preferable. [verified + inference]
 7. Graphics/audio/input: `wgpu` 30.0.2, `winit` 0.30.13 (0.31 still beta, excluded), `sdl3` 0.22.1 / `sdl2` 0.39.0, `cpal` 0.18.2, `gilrs` 0.11.2. [verified]
-8. GUI: `slint` 1.19.1 is licensed `GPL-3.0-only OR Royalty-free-2.0 OR Software-3.0`; the Royalty-free terms were not read. [licence verified; terms not read]
+8. GUI: the toolkit considered then was dropped. The launcher uses GPUI Kit ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)), which this survey did not cover.
 9. Testing/instrumentation: `proptest`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-mutants`, `criterion`; Miri only suits pure crates (decoder/IR), not the runtime/JIT. [verified]
 10. No reusable Rust PS2 emulator crate exists (see `ps2-hardware.md`, summary item 9): reuse is C++ or a from-spec rewrite.
 
@@ -100,7 +100,6 @@ See also `testing.md`.
 | `sdl2` | 0.39.0 | MIT | 2026-11-18 | Mature, 5.9M downloads | Optional |
 | `cpal` | 0.18.2 | Apache-2.0 | 2026-08-16 | Audio I/O | Adopt |
 | `gilrs` | 0.11.2 | Apache-2.0/MIT | 2026-05-30 | Gamepad | Adopt |
-| `slint` | 1.19.1 | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | 2026-11-24 | MSRV 1.95; 24.7k stars, very active. For an open-source project choose GPL-3.0 or Royalty-free-2.0 (attribution/badge per Slint terms; terms not read) | Project GUI; see `licensing.md` |
 
 ### C interop and build helpers
 
@@ -118,7 +117,6 @@ See `cpp-interop.md`. Build helpers: `cc` 1.12.0 (MIT OR Apache-2.0, 2026-11-27)
 - Cranelift: `i128` performance, coverage of the exact MMI/SIMD operations the R5900 needs, debug-info quality, performance against LLVM on emulator-style code, TPDE paper numbers (PDF unreadable).
 - Size added to an app by embedded LLVM; first-run times and cache sizes of RPCS3.
 - Current status of `-Zshare-generics` (nightly-only from memory); exact scope of Cranelift egraph optimisations; whether `cargo-fuzz` still requires nightly (background).
-- Slint Royalty-free-2.0 terms (not read).
 - Real compile time of a PS2-scale generated Rust crate: no primary data.
 
 ## Open inconsistencies

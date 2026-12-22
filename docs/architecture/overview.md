@@ -148,7 +148,7 @@ Where each part lives on a user's machine. Windows 11 x86-64 is the first target
 
 ```mermaid
 flowchart TB
-    subgraph install[Application install, GPL-3.0 distribution]
+    subgraph install[Application install, AGPL-3.0-or-later distribution]
         cliexe[reforgeon]
         appexe[reforgeon-app]
     end
@@ -293,7 +293,7 @@ Historical since 2026-12-22: the fork is no longer the PlayStation 2 runtime. Th
 | | Project's own crates | Engine fork |
 | --- | --- | --- |
 | Language | Rust | C++ (upstream) |
-| Licence | `MIT OR Apache-2.0`; the desktop app is distributed under GPL-3.0 (ADR-0001) | MIT, as upstream |
+| Licence | `AGPL-3.0-or-later`, launcher included (ADR-0021) | MIT, as upstream |
 | Role | Platform: library, jobs, contract, reports, GUI | Recompiler and runtime for the first phases |
 | Boundary | Defines the engine contract and its version | Driven only through the command-line scripts as a child process |
 | Changes | Normal development | Fixes land in the fork; contributions to upstream case by case with maintainer approval |

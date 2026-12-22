@@ -1,10 +1,12 @@
 # EPIC-030: Launcher redesign in FigCraft, evolving model B
 
+**Note of 2026-12-22:** this plan was written for the earlier launcher toolkit. The launcher is now built with GPUI Kit ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)). The delivery 2 component tasks are historical and are not to be dispatched as written.
+
 ## Summary
 
 - Redesigns the launcher for the simple flow (drop the disc image, choose a folder, Build, Play), the REFORGEON brand, more than one console and more than one build target.
-- It **evolves model B (Shelf)**, the model the maintainer chose and that is implemented in Slint. One proposal, not three: the maintainer decided this on 2026-11-28.
-- It follows the same process as the first design gate: tokens and screens are built in FigCraft by the scripts in `docs/design/tools/`, exported to PNG into the local-only folder, documented in `docs/design/`, and **nothing is implemented in Slint before the maintainer approves the screens**.
+- It **evolves model B (Shelf)**, the model the maintainer chose and that was implemented in the launcher of that time. One proposal, not three: the maintainer decided this on 2026-11-28.
+- It follows the same process as the first design gate: tokens and screens are built in FigCraft by the scripts in `docs/design/tools/`, exported to PNG into the local-only folder, documented in `docs/design/`, and **nothing is implemented in the launcher before the maintainer approves the screens**.
 - Delivery 1 is the design and its approval. Delivery 2 applies the approved tokens and components to `reforgeon-app`; the screens of the simple flow themselves are built by EPIC-025's app tasks on top of them.
 - No game art, console logo or trademark appears in any file. Placeholders only.
 
@@ -18,7 +20,7 @@
 | Milestone | M-A |
 | Priority | P1 |
 | Size | M |
-| Owner role | Slint UI and UX |
+| Owner role | Launcher UI and UX |
 | Status | Delivery 1 integrated (`0397d9c`); the maintainer approved the screens on 2026-11-28 (`TASK-600`, recorded in `docs/design/README.md`). Delivery 2 `TODO` |
 | Depends on | 008 delivery 1 (done); the plan of 025 (sections on the flow); 028 for delivery 2 only |
 | Crates touched | Delivery 1: none (`docs/design/`). Delivery 2: `crates/reforgeon-app/ui/` tokens and components |
@@ -29,7 +31,7 @@
 
 ## 2. Objective
 
-An approved set of screens and tokens, version 2 of design system B, that covers the simple flow, a library with more than one console, target choice and the key-file prompt, plus the same tokens and components available in the Slint application.
+An approved set of screens and tokens, version 2 of design system B, that covers the simple flow, a library with more than one console, target choice and the key-file prompt, plus the same tokens and components available in the launcher.
 
 ## 3. Value
 
@@ -51,8 +53,8 @@ The current screens were designed for a technical workflow with levels and setti
 - Design system B version 2: brand colours and logo placement, the existing light, dark and high-contrast modes, type, spacing, motion; only the tokens that must change.
 - Screens at 1920x1080 with a 1280x720 check: first run, drop and identify, choose folder, building, ready to play, library (grid and list) with a console badge, game page with a "Details" control that holds every technical item, engine preparation and consent, settings reduced to what a player needs, error states of the flow, the target picker, the key-file prompt.
 - States: empty, loading, error, offline, long build, cancelled.
-- A written specification per screen for the Slint implementation.
-- Delivery 2: token files and component updates in Slint, with the existing component tests updated.
+- A written specification per screen for the implementation.
+- Delivery 2: token files and component updates in the launcher, with the existing component tests updated.
 
 ### 5.2 Out of scope
 
@@ -88,7 +90,7 @@ Process, as in `docs/design/README.md`: `tools/tokens.py` writes the token files
 | --- | --- |
 | `docs/design/tokens/b/*.json` | Version 2 values; a changelog section in `design-system-b.md` |
 | `docs/design/launcher-reforgeon.md` | New: screens, navigation map, focus order, states, copy |
-| Slint token globals and components of `reforgeon-app` | Delivery 2: values and, where listed, new properties. No callback of the controller changes |
+| Token globals and components of `reforgeon-app` | Delivery 2: values and, where listed, new properties. No callback of the controller changes |
 
 ## 8. Tasks
 
@@ -105,11 +107,11 @@ Commit trailer: `Refs: EPIC-030 TASK-NNN`.
 | `TASK-596` | Engine preparation with consent, key-file prompt, reduced settings | same | same | PNG exports |
 | `TASK-597` | 1280x720 check and keyboard and gamepad focus order for every screen | `launcher-reforgeon.md` | markdownlint | Focus order tables; the small-size exports |
 | `TASK-598` | Copy deck: every string of the flow in plain English, with the Portuguese keys left for the localisation epic | `launcher-reforgeon.md` | markdownlint | One table per screen |
-| `TASK-599` | Specification for Slint: per screen, the components, properties, callbacks and states | `launcher-reforgeon.md` | markdownlint | EPIC-025 app tasks can be written against it without the design files |
+| `TASK-599` | Implementation specification: per screen, the components, properties, callbacks and states | `launcher-reforgeon.md` | markdownlint | EPIC-025 app tasks can be written against it without the design files |
 | `TASK-600` | **Manual, maintainer:** review the exports; approve, or list changes | none | the review checklist | Approval recorded in `docs/design/README.md` with the date |
 | `TASK-601` | Apply the review changes and re-export | as above | as above | The approved set |
-| `TASK-602` | Delivery 2: token values in Slint | `crates/reforgeon-app/ui/` token globals | `cargo test -p reforgeon-app tokens` | Token test compares Slint values with `tokens/b/*.json` |
-| `TASK-603` | Delivery 2: new and changed components in Slint with their states | `crates/reforgeon-app/ui/components/` | `cargo test -p reforgeon-app components` | Component tests pass in the headless backend |
+| `TASK-602` | Delivery 2: token values in the launcher | `crates/reforgeon-app/ui/` token globals | `cargo test -p reforgeon-app tokens` | Token test compares the launcher values with `tokens/b/*.json` |
+| `TASK-603` | Delivery 2: new and changed components with their states | `crates/reforgeon-app/ui/components/` | `cargo test -p reforgeon-app components` | Component tests pass in the headless backend |
 | `TASK-604` | Delivery 2: component gallery updated; screenshots for the review | gallery example | `cargo run -p reforgeon-app --example gallery -- --check` | Exit 0 |
 | `TASK-605` | Delivery 2: hand the screen specification to EPIC-025 and update its app tasks' references | `025-simple-build-flow.md` (references only) | markdownlint | Every app task of EPIC-025 names its screen section |
 
@@ -164,7 +166,7 @@ Delivery 1: tasks `590` to `601` done and AC-1 to AC-5 pass. Delivery 2: tasks `
 
 ## 17. Stop conditions
 
-Stop and report when: FigCraft cannot be driven headless; a screen needs a capability Slint does not have (record it with the Slint version); the flow in `025-decisions.md` is contradicted by a design need; a real game asset would be needed.
+Stop and report when: FigCraft cannot be driven headless; a screen needs a capability the toolkit does not have (record it with the toolkit version); the flow in `025-decisions.md` is contradicted by a design need; a real game asset would be needed.
 
 ## 18. Rollback
 
