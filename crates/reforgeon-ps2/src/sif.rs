@@ -24,6 +24,8 @@ pub const SID_CDVD_SCMD: u32 = 0x8000_0593;
 pub const SID_CDVD_NCMD: u32 = 0x8000_0595;
 pub const SID_CDVD_SEARCHFILE: u32 = 0x8000_0597;
 pub const SID_CDVD_DISKREADY: u32 = 0x8000_059A;
+/// Second `sceCdDiskReady` server, bound by later `libcdvd` releases.
+pub const SID_CDVD_DISKREADY_EXT: u32 = 0x8000_059C;
 pub const SID_DBCMAN: u32 = 0x8000_1300;
 
 // Releases the IOP modules report. `libdbc` and `libpad` demand the one they were built with;
@@ -539,7 +541,7 @@ impl SifState {
 			}
 			SID_IOPHEAP => self.handle_iopheap(rpc_number, &args, recv_ptr, recv_size, ram),
 			SID_LOADFILE => self.handle_loadfile(rpc_number, &args, recv_ptr, recv_size, ram),
-			SID_CDVD_INIT | SID_CDVD_DISKREADY => {
+			SID_CDVD_INIT | SID_CDVD_DISKREADY | SID_CDVD_DISKREADY_EXT => {
 				if recv_size >= 4 {
 					write_ram_u32(ram, recv_ptr, 2); // SCECdComplete
 				}
@@ -1158,6 +1160,16 @@ mod tests {
 		let [result, mcserv, mcman, _] = rpc(&mut sif, &mut ram, SID_MCMAN, 0xFE, &[0]);
 		assert_eq!(result, 0);
 		assert!(mcserv > 0x0205 && mcman > 0x0206, "{mcserv:X} {mcman:X}");
+	}
+
+	#[test]
+	fn both_disk_ready_servers_answer_complete() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+		for sid in [SID_CDVD_DISKREADY, SID_CDVD_DISKREADY_EXT] {
+			ram[0x0014_0000..0x0014_0004].fill(0);
+			assert_eq!(rpc(&mut sif, &mut ram, sid, 0, &[0])[0], 2, "0x{sid:08X}");
+		}
 	}
 
 	#[test]
