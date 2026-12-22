@@ -28,6 +28,41 @@ pub struct DmaChannel {
 	pub sadr: u32,
 }
 
+/// One unit that a source transfer hands to its peripheral.
+#[derive(Debug, Clone, Copy)]
+enum SourceUnit {
+	/// A full data quadword.
+	Data(u128),
+	/// Upper 64 bits of a `DMAtag`, sent ahead of its data when `CHCR.TTE` is set.
+	Tag(u64),
+}
+
+impl SourceUnit {
+	/// The unit as a quadword, for the peripherals that only accept whole quadwords.
+	fn qword(self) -> u128 {
+		match self {
+			Self::Data(qw) => qw,
+			Self::Tag(half) => u128::from(half),
+		}
+	}
+}
+
+/// Feeds one source unit to a VIF. A `DMAtag` half is exactly two VIFcode words: padding it to a
+/// quadword would push two extra words into a `DIRECT` or `UNPACK` payload that starts in the tag.
+#[allow(
+	clippy::cast_possible_truncation,
+	reason = "splitting into 32-bit words"
+)]
+fn feed_vif(unit: SourceUnit, vif: &mut Vif1State, vu: &mut Vu1State, gs: &mut GsState) {
+	match unit {
+		SourceUnit::Data(qw) => vif.write_qword(qw, vu, gs),
+		SourceUnit::Tag(half) => {
+			vif.write_word(half as u32, vu, gs);
+			vif.write_word((half >> 32) as u32, vu, gs);
+		}
+	}
+}
+
 /// Mutable hardware targets passed to [`DmacState::execute_channel`].
 pub struct DmaTargets<'a> {
 	pub ram: &'a mut [u8],
@@ -153,51 +188,32 @@ impl DmacState {
 		if ch >= self.channels.len() {
 			return;
 		}
-		let mode = (self.channels[ch].chcr >> 2) & 0x03;
-		let tte = ((self.channels[ch].chcr >> 6) & 1) != 0;
-
 		match ch {
 			1 => {
 				self.vif1_transfers = self.vif1_transfers.saturating_add(1);
-				let mut qws = Vec::new();
-				self.collect_source_qwords(
-					ch,
-					mode,
-					tte,
-					targets.ram,
-					targets.scratchpad,
-					&mut qws,
-				);
-				for qw in qws {
-					targets.vif1.write_qword(qw, targets.vu1, targets.gs);
-				}
+				let DmaTargets {
+					ram,
+					scratchpad,
+					vif1,
+					vu1,
+					gs,
+					..
+				} = targets;
+				self.walk_source(ch, ram, scratchpad, |unit| feed_vif(unit, vif1, vu1, gs));
 			}
 			2 => {
 				self.gif_transfers = self.gif_transfers.saturating_add(1);
-				let mut qws = Vec::new();
-				self.collect_source_qwords(
-					ch,
-					mode,
-					tte,
-					targets.ram,
-					targets.scratchpad,
-					&mut qws,
-				);
-				for qw in qws {
-					targets.gs.write_gif_qword(qw);
-				}
+				let DmaTargets {
+					ram,
+					scratchpad,
+					gs,
+					..
+				} = targets;
+				self.walk_source(ch, ram, scratchpad, |unit| gs.write_gif_qword(unit.qword()));
 			}
 			6 => {
 				self.sif_transfers = self.sif_transfers.saturating_add(1);
-				let mut qws = Vec::new();
-				self.collect_source_qwords(
-					ch,
-					mode,
-					tte,
-					targets.ram,
-					targets.scratchpad,
-					&mut qws,
-				);
+				let qws = self.source_qwords(ch, targets.ram, targets.scratchpad);
 				targets.sif.receive_ee_qwords(&qws, targets.ram);
 			}
 			_ => {}
@@ -220,15 +236,41 @@ impl DmacState {
 		self.d_stat &= !(1u32 << (ch & 31));
 	}
 
-	/// Consumes the source chain of `ch` and returns its quadwords.
+	/// Consumes the source chain of `ch` and returns its quadwords. The two VIF channels pack the
+	/// stream word by word and pad only its end with `NOP`.
 	pub(crate) fn take_source(&mut self, ch: usize, ram: &[u8], scratchpad: &[u8]) -> Vec<u128> {
-		let mut qws = Vec::new();
-		if ch < self.channels.len() {
-			let mode = (self.channels[ch].chcr >> 2) & 0x03;
-			let tte = ((self.channels[ch].chcr >> 6) & 1) != 0;
-			self.collect_source_qwords(ch, mode, tte, ram, scratchpad, &mut qws);
-			self.finish(ch);
+		if ch >= self.channels.len() {
+			return Vec::new();
 		}
+		let qws = if ch <= 1 {
+			let mut words = Vec::new();
+			self.walk_source(ch, ram, scratchpad, |unit| {
+				let (value, count) = match unit {
+					SourceUnit::Data(qw) => (qw, 4u32),
+					SourceUnit::Tag(half) => (u128::from(half), 2),
+				};
+				#[allow(clippy::cast_possible_truncation, reason = "one word of the unit")]
+				words.extend((0..count).map(|lane| (value >> (lane * 32)) as u32));
+			});
+			words
+				.chunks(4)
+				.map(|chunk| {
+					chunk
+						.iter()
+						.rev()
+						.fold(0u128, |qw, &word| (qw << 32) | u128::from(word))
+				})
+				.collect()
+		} else {
+			self.source_qwords(ch, ram, scratchpad)
+		};
+		self.finish(ch);
+		qws
+	}
+
+	fn source_qwords(&mut self, ch: usize, ram: &[u8], scratchpad: &[u8]) -> Vec<u128> {
+		let mut qws = Vec::new();
+		self.walk_source(ch, ram, scratchpad, |unit| qws.push(unit.qword()));
 		qws
 	}
 
@@ -239,11 +281,8 @@ impl DmacState {
 		}
 		// The scratchpad address register sits at offset 0x80 of the channel.
 		let mut spr = (self.channels[ch].sadr & 0x3FF0) as usize;
-		let mode = (self.channels[ch].chcr >> 2) & 0x03;
 		if ch == 9 {
-			let mut qws = Vec::new();
-			let tte = ((self.channels[ch].chcr >> 6) & 1) != 0;
-			self.collect_source_qwords(ch, mode, tte, ram, scratchpad, &mut qws);
+			let qws = self.source_qwords(ch, ram, scratchpad);
 			for qw in qws {
 				if let Some(slot) = scratchpad.get_mut(spr..spr + 16) {
 					slot.copy_from_slice(&qw.to_le_bytes());
@@ -274,21 +313,22 @@ impl DmacState {
 		self.finish(ch);
 	}
 
-	fn collect_source_qwords(
+	/// Walks the normal or source-chain transfer of `ch`, handing every unit to `sink`.
+	fn walk_source(
 		&mut self,
 		ch: usize,
-		mode: u32,
-		tte: bool,
 		ram: &[u8],
 		scratchpad: &[u8],
-		out: &mut Vec<u128>,
+		mut sink: impl FnMut(SourceUnit),
 	) {
+		let mode = (self.channels[ch].chcr >> 2) & 0x03;
+		let tte = ((self.channels[ch].chcr >> 6) & 1) != 0;
 		if mode == 0 {
 			// Normal mode: read `qwc` contiguous quadwords from `madr`
 			let count = (self.channels[ch].qwc as usize).min(MAX_QWORDS_PER_KICK);
 			let mut addr = self.channels[ch].madr;
 			for _ in 0..count {
-				out.push(read_dma_qw(addr, ram, scratchpad));
+				sink(SourceUnit::Data(read_dma_qw(addr, ram, scratchpad)));
 				addr = addr.wrapping_add(16);
 			}
 			self.channels[ch].madr = addr;
@@ -301,8 +341,9 @@ impl DmacState {
 		let mut asr0 = self.channels[ch].asr0;
 		let mut asr1 = self.channels[ch].asr1;
 
+		let mut sent = 0usize;
 		for _ in 0..MAX_TAGS_PER_KICK {
-			if out.len() >= MAX_QWORDS_PER_KICK {
+			if sent >= MAX_QWORDS_PER_KICK {
 				break;
 			}
 			let tag = read_dma_qw(tadr, ram, scratchpad);
@@ -314,19 +355,21 @@ impl DmacState {
 			let tag_addr = ((lo >> 32) & 0x81FF_FFF0) as u32;
 
 			if tte {
-				// Tag Transfer Enable: send upper 64 bits of the DMAtag as lower 64 bits
-				out.push(tag >> 64);
+				// Tag Transfer Enable: the upper 64 bits of the DMAtag go first
+				sink(SourceUnit::Tag((tag >> 64) as u64));
+				sent += 1;
 			}
 
 			let data_addr = match id {
 				0 | 3 | 4 => tag_addr,      // REFE, REF, REFS
 				_ => tadr.wrapping_add(16), // CNT, NEXT, CALL, RET, END
 			};
-			let limit = qwc.min(MAX_QWORDS_PER_KICK.saturating_sub(out.len()));
+			let limit = qwc.min(MAX_QWORDS_PER_KICK.saturating_sub(sent));
+			sent += limit;
 			for i in 0..limit {
 				#[allow(clippy::cast_possible_truncation)]
 				let a = data_addr.wrapping_add((i as u32).wrapping_mul(16));
-				out.push(read_dma_qw(a, ram, scratchpad));
+				sink(SourceUnit::Data(read_dma_qw(a, ram, scratchpad)));
 			}
 
 			#[allow(clippy::cast_possible_truncation)]
@@ -437,5 +480,70 @@ mod tests {
 		assert_eq!(dmac.gif_transfers, 1);
 		assert_eq!(gs.primitives_drawn, 1);
 		assert_eq!(dmac.read_u32(0x1000_A000) & 0x100, 0);
+	}
+
+	#[test]
+	fn vif1_tag_transfer_adds_only_the_two_tag_words_ahead_of_a_direct_payload() {
+		let mut ram = vec![0u8; 2 * 1024 * 1024];
+		let spr = [0u8; 16 * 1024];
+		let mut dmac = DmacState::new();
+		let mut vif1 = Vif1State::new();
+		let mut vu1 = Vu1State::new();
+		let mut gs = GsState::new(64, 64);
+		let mut sif = SifState::new();
+
+		// END tag with QWC=5 whose upper half is `NOP`, `DIRECT 5`.
+		let dma_tag = 5u128 | (7u128 << 28) | (0x5000_0005u128 << 96);
+		let gif_tag = 4u128 | (1u128 << 15) | (1u128 << 60) | (0x0Eu128 << 64);
+		let rgba = 0x8000_FF00u128 | (0x01u128 << 64);
+		let v0 = ((4u128 << 4) | ((4u128 << 4) << 16)) | (0x05u128 << 64);
+		let v1 = ((20u128 << 4) | ((20u128 << 4) << 16)) | (0x05u128 << 64);
+		let base = 0x0010_0000usize;
+		for (i, qw) in [dma_tag, gif_tag, 6u128, rgba, v0, v1].iter().enumerate() {
+			ram[base + i * 16..base + (i + 1) * 16].copy_from_slice(&qw.to_le_bytes());
+		}
+
+		dmac.write_u32(0x1000_9030, 0x0010_0000); // D1_TADR
+		assert_eq!(dmac.write_u32(0x1000_9000, 0x0000_0145), Some(1)); // chain + TTE
+		dmac.execute_channel(
+			1,
+			&mut DmaTargets {
+				ram: &mut ram,
+				scratchpad: &spr,
+				vif1: &mut vif1,
+				vu1: &mut vu1,
+				gs: &mut gs,
+				sif: &mut sif,
+			},
+		);
+
+		assert_eq!(vif1.direct_qwords, 5);
+		assert_eq!(gs.gif_qwords, 5);
+		assert_eq!(gs.primitives_drawn, 1);
+	}
+
+	#[test]
+	fn vif0_source_keeps_the_payload_adjacent_to_the_tag_words() {
+		let mut ram = vec![0u8; 2 * 1024 * 1024];
+		let spr = [0u8; 16 * 1024];
+		let mut dmac = DmacState::new();
+		let mut vif0 = Vif1State::new();
+		let mut vu0 = Vu1State::new();
+		let mut gs = GsState::new(16, 16);
+
+		// END tag with QWC=1 whose upper half is `NOP`, `STMASK`; the data word is the mask.
+		let dma_tag = 1u128 | (7u128 << 28) | (0x2000_0000u128 << 96);
+		let base = 0x0010_0000usize;
+		ram[base..base + 16].copy_from_slice(&dma_tag.to_le_bytes());
+		ram[base + 16..base + 32].copy_from_slice(&0x1234_5678u128.to_le_bytes());
+
+		dmac.write_u32(0x1000_8030, 0x0010_0000); // D0_TADR
+		assert_eq!(dmac.write_u32(0x1000_8000, 0x0000_0145), Some(0));
+		for qw in dmac.take_source(0, &ram, &spr) {
+			vif0.write_qword(qw, &mut vu0, &mut gs);
+		}
+
+		assert_eq!(vif0.mask, 0x1234_5678);
+		assert_eq!(dmac.read_u32(0x1000_8000) & 0x100, 0);
 	}
 }
