@@ -5,7 +5,7 @@
 - Covers global and per-game settings, saves management (milestone M3) and input handling for the launcher and for games.
 - Settings live in `config.toml` and `games/<GameId>/settings.toml`, are validated, and follow a stated precedence.
 - Saves are per game, outside `builds/`, backed up and restored only with confirmation, and never included in shared artefacts.
-- Slint has no native gamepad support, so gamepad focus handling is project work.
+- Gamepad focus handling in the GPUI Kit launcher is project work and has to be verified on it.
 - This PRD holds 25 requirements (`FR-SET-001` to `007`, `FR-SAVE-001` to `010`, `FR-INPUT-001` to `008`).
 
 ## Configuration keys

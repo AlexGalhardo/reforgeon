@@ -3,7 +3,7 @@
 ## Summary
 
 - Covers licence, contribution rules (including AI-assisted contributions with disclosure), governance outline and security disclosure.
-- Own crates are `MIT OR Apache-2.0`; the desktop application is GPL-3.0 because Slint is used under its GPLv3 option (ADR-0001).
+- Own crates are `MIT OR Apache-2.0`; the desktop application is distributed under GPL-3.0 (ADR-0001). The reason recorded there, Slint, no longer applies and the licence decision is open (ADR-0020).
 - AI-assisted contributions are allowed in this repository and the engine fork, with disclosure and human review (ADR-0007); third-party repositories follow their own rules.
 - Decisions that await maintainer approval stay `Proposed`.
 - This PRD holds 14 requirements (`FR-COMM-001` to `014`).

@@ -9,7 +9,9 @@
 
 ## Status
 
-**Accepted** on 2026-11-28 by the maintainers (written with the EPIC-008 plan review; decision D-042). `TASK-210` may start.
+**Superseded** on 2026-12-22 by [ADR-0020](0020-launcher-ui-in-gpui-kit.md): the application no longer uses Slint and keeps the workspace's `forbid(unsafe_code)`.
+
+Before: **Accepted** on 2026-11-28 by the maintainers (written with the EPIC-008 plan review; decision D-042). `TASK-210` may start.
 
 **Deciders:** the maintainers.
 

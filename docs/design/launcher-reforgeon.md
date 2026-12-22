@@ -1,6 +1,6 @@
 # REFORGEON launcher, version 2 of model B (Shelf)
 
-Status: approved by the maintainer on 2026-11-28, reviewed set at commit `e26be56` (the decisions are in section 8.1 and in `README.md`); `TASK-601` then made "Start the game" the primary action of F14. Nothing here is implemented in Slint. All game names, identifiers and covers are generic placeholders. No game art, console logo or trademark appears in any file.
+Status: approved by the maintainer on 2026-11-28, reviewed set at commit `e26be56` (the decisions are in section 8.1 and in `README.md`); `TASK-601` then made "Start the game" the primary action of F14. The launcher is now built with GPUI Kit ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)): read the Slint specification in this file as historical. How closely the GPUI Kit screens follow this design has not been audited. All game names, identifiers and covers are generic placeholders. No game art, console logo or trademark appears in any file.
 
 ## Summary
 

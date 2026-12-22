@@ -4,7 +4,7 @@
 
 - This document is the single source of truth for names, identifiers, states, commands, events, error codes, configuration keys, environment variables, file formats, versioning rules and public crate interfaces of REFORGEON.
 - Every other document (PRDs, ADRs, SDDs, plans, tests) shall use these definitions and shall not invent a local alternative. A document that needs a new name adds it here first.
-- No code exists yet. Everything described here is planned. "Shall" marks a requirement on the future implementation; interface sketches are pseudocode, not code.
+- "Shall" marks a requirement; interface sketches are pseudocode, not code. Much of it was written before any code and has not been rechecked against it. The engine definitions describe the external-engine contract; the PlayStation 2 runtime is now [SDD-060](060-ps2-native-engine.md), and the launcher is GPUI Kit.
 - REFORGEON is the official name, chosen by the maintainer on 2026-11-28; the project was called PS2-REFORGE before. The technical identifiers defined here (crate, binary, data-folder, file and environment names) use `reforgeon` since EPIC-028 (ADR-0019). Trademark and legal review of the name are open.
 - Decisions taken by the maintainers (see the ADRs) are binding; items marked "Proposed" still need maintainer approval.
 - Research behind the decisions is in [`../research/`](../research/index.md); the licence decision is in [`../adrs/0001-project-license.md`](../adrs/0001-project-license.md).

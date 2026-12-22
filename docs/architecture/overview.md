@@ -2,12 +2,12 @@
 
 ## Summary
 
-- REFORGEON is a Rust desktop platform (Slint GUI and a CLI) that turns a console disc image the user owns into a native program on the user's own machine, and manages those programs. PlayStation 2 is the first console; PlayStation Portable is planned next ([ADR-0015](../adrs/0015-universal-platform-direction.md)).
-- This overview was written for PlayStation 2 with one external engine, and sections 1 to 9 still describe that design. The layers that make the platform universal are in section 2, "Universal platform layers".
-- Recompilation is done by an **engine** that runs as a separate process behind a contract owned by this project. The first engine is the project's own fork of an MIT-licensed C++ recompiler, pinned to a commit.
-- An own Rust engine is a later phase, allowed only after a gate with measured criteria (section 8).
+- REFORGEON is a Rust desktop platform (a GPUI Kit launcher and a CLI) that turns a console disc image the user owns into a native program on the user's own machine, and manages those programs. PlayStation 2 is the first console; PlayStation Portable is planned next ([ADR-0015](../adrs/0015-universal-platform-direction.md)).
+- The PlayStation 2 recompiler and runtime are the project's own Rust crate, `reforgeon-ps2` ([SDD-060](../sdds/060-ps2-native-engine.md)); the launcher builds games with it.
+- An adapter for an external engine process (`reforgeon-engine`) is still in the code; whether it stays is not decided.
+- The sequence and data flow sections after section 3 were written for that external engine and have not been redrawn.
 - The project never distributes disc images, BIOS, game assets, generated game code or recompiled binaries.
-- This is a design document, not a claim about implemented behaviour or supported platforms. What is implemented on 2026-11-28 is recorded in [`../research/00-estado-atual.md`](../research/00-estado-atual.md) (Portuguese): the launcher, the command line and the engine adapter exist; no runtime code is in this repository and no title is playable through the launcher yet.
+- This is a design document, not a claim about supported platforms. On 2026-12-22 no title is playable.
 - Names, states, commands, events and file formats are defined in [`../sdds/000-shared-definitions.md`](../sdds/000-shared-definitions.md). Research is in [`../research/index.md`](../research/index.md).
 
 ## 1. Context
@@ -19,7 +19,7 @@ flowchart LR
     user([User])
     subgraph host[User's machine]
         platform[REFORGEON<br/>CLI and GUI]
-        engine[Engine process<br/>fork of native-recomp]
+        engine[Rust recompiler<br/>reforgeon-ps2]
         game[Built game<br/>native program]
         data[(Data directory)]
         disc[(Disc image<br/>read-only)]
@@ -31,7 +31,7 @@ flowchart LR
     user --> platform
     platform -->|reads| disc
     platform -->|stores metadata| data
-    platform -->|spawns, contract| engine
+    platform -->|calls| engine
     engine -->|generates| game
     platform -->|spawns| game
     platform -.->|first preparation only| pins
@@ -47,19 +47,25 @@ Crates at foundation, with the layering that governs them.
 
 ```mermaid
 flowchart TB
-    app[reforgeon-app<br/>Slint GUI<br/>created after design gate]
+    app[reforgeon-app<br/>GPUI Kit launcher]
     cli[reforgeon-cli<br/>binary reforgeon]
     core[reforgeon-core<br/>library, jobs, settings, reports, storage]
     disc[reforgeon-disc<br/>ISO, CHD, identify, SHA-256]
     analysis[reforgeon-analysis<br/>ELF metadata, C2 evidence]
-    eng[reforgeon-engine<br/>Engine trait, NativeRecompEngine]
+    input[reforgeon-input<br/>controllers]
+    ps2[reforgeon-ps2<br/>PS2 recompiler and runtime]
+    eng[reforgeon-engine<br/>external engine adapter]
     ext[[Engine process<br/>external, C++]]
 
     app --> core
     cli --> core
     core --> disc
     core --> analysis
+    core --> input
+    core --> ps2
     core --> eng
+    ps2 --> disc
+    ps2 --> input
     eng -. child process .-> ext
 ```
 
@@ -67,7 +73,9 @@ flowchart TB
 | --- | --- |
 | `reforgeon-disc` | Open ISO and CHD images, read ISO 9660, parse `SYSTEM.CNF`, identify the game, hash the image by streaming |
 | `reforgeon-analysis` | Metadata of the boot executable: ELF headers, sections, segments, instruction-class counts, IOP module list; evidence for level C2 |
-| `reforgeon-engine` | The `Engine` trait and the first adapter; prepares the toolchain, builds and runs through child processes, parses engine output into events |
+| `reforgeon-engine` | The `Engine` trait and the external-engine adapter: prepares the toolchain, builds and runs through child processes, parses engine output into events |
+| `reforgeon-ps2` | The PlayStation 2 recompiler and runtime in Rust: boot executable to native program |
+| `reforgeon-input` | Controller input mapped to the console's pads |
 | `reforgeon-core` | The only application logic: library, jobs and state machines, settings, saves, patches, mods, compatibility reports, storage layout |
 | `reforgeon-cli` | Command-line interface over `reforgeon-core` with JSON output |
 | `reforgeon-app` | GUI over `reforgeon-core`; created only after the GUI design gate |
@@ -76,7 +84,7 @@ flowchart TB
 
 ### Universal platform layers
 
-Decided by ADR-0015. Nothing in this subsection is implemented.
+Decided by ADR-0015. Of the layers drawn below, only the platform and the PlayStation 2 runtime have code.
 
 ```mermaid
 flowchart TB
@@ -101,7 +109,7 @@ flowchart TB
         pack[Toolchains and packaging per target]
     end
     subgraph runtimes[One runtime per console]
-        ps2[PlayStation 2:<br/>imported C++ engine, ADR-0014]
+        ps2[PlayStation 2:<br/>own Rust runtime, ADR-0015]
         psp[PlayStation Portable:<br/>new Rust runtime, ADR-0016]
     end
     ui --> corel --> registry
@@ -129,7 +137,7 @@ Rules that come with the layers:
 ### Layering rule
 
 1. `reforgeon-app` and `reforgeon-cli` depend only on `reforgeon-core`.
-2. `reforgeon-core` depends on `reforgeon-disc`, `reforgeon-analysis` and `reforgeon-engine`.
+2. `reforgeon-core` depends on `reforgeon-disc`, `reforgeon-analysis`, `reforgeon-engine`, `reforgeon-input` and `reforgeon-ps2`. `reforgeon-ps2` depends on `reforgeon-disc` and `reforgeon-input`.
 3. `reforgeon-disc`, `reforgeon-analysis` and `reforgeon-engine` do not depend on each other or on `reforgeon-core`.
 4. Nothing depends upward. A new dependency edge needs an ADR.
 5. The GUI and the CLI contain no business logic; anything both need goes to `reforgeon-core`, so a future MCP server is a thin wrapper over the same API.
@@ -280,6 +288,8 @@ Rule: universal code never contains per-game logic. A special case for one title
 
 ## 8. Project code versus the engine fork
 
+Historical since 2026-12-22: the fork is no longer the PlayStation 2 runtime. The table and the provenance rules still apply while the adapter is in the code.
+
 | | Project's own crates | Engine fork |
 | --- | --- | --- |
 | Language | Rust | C++ (upstream) |
@@ -293,6 +303,8 @@ Rule: universal code never contains per-game logic. A special case for one title
 The fork is a separate repository, not a directory inside the workspace. Its attribution and maintenance are tracked as EPIC-016. Swapping the engine must not change the CLI, the GUI or the stored formats, which is why the contract (`engine_contract_version`) is owned by this project.
 
 ## 9. Gate for an own Rust engine
+
+**No longer in force since 2026-12-22.** The maintainer chose the own Rust engine as the PlayStation 2 runtime without passing this gate ([ADR-0015, amendment](../adrs/0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)). The text is kept as the record of what had been proposed.
 
 Scope since ADR-0015: this gate applies to **replacing the PlayStation 2 engine or one of its modules** with Rust, together with the parity rule of ADR-0014. It does not apply to the PlayStation Portable runtime, which is new code under ADR-0016 and replaces nothing. "Phase 4" below refers to the previous roadmap; the current order is in `docs/plans/00-roadmap.md`.
 

@@ -118,7 +118,7 @@ The lab turns the six titles into level records.
 3. `run` and record frame statistics and exit status (C4). A person or a scripted input sequence confirms C5 and C6.
 4. Where applicable, compare against the oracle (section 7) and record the first difference with its subsystem.
 5. Write the report with `reforgeon report`; update the title's page and the [matrix](../compatibility/matrix.md).
-6. For a failure, create a `BUG-NNN` with the first failing level and the suspected subsystem, add the smallest synthetic test that captures it, then fix the engine fork or the adapter. Fixes land in the fork; upstream contributions need maintainer approval.
+6. For a failure, create a `BUG-NNN` with the first failing level and the suspected subsystem, add the smallest synthetic test that captures it, then fix the Rust engine (`reforgeon-ps2`), following the `ps2-bringup` skill.
 7. Re-run and keep both records; do not overwrite a level record from a different `EngineRef`.
 
 Frames are judged by statistics (mean, deviation, distinct colours). Images are not stored in reports. Stability claims (C7) require thirty minutes without a crash and recorded frame time.

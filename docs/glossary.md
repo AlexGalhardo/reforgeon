@@ -77,15 +77,16 @@
 | Console runtime | The code that stands in for one console at run time: its system services, graphics, audio and input. One per console; not shared |
 | Key file | A file the user provides with the decryption keys a console's executables need. The project never stores or ships one (ADR-0016) |
 | Supported | Said of a guest and target pair only after a recorded real test on that target passes. Anything less is "experimental" |
-| Engine | The component that translates a game and provides the runtime that runs it. The first engine is a C++ program driven as a separate process |
-| Engine fork | The project-maintained fork of the first engine, pinned to a commit. Fixes land in the fork; upstream contributions need maintainer approval |
+| Engine | The component that translates a game and provides the runtime that runs it. For PlayStation 2 it is `reforgeon-ps2`, written in Rust |
+| Engine fork | The project-maintained fork of the first, C++ engine, pinned to a commit. Not the PlayStation 2 runtime since 2026-12-22 |
+| GPUI Kit | The Rust user interface toolkit of the launcher (ADR-0020) |
 | Engine contract | The interface the platform defines between itself and any engine (prepare, build, run, events), versioned by `engine_contract_version` |
 | `EngineRef` | The triple `{ kind, commit, toolchain_manifest_sha256 }` that identifies an engine and its toolchain exactly |
 | Adapter | The Rust implementation of the engine contract for one engine; `NativeRecompEngine` is the first |
 | Toolchain | The pinned C++ compiler and build tools the first engine needs; downloaded on first use and verified by SHA-256 |
 | Pinned | Fixed to an exact version or commit, with a checksum |
 | Offline-first | After initial preparation nothing needs the network |
-| Own Rust engine | A later, gated phase in which the project writes its own translator and runtime in Rust |
+| Own Rust engine | The translator and runtime the project writes in Rust; for PlayStation 2, `reforgeon-ps2` |
 | Gate | A set of measured criteria that must hold before a phase starts (see the architecture overview) |
 | Library | The set of games the user has added, stored in `library.json` |
 | `GameId` | A game's disc serial in canonical form |
@@ -111,4 +112,4 @@
 | PRD | Product requirements document, in `docs/prds/` |
 | Epic | A group of tasks delivering one capability, `EPIC-NNN` |
 | GUI design gate | The point before any GUI implementation at which three visual directions are presented and the maintainers choose |
-| Slint | The Rust GUI toolkit chosen for the application; licensed under GPLv3 for this project's distribution |
+| Slint | The Rust GUI toolkit of the launcher up to `v0.7`; replaced by GPUI Kit |

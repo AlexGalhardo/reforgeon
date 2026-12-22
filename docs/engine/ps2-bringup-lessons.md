@@ -42,7 +42,7 @@ Measured on the interpreter: LTO, `codegen-units`, turning overflow checks off a
 | Run the latest `ps2-native-recomp` as a separate program | Not chosen by the maintainer, 2026-12-22 | It is the fastest route to playable titles by its author's reports, which were not verified here; the maintainer chose the Rust engine only |
 | Agents split by title | Rejected before trying | Titles share the engine: conflicts and repeated work |
 
-[ADR-0015](../adrs/0015-universal-platform-direction.md) still names the imported C++ engine as the PlayStation 2 runtime. The 2026-12-22 choice has no ADR yet.
+The choice is recorded in the [amendment to ADR-0015](../adrs/0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime). The fate of the engine fork and the replanning of EPIC-025 and EPIC-026 are still open.
 
 ## Current limits
 

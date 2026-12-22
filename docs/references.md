@@ -12,6 +12,10 @@ Licence observations are engineering notes, not legal advice. See [ADR-0001](adr
 - Copyleft sources are read only for test, oracle and audit work. Implementation follows specifications and permissively licensed sources.
 - Each reference has one integration decision: direct dependency, FFI, external process, fork, upstream contribution, independent implementation, or discard.
 
+## In use since 2026-12-22
+
+The launcher depends on GPUI Kit (`gpui-kit` 1.0.0, Apache-2.0) through crates.io, in place of Slint ([ADR-0020](adrs/0020-launcher-ui-in-gpui-kit.md)). The PlayStation 2 engine is the project's own code; the sources below that describe a C++ engine or Slint as a choice record the state of their date.
+
 ## Acquired for study
 
 | Reference | Licence | Commit | Languages | Modules of interest | Restrictions | Integration decision |

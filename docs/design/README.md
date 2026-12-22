@@ -1,6 +1,6 @@
 # GUI design gate: design systems and launcher models
 
-Status: proposal for the maintainers' choice (EPIC-008, section 6). Nothing here is implemented, and `reforgeon-app` does not exist yet. All names, serials and covers are generic placeholders. No game art, logo or console trademark appears in any file.
+Status: the maintainers chose model B with model A as TV mode on 2026-11-28; the documents here are the proposals and the approved design. The launcher is built with GPUI Kit ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)): screens, copy, focus order and tokens remain the reference, and what the documents say about Slint is historical. All names, serials and covers are generic placeholders. No game art, logo or console trademark appears in any file.
 
 ## Summary
 

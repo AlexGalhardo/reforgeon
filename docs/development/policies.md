@@ -41,7 +41,7 @@
 
 ## 2. Licence policy
 
-- Own crates are licensed `MIT OR Apache-2.0`. The desktop application is distributed under GPL-3.0 because it links Slint under its GPLv3 option. The authoritative text is [ADR-0001](../adrs/0001-project-license.md); this section only points to it.
+- Own crates are licensed `MIT OR Apache-2.0`. The desktop application is distributed under GPL-3.0; the reason recorded in ADR-0001, Slint, no longer applies and the decision is open ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)). The authoritative text is [ADR-0001](../adrs/0001-project-license.md); this section only points to it.
 - No third-party GPL, LGPL or AGPL code is linked or copied into the crates. Copyleft programs are used only as separate processes or read under the provenance rule.
 - Provenance rule: copyleft sources are read only for test, oracle and audit work. What that work produces is observations of behaviour, not code. Implementation work uses hardware specifications and permissively licensed references.
 - Nothing proprietary is distributed: no disc images, BIOS, firmware, keys, game assets, generated game code or recompiled game binaries.

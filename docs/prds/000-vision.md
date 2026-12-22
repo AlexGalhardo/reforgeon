@@ -3,7 +3,7 @@
 ## Summary
 
 - REFORGEON (the official name chosen by the maintainer on 2026-11-28; the project was called PS2-REFORGE before) is planned as a desktop platform that turns a PlayStation 2 disc image the user owns into a native PC program on the user's machine, and manages those programs.
-- It is planned in Rust with a Slint GUI; recompilation is done by an external engine behind a contract owned by the project.
+- It is written in Rust with a GPUI Kit launcher (ADR-0020); PlayStation 2 recompilation and runtime are the project's own Rust engine (ADR-0015, amendment of 2026-12-22).
 - It is not a faster emulator: the research shows that every generic recompiler still emulates the GS, vector units, IOP and SPU2. The value is a per-game native build, modding and extensions, and honest compatibility reports.
 - The MVP is five milestones (M1 to M5) in Phase 1 and Phase 2; the exit criterion of Phase 1 is any test-set title at level C6 through the project's CLI.
 - The project distributes no disc image, BIOS, game asset, generated code or recompiled binary.

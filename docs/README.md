@@ -3,7 +3,9 @@
 ## Summary
 
 - This folder holds the specification of REFORGEON: what it shall do, why it is designed this way, and how it will be checked.
-- REFORGEON is a universal recompilation platform by architecture: PlayStation 2 first, PlayStation Portable planned next ([ADR-0015](adrs/0015-universal-platform-direction.md)). The state of the code on 2026-11-28 is in [`research/00-estado-atual.md`](research/00-estado-atual.md) (Portuguese); the order of work is in [`plans/00-roadmap.md`](plans/00-roadmap.md).
+- REFORGEON is a universal recompilation platform by architecture: PlayStation 2 first, PlayStation Portable planned next ([ADR-0015](adrs/0015-universal-platform-direction.md)). The order of work is in [`plans/00-roadmap.md`](plans/00-roadmap.md).
+- Since 2026-12-22 the PlayStation 2 runtime is the project's own Rust engine ([SDD-060](sdds/060-ps2-native-engine.md)) and the launcher is built with GPUI Kit ([ADR-0020](adrs/0020-launcher-ui-in-gpui-kit.md)). No title is playable yet.
+- Dated records (research, epic plans, engine fork notes, and design or ADR text that names Slint or the C++ engine) describe the project as it was on their date.
 - Documents describe planned behaviour unless they say otherwise, and never claim a feature, a console or a platform as supported without a recorded real test.
 - Start with the architecture overview, then the shared definitions; everything else refers to those two.
 - Documents are in English. Requirements use "shall"; decisions that still need maintainer approval are marked "Proposed".
@@ -15,8 +17,9 @@
 | --- | --- | --- |
 | [`research/`](research/index.md) | Stage 1 research and spike results: feasibility, compiler architecture, hardware, licensing, testing, tooling. Inputs to decisions, not decisions | Present |
 | [`references.md`](references.md) | Index of external projects and sources used, with licences | Present |
-| [`adrs/`](adrs/0001-project-license.md) | Architecture decision records, `ADR-NNNN`. ADR-0001 is the licence decision; ADR-0002 to ADR-0009 cover the other significant decisions | Present (0001); 0002 to 0009 being written |
-| [`architecture/overview.md`](architecture/overview.md) | Context, components, deployment, sequence and data flow diagrams; layering rule; process isolation; engine fork boundary; the gate for an own Rust engine | Present |
+| [`adrs/`](adrs/README.md) | Architecture decision records, `ADR-0001` to `ADR-0020`, with their status | Present |
+| [`architecture/overview.md`](architecture/overview.md) | Context, components, deployment, sequence and data flow diagrams; layering rule; process isolation; the Rust runtime and the external engine adapter | Present |
+| [`engine/ps2-bringup-lessons.md`](engine/ps2-bringup-lessons.md) | Bugs already found in the Rust engine and approaches set aside | Present |
 | [`sdds/000-shared-definitions.md`](sdds/000-shared-definitions.md) | Single source of truth for entities, identifiers, states, commands, events, error codes, configuration, file formats, versioning and crate interfaces | Present |
 | `sdds/010` to `050` | Software design documents for the main modules, building on the shared definitions | Present |
 | [`sdds/060-ps2-native-engine.md`](sdds/060-ps2-native-engine.md) | Clean-room native Rust PlayStation 2 engine (`reforgeon-ps2`): module map, EE/MMI/Kernel ABI invariants, SIF/CDVD/PADMAN protocol, `trace_boot` workflow, and roadmap for future contributors and AI agents | Present |
@@ -28,7 +31,7 @@
 | `development/` | Contribution, dependency, licensing and release policies; Definition of Ready and Done; review protocol | Being written |
 | [`plans/`](plans/00-roadmap.md) | The roadmap and one file per epic (`NNN-<slug>.md`) | Present |
 | [`design/`](design/README.md) | Design systems, launcher models and their tokens | Present |
-| `engine/`, `release/` | Engine pin and upstream records; release, installer and platform notes | Present |
+| `engine/`, `release/` | Records of the C++ engine fork (historical) and Rust engine lessons; release, installer and platform notes | Present |
 | [`glossary.md`](glossary.md) | Console, recompilation and project terms | Present |
 
 Some of the folders marked "Being written" may not exist yet while the documents are in preparation. Links to them are not added until they exist.

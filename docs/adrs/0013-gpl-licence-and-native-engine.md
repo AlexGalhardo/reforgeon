@@ -13,6 +13,8 @@ This is an engineering record, not legal advice. Questions for a lawyer are list
 
 ## Status
 
+**Note of 2026-12-22:** the application no longer uses Slint ([ADR-0020](0020-launcher-ui-in-gpui-kit.md)), and no port of the C++ engine or of PCSX2 is planned for the PlayStation 2 runtime ([ADR-0015, amendment](0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)). The parts of this ADR that rest on either need to be reviewed before any licence switch.
+
 **Accepted in part** on 2026-11-28 (maintainer, planning interview).
 
 - **Accepted:** the move to the GPL; the variant of section 1 (`GPL-3.0-or-later` for project code, `GPL-3.0-only` for `reforgeon-app`); every project crate and `extensions/gh3` move together; the provenance rules of section 4.

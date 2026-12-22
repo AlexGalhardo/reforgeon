@@ -1,5 +1,7 @@
 # Engine fork: upstream synchronisation routine
 
+> Record of the C++ engine fork. It is not the PlayStation 2 runtime since 2026-12-22 ([ADR-0015, amendment](../adrs/0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)); whether the fork is kept is not decided.
+
 How the project keeps its engine fork in step with the upstream project it was forked from, without ever contacting that project, and how every pinned commit is audited. Applies to ADR-0003 consequences 4, 5 and 7. Nothing here is legal advice.
 
 ## 1. Rules in one place

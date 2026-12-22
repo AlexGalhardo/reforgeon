@@ -2,6 +2,8 @@
 
 Consulted on 2026-11-28. These documents record what was found, how it was checked and how confident the conclusions are. They are inputs to later decisions (ADRs), not decisions.
 
+They have not been updated since. In particular, the launcher no longer uses Slint ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)) and the PlayStation 2 runtime is the own Rust engine ([ADR-0015, amendment](../adrs/0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)), so the first vertical slice and the long-term plan below are no longer the direction.
+
 ## Summary
 
 1. **Feasibility.** Generic PS2 recompilation is feasible today only as **ahead-of-time translation plus a runtime fallback**, with the GS, the vector units, the IOP and the SPU2 handled by a runtime. No project that runs commercial games without per-title configuration is purely static. Confidence: high.

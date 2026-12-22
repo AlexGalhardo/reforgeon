@@ -2,6 +2,7 @@
 
 - **Status:** Accepted on 2026-11-28. The project owner approved the research recommendation; no licence file is added to the repository until the repository foundation stage.
 - **Deciders:** project owner.
+- **Note of 2026-12-22:** the application no longer links Slint ([ADR-0020](0020-launcher-ui-in-gpui-kit.md)), so the reason given below for distributing it under GPL-3.0 no longer applies. The licence has not been changed; that decision is open.
 - **Not legal advice.** The compatibility statements below are engineering inferences from the licence texts cited in [`../research/licensing.md`](../research/licensing.md). They need review by counsel before the project is announced publicly.
 
 ## Context

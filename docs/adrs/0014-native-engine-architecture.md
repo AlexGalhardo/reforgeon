@@ -13,6 +13,8 @@
 
 **Accepted** on 2026-11-28 (maintainer, planning interview), with one change to section 7: the engine is imported as **one import commit** that credits every author and links to the fork's history (option C of decision 2 in `docs/plans/026-decisions.md`). No history is rewritten, so no exception to linear history is needed and decision 3 does not apply.
 
+**Superseded for the PlayStation 2 runtime** on 2026-12-22: the runtime is the project's own Rust engine, not an import of the C++ engine ([ADR-0015, amendment](0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)).
+
 **Still Proposed:** publishing engine snapshots from this repository (decision 4), prebuilt engine libraries (decision 9) and freezing or archiving the fork (decision 10). Each is decided before its own step.
 
 **Deciders:** the maintainers.
