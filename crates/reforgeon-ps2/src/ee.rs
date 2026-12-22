@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::dmac::{DmaTargets, DmacState};
 use crate::elf::ElfImage;
-use crate::events::{EventState, STATUS_EIE};
+use crate::events::{EventState, STATUS_EIE, STATUS_IE};
 use crate::gs::GsState;
 use crate::r5900::{Instr, decode};
 use crate::sif::SifState;
@@ -57,6 +57,7 @@ pub struct HleThread {
 	pub id: i32,
 	pub entry: u32,
 	pub stack_top: u32,
+	pub stack_size: u32,
 	pub gp: u32,
 	pub priority: i32,
 	pub active: bool,
@@ -160,6 +161,7 @@ impl KernelHle {
 				id: 1,
 				entry: 0,
 				stack_top: 0x01FF_FFF0,
+				stack_size: 0,
 				gp: 0,
 				priority: 64,
 				active: true,
@@ -355,6 +357,7 @@ impl KernelHle {
 						id: tid,
 						entry,
 						stack_top: stack.wrapping_add(stack_sz),
+						stack_size: stack_sz,
 						gp,
 						priority: prio,
 						active: false,
@@ -503,6 +506,10 @@ impl KernelHle {
 						let fields = [
 							(0, status),
 							(4, t.entry),
+							// `StartThread` of the kernel library builds the first context there.
+							(8, t.stack_top.wrapping_sub(t.stack_size)),
+							(12, t.stack_size),
+							(16, t.gp),
 							(20, t.priority.cast_unsigned()),
 							(24, t.priority.cast_unsigned()),
 							(36, wait_type),
@@ -587,6 +594,11 @@ impl KernelHle {
 					self.main_stack_bottom = stack_base;
 					stack_base.wrapping_add(stack_size)
 				};
+				if let Some(main) = self.threads.get_mut(&self.current_thread) {
+					main.stack_top = top;
+					main.stack_size = stack_size;
+					main.gp = ee.gpr_u32(4);
+				}
 				ee.set_gpr_u32(28, ee.gpr_u32(4));
 				ee.set_gpr_u32(2, top);
 				StepOutcome::Continue
@@ -923,7 +935,9 @@ impl EeState {
 	#[must_use]
 	pub fn new() -> Self {
 		let mut cop0 = [0; 32];
-		cop0[12] = STATUS_EIE;
+		// The kernel starts a program with both `IE` and `EIE` set; libraries read them and refuse
+		// thread calls when interrupts look disabled.
+		cop0[12] = STATUS_IE | STATUS_EIE;
 		let mut ee = Self {
 			gpr: [0; 32],
 			hi: 0,
@@ -2738,6 +2752,32 @@ mod tests {
 		syscall(&mut ee, 0x42, sid);
 		assert_eq!(ee.kernel.current_thread, 2);
 		assert_eq!(ee.gpr_u32(2), sid);
+	}
+
+	#[test]
+	fn thread_status_carries_the_stack_and_interrupts_start_enabled() {
+		let mut ee = EeState::new();
+		assert_eq!(
+			ee.cop0[12] & (STATUS_IE | STATUS_EIE),
+			STATUS_IE | STATUS_EIE
+		);
+		let syscall = |ee: &mut EeState, number: u32, a0: u32, a1: u32| {
+			ee.set_gpr_u32(3, number);
+			ee.set_gpr_u32(4, a0);
+			ee.set_gpr_u32(5, a1);
+			ee.write_u32(0x0010_0000, 0x0000_000C);
+			ee.pc = 0x0010_0000;
+			ee.step();
+			ee.gpr_u32(2)
+		};
+		ee.write_u32(0x0010_0408, 0x0030_0000); // stack
+		ee.write_u32(0x0010_040C, 0x1000); // stack size
+		ee.write_u32(0x0010_0410, 0x0050_0000); // gp
+		let tid = syscall(&mut ee, 0x20, 0x0010_0400, 0);
+		assert_eq!(syscall(&mut ee, 0x30, tid, 0x0010_0500), 0x10, "dormant");
+		assert_eq!(ee.read_u32(0x0010_0508), 0x0030_0000);
+		assert_eq!(ee.read_u32(0x0010_050C), 0x1000);
+		assert_eq!(ee.read_u32(0x0010_0510), 0x0050_0000);
 	}
 
 	#[test]

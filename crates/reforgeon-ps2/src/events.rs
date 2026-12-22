@@ -30,6 +30,7 @@ const HANDLER_RETURN: u32 = 0x0000_0FF0;
 const INTERRUPT_STACK: u32 = 0x0007_F000;
 /// `Status.EIE`: interrupts enabled by `EI`, cleared by `DI`.
 pub(crate) const STATUS_EIE: u32 = 0x0001_0000;
+pub(crate) const STATUS_IE: u32 = 0x0000_0001;
 
 /// Scheduling state of the guest clock.
 #[derive(Debug, Clone, Default)]
