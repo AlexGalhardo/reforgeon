@@ -21,6 +21,18 @@ pub const GS_DEFAULT_WIDTH: u32 = 640;
 /// Default NTSC display height.
 pub const GS_DEFAULT_HEIGHT: u32 = 448;
 
+/// Entries of the on-chip CLUT buffer, which `CSA` addresses in steps of 16.
+const CLUT_ENTRIES: usize = 512;
+/// `TEX2` rewrites only these `TEX0` fields: `PSM` and everything from `CBP` upwards.
+const TEX2_FIELDS: u64 = (0x3F << 20) | (u64::MAX << 37);
+
+/// Position of a palette entry in the `CSM1` rectangle of a 64-pixel-wide buffer: 16x16 pixels
+/// for 256 entries or 8x2 for 16, with bits 3 and 4 of the entry number exchanged.
+const fn csm1_position(entry: usize) -> usize {
+	let swapped = (entry & 0xE7) | ((entry & 0x08) << 1) | ((entry & 0x10) >> 1);
+	(swapped >> 4) * 64 + (swapped & 0x0F)
+}
+
 /// Vertex pushed into the GS 3-slot vertex queue (`XYZ2` / `XYZ3` / `XYZF2` / `XYZF3`).
 #[derive(Debug, Clone, Copy, Default)]
 struct GsVertex {
@@ -166,6 +178,7 @@ pub struct GsState {
 	gif_tag: GifTagState,
 	vtx_queue: [GsVertex; 3],
 	vtx_count: usize,
+	clut: [[u8; 4]; CLUT_ENTRIES],
 	// Telemetry counters
 	pub gif_qwords: u64,
 	pub gif_packets: u64,
@@ -236,6 +249,7 @@ impl GsState {
 			gif_tag: GifTagState::default(),
 			vtx_queue: [GsVertex::default(); 3],
 			vtx_count: 0,
+			clut: [[0; 4]; CLUT_ENTRIES],
 			gif_qwords: 0,
 			gif_packets: 0,
 			primitives_drawn: 0,
@@ -424,12 +438,26 @@ impl GsState {
 			0x03 => self.uv = val,
 			0x04 => self.push_vertex(val, true, true),
 			0x05 => self.push_vertex(val, true, false),
-			0x06 => self.tex0_1 = val,
-			0x07 => self.tex0_2 = val,
+			0x06 => {
+				self.tex0_1 = val;
+				self.load_clut(val);
+			}
+			0x07 => {
+				self.tex0_2 = val;
+				self.load_clut(val);
+			}
 			0x08 => self.clamp_1 = val,
 			0x09 => self.clamp_2 = val,
 			0x0C => self.push_vertex(val, false, true),
 			0x0D => self.push_vertex(val, false, false),
+			0x16 => {
+				self.tex0_1 = (self.tex0_1 & !TEX2_FIELDS) | (val & TEX2_FIELDS);
+				self.load_clut(self.tex0_1);
+			}
+			0x17 => {
+				self.tex0_2 = (self.tex0_2 & !TEX2_FIELDS) | (val & TEX2_FIELDS);
+				self.load_clut(self.tex0_2);
+			}
 			0x18 => self.xyoffset_1 = val,
 			0x19 => self.xyoffset_2 = val,
 			0x1A => self.prmodecont = val,
@@ -743,7 +771,7 @@ impl GsState {
 			PixelFormat::Psmt8 => {
 				let off = tbp.saturating_add((ty as usize) * (tbw as usize) + (tx as usize));
 				let idx = usize::from(self.vram.get(off).copied().unwrap_or(0));
-				self.read_clut_entry(p.tex0, idx)
+				self.clut_colour(p.tex0, idx)
 			}
 			PixelFormat::Psmt4 => {
 				let pixel_idx = (ty as usize) * (tbw as usize) + (tx as usize);
@@ -754,40 +782,53 @@ impl GsState {
 				} else {
 					byte >> 4
 				});
-				self.read_clut_entry(p.tex0, idx)
+				self.clut_colour(p.tex0, idx)
 			}
 		}
 	}
 
-	fn read_clut_entry(&self, tex0: u64, index: usize) -> [u8; 4] {
-		let cbp = (((tex0 >> 37) & 0x3FFF) as usize) * 256;
-		let cpsm = PixelFormat::from_code(((tex0 >> 51) & 0x0F) as u32);
-		if cpsm == PixelFormat::Psmct16 {
-			let off = cbp.saturating_add(index.saturating_mul(2));
-			if off + 2 <= self.vram.len() {
-				let raw = u16::from_le_bytes([self.vram[off], self.vram[off + 1]]);
-				[
-					((raw & 0x1F) as u8) << 3,
-					(((raw >> 5) & 0x1F) as u8) << 3,
-					(((raw >> 10) & 0x1F) as u8) << 3,
-					if (raw & 0x8000) != 0 { 0x80 } else { 0x00 },
-				]
-			} else {
-				[0, 0, 0, 0x80]
-			}
-		} else {
-			let off = cbp.saturating_add(index.saturating_mul(4));
-			if off + 4 <= self.vram.len() {
-				[
-					self.vram[off],
-					self.vram[off + 1],
-					self.vram[off + 2],
-					self.vram[off + 3],
-				]
-			} else {
-				[0, 0, 0, 0x80]
-			}
+	/// Copies the palette named by a `TEX0` value from VRAM into the CLUT buffer, when the texture
+	/// is indexed and `CLD` asks for a load. `CSA` chooses where in the buffer it lands.
+	fn load_clut(&mut self, tex0: u64) {
+		let entries = match (tex0 >> 20) & 0x3F {
+			0x13 | 0x1B => 256,
+			0x14 | 0x24 | 0x2C => 16,
+			_ => return,
+		};
+		if tex0 >> 61 == 0 {
+			return;
 		}
+		let cbp = (((tex0 >> 37) & 0x3FFF) as usize) * 256;
+		let narrow = PixelFormat::from_code(((tex0 >> 51) & 0x0F) as u32) == PixelFormat::Psmct16;
+		let csm2 = (tex0 >> 55) & 1 != 0;
+		let first = (((tex0 >> 56) & 0x1F) as usize) * 16;
+		for index in 0..entries {
+			let position = if csm2 { index } else { csm1_position(index) };
+			let colour = if narrow {
+				let off = cbp + position * 2;
+				self.vram.get(off..off + 2).map(|raw| {
+					let raw = u16::from_le_bytes([raw[0], raw[1]]);
+					[
+						((raw & 0x1F) as u8) << 3,
+						(((raw >> 5) & 0x1F) as u8) << 3,
+						(((raw >> 10) & 0x1F) as u8) << 3,
+						if (raw & 0x8000) != 0 { 0x80 } else { 0x00 },
+					]
+				})
+			} else {
+				let off = cbp + position * 4;
+				self.vram
+					.get(off..off + 4)
+					.map(|raw| [raw[0], raw[1], raw[2], raw[3]])
+			};
+			self.clut[(first + index) % CLUT_ENTRIES] = colour.unwrap_or([0, 0, 0, 0x80]);
+		}
+	}
+
+	/// Palette colour of texel value `index` under the `CSA` offset of `tex0`.
+	fn clut_colour(&self, tex0: u64, index: usize) -> [u8; 4] {
+		let first = (((tex0 >> 56) & 0x1F) as usize) * 16;
+		self.clut[(first + index) % CLUT_ENTRIES]
 	}
 
 	#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
@@ -1573,7 +1614,8 @@ mod tests {
 			| (2u64 << 30)
 			| (1u64 << 34)
 			| (1u64 << 35)
-			| ((cbp_block as u64) << 37);
+			| ((cbp_block as u64) << 37)
+			| (1u64 << 61);
 		gs.write_internal_reg(0x06, tex0);
 		// CLAMP_1: CLAMP both U and V
 		gs.write_internal_reg(0x08, 0x05);
@@ -1590,5 +1632,44 @@ mod tests {
 		assert_eq!(px & 0xFF, 0);
 		assert_eq!((px >> 8) & 0xFF, 240);
 		assert_eq!((px >> 16) & 0xFF, 255);
+	}
+
+	/// Uploads `width x height` 32-bit pixels to block `dbp` of a 64-pixel-wide buffer.
+	fn upload_ct32(gs: &mut GsState, dbp: u64, width: u64, pixels: &[u32]) {
+		gs.write_internal_reg(0x50, (dbp << 32) | (1 << 48));
+		gs.write_internal_reg(0x51, 0);
+		gs.write_internal_reg(0x52, width | ((pixels.len() as u64 / width) << 32));
+		gs.write_internal_reg(0x53, 0);
+		for pair in pixels.chunks(2) {
+			gs.write_internal_reg(0x54, u64::from(pair[0]) | (u64::from(pair[1]) << 32));
+		}
+	}
+
+	#[test]
+	fn palettes_are_read_from_their_csm1_rectangle_at_load_time() {
+		let mut gs = GsState::new(64, 64);
+		// 16x16 palette at block 0x200 holding entry number `y * 16 + x` in its red channel.
+		let large: Vec<u32> = (0..256).collect();
+		upload_ct32(&mut gs, 0x200, 16, &large);
+		// PSMT8, CBP = 0x200, CLD = 1.
+		gs.write_internal_reg(0x06, (0x13 << 20) | (0x200u64 << 37) | (1 << 61));
+		assert_eq!(gs.clut_colour(gs.tex0_1, 7)[0], 7);
+		assert_eq!(gs.clut_colour(gs.tex0_1, 8)[0], 16);
+		assert_eq!(gs.clut_colour(gs.tex0_1, 16)[0], 8);
+
+		// 8x2 palette at block 0x240, loaded into the second 16-colour slot through `TEX2`.
+		let small: Vec<u32> = (100..116).collect();
+		upload_ct32(&mut gs, 0x240, 8, &small);
+		gs.write_internal_reg(
+			0x16,
+			(0x14 << 20) | (0x240u64 << 37) | (1 << 56) | (1 << 61),
+		);
+		assert_eq!(gs.clut_colour(gs.tex0_1, 8)[0], 108);
+		assert_eq!(gs.clut_colour(gs.tex0_1, 15)[0], 115);
+
+		// The buffer keeps the colours after VRAM is reused, and `CLD = 0` loads nothing.
+		upload_ct32(&mut gs, 0x240, 8, &[0; 16]);
+		gs.write_internal_reg(0x16, (0x14 << 20) | (0x240u64 << 37) | (1 << 56));
+		assert_eq!(gs.clut_colour(gs.tex0_1, 8)[0], 108);
 	}
 }
