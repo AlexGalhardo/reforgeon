@@ -24,7 +24,7 @@ PE = b"MZ" + b"\x90\x00" * 64
 ROOT = f"reforgeon-{VERSION}"
 FULL = sorted(
 	["reforgeon.exe", "reforgeon-app.exe", "README-PORTABLE.txt", "LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE",
-	 "LICENSE-GPL-3.0", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt", "SBOM.cdx.json", "MANIFEST.json"]
+	 "LICENSE-AGPL-3.0", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt", "SBOM.cdx.json", "MANIFEST.json"]
 )
 
 
@@ -106,7 +106,7 @@ class Layout(PackageCase):
 			readme = zf.read(f"{ROOT}/README-PORTABLE.txt").decode()
 		for needle in (
 			"no administrator rights", "%LOCALAPPDATA%\\reforgeon", "--data-dir", "REFORGEON_DATA_DIR", "unsigned", "SmartScreen",
-			f"tag v{VERSION}", COMMIT, "nine toolchain archives", "not part of this archive", "needs the network",
+			f"tag v{VERSION}", COMMIT, "Rust toolchain", "not part of this archive", "get the source",
 		):
 			self.assertIn(needle.lower(), readme.lower().replace("\n  ", " "), needle)
 		res = subprocess.run(

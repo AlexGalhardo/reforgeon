@@ -33,7 +33,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>GPL-3.0-only. See LICENSE-GPL-3.0.</string>
+	<string>AGPL-3.0-or-later. See LICENSE-AGPL-3.0.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

@@ -50,7 +50,7 @@ kind = "file"
 mode = 0o644
 role = "icns"
 [[macos.entries]]
-path = "REFORGEON.app/Contents/Resources/LICENSE-GPL-3.0"
+path = "REFORGEON.app/Contents/Resources/LICENSE-AGPL-3.0"
 kind = "file"
 mode = 0o644
 role = "text"
@@ -95,7 +95,7 @@ kind = "file"
 mode = 0o644
 role = "text"
 [[macos.entries]]
-path = "LICENSE-GPL-3.0"
+path = "LICENSE-AGPL-3.0"
 kind = "file"
 mode = 0o644
 role = "text"

@@ -99,23 +99,18 @@ No third-party source code is copied into the crates. Third-party material that 
 
 New dependencies are added to this table in the commit that integrates them.
 
-## Slint (desktop application)
+## Desktop application (`reforgeon-app`)
 
-The desktop application `reforgeon-app` uses Slint under its **GPL-3.0-only** option, not the royalty-free or the commercial one (ADR-0001). The application is therefore distributed under GPL-3.0; the full text is [`LICENSE-GPL-3.0`](LICENSE-GPL-3.0) and is part of every archive. The versions, the licence choice and the licence families of the Slint stack are in the section "Distributed with the desktop application" below; the release check `check_notices.py` fails while a crate of the release graph is missing from the table above. The own crates stay `MIT OR Apache-2.0`.
+The desktop application is built with GPUI Kit (`gpui-kit` 1.0.0, Apache-2.0). Its crates are in the table above; the release check `check_notices.py` fails while a crate of the release graph is missing from it. The project's own code is `AGPL-3.0-or-later` ([`LICENSE-AGPL-3.0`](LICENSE-AGPL-3.0)).
 
-## Distributed with the desktop application (`reforgeon-app`, EPIC-008)
-
-The desktop application `reforgeon-app` is distributed as a whole under `GPL-3.0-only` (ADR-0001 rule 2, ADR-0010). The command-line crates and the library crates stay `MIT OR Apache-2.0` and do not depend on it.
+## Fonts listed for earlier versions
 
 | Component | Version | Licence | Notes |
 | --- | --- | --- | --- |
-| Slint (`slint`, `slint-build`, `slint-macros`, `i-slint-*`) | 1.19.1 (exact pin) | Used under the **GPL-3.0-only** option of `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | The Royalty-free and commercial options are not used. Corresponding source: this repository. The application shows this notice and the source link in its About view. |
 | Inter (Regular, Medium, SemiBold) | 4.1 | SIL Open Font License 1.1 | Copyright (c) 2016 The Inter Project Authors. Files in `crates/reforgeon-app/ui/fonts/`, licence text in `Inter-LICENSE.txt` there. Source: `https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip` (SHA-256 of the archive `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`); files `extras/ttf/Inter-Regular.ttf` (`40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82`), `Inter-Medium.ttf` (`97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872`), `Inter-SemiBold.ttf` (`78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3`). |
 | Liberation Mono (Regular) | 2.1.5 | SIL Open Font License 1.1 | Copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine; Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation. File `LiberationMono-Regular.ttf` (`f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1`), licence text in `Liberation-LICENSE.txt`. Source: `https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz`, the archive linked from the 2.1.5 release page (SHA-256 `7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0`). |
 
-The fonts are data bundled into the binary, not linked code. They are not modified and are not sold on their own.
-
-Licence families that the Slint window, font, rendering and accessibility stack adds to the normal dependency graph of `reforgeon-app` (355 crates other than the workspace's own, Windows target, `cargo tree -p reforgeon-app -e normal --prefix none | sort -u`): `MIT`, `Apache-2.0` and their combinations (the large majority), `Unicode-3.0` (25), `Zlib` and `Zlib OR ...` combinations, `BSD-3-Clause` and `BSD-2-Clause` (alone or in `OR` expressions), `BSL-1.0` (`clipboard-win`, `error-code`; Windows clipboard), `ISC` (`libloading`), `Unlicense OR MIT`, `CC0-1.0 OR Apache-2.0` (`imgref`) and `0BSD OR MIT OR Apache-2.0` (`adler2`). `deny.toml` allows `GPL-3.0-only` for `reforgeon-app` and the Slint crates only, and carries a reviewed ignore list for six "unmaintained" advisories of crates that only Slint's stack pulls in.
+These font files were bundled by the launcher of earlier versions and are not part of the current source.
 
 ## Bundled fonts
 

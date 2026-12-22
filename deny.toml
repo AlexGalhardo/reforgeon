@@ -12,6 +12,15 @@ allow = [
 # Narrow per-crate exceptions for transitive dependencies of GPUI Kit (`reforgeon-app`).
 # Never a global allowance for copyleft or unfamiliar licences.
 exceptions = [
+  # The project's own crates (ADR-0021).
+  { crate = "reforgeon-analysis", allow = ["AGPL-3.0-or-later"] },
+  { crate = "reforgeon-app", allow = ["AGPL-3.0-or-later"] },
+  { crate = "reforgeon-cli", allow = ["AGPL-3.0-or-later"] },
+  { crate = "reforgeon-core", allow = ["AGPL-3.0-or-later"] },
+  { crate = "reforgeon-disc", allow = ["AGPL-3.0-or-later"] },
+  { crate = "reforgeon-input", allow = ["AGPL-3.0-or-later"] },
+  { crate = "reforgeon-oracle", allow = ["AGPL-3.0-or-later"] },
+  { crate = "reforgeon-ps2", allow = ["AGPL-3.0-or-later"] },
   # BSL-1.0 (permissive): hashing crate used by GPUI Kit.
   { crate = "xxhash-rust", allow = ["BSL-1.0"] },
   # 0BSD / CC0-1.0 / NCSA (permissive): transitive utilities under GPUI Kit.

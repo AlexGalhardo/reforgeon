@@ -7,8 +7,8 @@ Status: EXPERIMENTAL, UNTESTED ON REAL HARDWARE
 
 What this is
   A folder you can extract anywhere and run. reforgeon.exe is the command line.
-  reforgeon-app.exe is the desktop launcher. It is distributed under GPL-3.0 (see
-  LICENSE-GPL-3.0). Run "reforgeon --help" in a terminal opened in this folder to
+  reforgeon-app.exe is the desktop launcher. It is distributed under AGPL-3.0 (see
+  LICENSE-AGPL-3.0). Run "reforgeon --help" in a terminal opened in this folder to
   start.
 
 No installation and no administrator rights
@@ -22,11 +22,11 @@ Data directory
   the data directory in place; delete that directory yourself if you want
   the data gone.
 
-The recompilation engine is not tested on ${cpu_text}
-  "reforgeon engine prepare", "build" and "run" use a toolchain that is pinned
-  as x64 Windows programs. Whether they work on ${cpu_text} is unknown and this
-  build promises nothing about it. A launcher that opens does not mean that
-  games can be built.
+Building games is not tested on ${cpu_text}
+  The recompilation engine compiles a game with the Rust toolchain from this
+  project's source code. Whether that works on ${cpu_text} is unknown and this
+  build promises nothing about it. A launcher that opens does not mean that games
+  can be built.
 
 No game data
   This archive contains no disc image, BIOS, firmware, key, game asset or
@@ -41,7 +41,7 @@ Signing status: unsigned
 Source and licences
   Built from tag v${version}, commit ${commit}.
   Source code: ${repo_url}/tree/v${version}
-  Licence texts: LICENSE.md, LICENSE-MIT, LICENSE-APACHE, LICENSE-GPL-3.0.
+  Licence texts: LICENSE.md, LICENSE-AGPL-3.0, LICENSE-MIT, LICENSE-APACHE.
   Third-party notices: THIRD_PARTY_NOTICES.md. Third-party licence texts:
   THIRD_PARTY_LICENSES.txt. Software bill of materials: SBOM.cdx.json.
   Every file with its SHA-256: MANIFEST.json.

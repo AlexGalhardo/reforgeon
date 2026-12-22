@@ -73,7 +73,7 @@ asset = "reforgeon-{version}-macos-x64-portable.zip"
 [portable]
 root_pattern = '^reforgeon-[0-9]+\.[0-9]+\.[0-9]+$'
 common_files = [
-	"LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE-GPL-3.0", "THIRD_PARTY_NOTICES.md",
+	"LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE-AGPL-3.0", "THIRD_PARTY_NOTICES.md",
 	"THIRD_PARTY_LICENSES.txt", "SBOM.cdx.json", "MANIFEST.json",
 ]
 # Words every README of the new targets must contain (case-insensitive).

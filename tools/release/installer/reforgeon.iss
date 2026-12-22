@@ -52,7 +52,7 @@ Source: "{#PayloadDir}\README-PORTABLE.txt"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#PayloadDir}\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\LICENSE-GPL-3.0"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\LICENSE-AGPL-3.0"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\SBOM.cdx.json"; DestDir: "{app}"; Flags: ignoreversion

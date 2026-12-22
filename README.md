@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/status-experimental-orange" alt="Status: experimental">
   <a href="https://github.com/AlexGalhardo/reforgeon/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/release-v0.8.0-blue" alt="Release: v0.8.0"></a>
   <img src="https://img.shields.io/badge/target-Windows%2010%2F11%20x64-informational" alt="Target platform: Windows 10/11 x64">
-  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green" alt="License: MIT OR Apache-2.0"></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-green" alt="License: AGPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/rust-1.100.1-b7410e" alt="Rust toolchain 1.100.1">
 </p>
 
@@ -27,13 +27,13 @@
 
 ---
 
-REFORGEON is a desktop platform, written in Rust, that turns a console disc image you legitimately own into a native program on your own machine, and manages those programs: a library, settings, saves, patches and compatibility reports. The recompilation itself runs in an engine process behind a contract owned by this project.
+REFORGEON is a desktop platform, written in Rust, that turns a console disc image you legitimately own into a native program on your own machine, and manages those programs: a library, settings, saves, patches and compatibility reports. The PlayStation 2 recompiler and runtime are the project's own, written in Rust.
 
 PlayStation 2 is the first console and the only one with any code today. The planned order is PlayStation 2 on Windows, then on Linux and macOS, then PlayStation 2 as an Android build made on your desktop, then PlayStation Portable; see the [roadmap](docs/plans/00-roadmap.md) and [ADR-0015](docs/adrs/0015-universal-platform-direction.md). "Universal" describes the architecture, not a compatibility promise.
 
 <!-- markdownlint-disable MD028 -->
 > [!WARNING]
-> **Still experimental.** The launcher and the command line can identify a disc, analyse its main executable and drive the build and run steps. The real engine can now be downloaded, verified and built, but no game has been tested with it through this project and **nothing is playable yet**. The few results so far come from a spike with a third-party engine and are listed in the [compatibility matrix](docs/compatibility/matrix.md). No platform is declared supported until a real test on it passes.
+> **Still experimental.** The launcher and the command line can identify a disc, analyse its main executable and drive the build and run steps, but **no game is playable yet**. Building a game needs the Rust toolchain and this project's source code. No platform is declared supported until a real test on it passes.
 
 > [!IMPORTANT]
 > **No game data is included.** You need your own disc and must make the image yourself. The project does not distribute, and will never distribute, disc images, BIOS, firmware, keys, game assets or recompiled game binaries. REFORGEON is not affiliated with, endorsed by or sponsored by Sony Interactive Entertainment, any game publisher, or the owner of any console, game or emulator, and it uses no product name or mark as its own.
@@ -63,6 +63,6 @@ If you discover a security vulnerability, please follow the [security policy](SE
 
 ## License
 
-The crates are open-source software licensed under `MIT OR Apache-2.0`; the desktop launcher is distributed under GPL-3.0 because it links Slint. See [`LICENSE.md`](LICENSE.md) and [ADR-0001](docs/adrs/0001-project-license.md). The maintainers decided to move the project's own code to GPL-3.0-or-later ([ADR-0013](docs/adrs/0013-gpl-licence-and-native-engine.md)); that switch has not happened yet, and the licences above apply until it does. Product names are trademarks of their owners.
+REFORGEON is open-source software licensed under `AGPL-3.0-or-later`: whoever shares it, or offers a modified version over a network, has to offer the source under the same licence. See [`LICENSE.md`](LICENSE.md) and [ADR-0021](docs/adrs/0021-agpl-licence-and-own-rust-engine.md). Versions published before 2026-12-22 keep the licences they had. Product names are trademarks of their owners.
 
 The projects this one was built with or learned from are credited in [`CREDITS.md`](CREDITS.md).

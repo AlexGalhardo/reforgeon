@@ -47,7 +47,7 @@ COMMIT_RE = re.compile(r"^[0-9a-f]{40}\Z")
 # macOS publication. allowlist_macos.toml holds the same value and a test compares the two.
 BUNDLE_ID = "io.github.alexgalhardo.reforgeon"
 APP_NAME = "REFORGEON.app"
-LICENCE_FILES = ["LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE-GPL-3.0", "THIRD_PARTY_NOTICES.md"]
+LICENCE_FILES = ["LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE-AGPL-3.0", "THIRD_PARTY_NOTICES.md"]
 ZIP_MIN_EPOCH = 315532800  # 1980-01-01, the earliest time a zip can hold
 EXEC_MODE = 0o755
 FILE_MODE = 0o644
@@ -208,7 +208,7 @@ def stage(root, version, target_dir, sbom, licenses, commit, repo, rustc, epoch,
 		if not src.is_file():
 			raise PackageError(f"{name} not found in the repository")
 		put(top / name, src.read_bytes(), FILE_MODE)
-	put(app / "Contents" / "Resources" / "LICENSE-GPL-3.0", (pathlib.Path(repo) / "LICENSE-GPL-3.0").read_bytes(), FILE_MODE)
+	put(app / "Contents" / "Resources" / "LICENSE-AGPL-3.0", (pathlib.Path(repo) / "LICENSE-AGPL-3.0").read_bytes(), FILE_MODE)
 	if not pathlib.Path(sbom).is_file():
 		raise PackageError(f"SBOM {sbom} not found: run gen_sbom.py first")
 	put(top / "SBOM.cdx.json", pathlib.Path(sbom).read_bytes(), FILE_MODE)

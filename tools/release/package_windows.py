@@ -28,7 +28,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 REPO_URL = "https://github.com/AlexGalhardo/reforgeon"
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\Z")
-LICENCE_FILES = ["LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE-GPL-3.0", "THIRD_PARTY_NOTICES.md"]
+LICENCE_FILES = ["LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE-AGPL-3.0", "THIRD_PARTY_NOTICES.md"]
 ZIP_MIN_EPOCH = 315532800  # 1980-01-01, the earliest time a zip can hold
 
 
@@ -46,7 +46,7 @@ def sha256_file(path):
 
 def portable_readme(version, commit, has_app, statement):
 	gui = (
-		"reforgeon-app.exe is the desktop launcher. It is distributed under GPL-3.0 (see LICENSE-GPL-3.0)."
+		"reforgeon-app.exe is the desktop launcher. It is distributed under AGPL-3.0 (see LICENSE-AGPL-3.0)."
 		if has_app
 		else "This archive contains the command line only: the desktop launcher is not part of this release."
 	)
@@ -69,12 +69,10 @@ Data directory
   the data directory in place; delete that directory yourself if you want
   the data gone.
 
-First run needs the network
-  The recompilation engine snapshot and its nine toolchain archives
-  (llvm-mingw, CMake, Ninja, Python, MinGit, BusyBox, wgpu-native, SDL2 and
-  DXC) are NOT part of this archive. "reforgeon engine prepare" downloads them
-  and verifies the SHA-256 of every file before use. After that nothing needs
-  the network. Use --offline or REFORGEON_OFFLINE to forbid network access.
+Building a game needs more than this archive
+  The recompilation engine is source code of this project: a built game is
+  compiled from it with the Rust toolchain (cargo). Both are not part of this archive:
+  install Rust and get the source of this version before building.
 
 No game data
   This archive contains no disc image, BIOS, firmware, key, game asset or
@@ -90,7 +88,7 @@ Signing status: unsigned
 Source and licences
   Built from tag v{version}, commit {commit}.
   Source code: {REPO_URL}/tree/v{version}
-  Licence texts: LICENSE.md, LICENSE-MIT, LICENSE-APACHE, LICENSE-GPL-3.0.
+  Licence texts: LICENSE.md, LICENSE-AGPL-3.0, LICENSE-MIT, LICENSE-APACHE.
   Third-party notices: THIRD_PARTY_NOTICES.md. Third-party licence texts:
   THIRD_PARTY_LICENSES.txt. Software bill of materials:
   SBOM.cdx.json. Every file with its SHA-256: MANIFEST.json.

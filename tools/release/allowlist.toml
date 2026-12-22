@@ -23,7 +23,7 @@ files = [
 	"LICENSE.md",
 	"LICENSE-MIT",
 	"LICENSE-APACHE",
-	"LICENSE-GPL-3.0",
+	"LICENSE-AGPL-3.0",
 	"THIRD_PARTY_NOTICES.md",
 	"THIRD_PARTY_LICENSES.txt",
 	"SBOM.cdx.json",
