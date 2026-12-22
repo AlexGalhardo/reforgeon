@@ -57,8 +57,12 @@ fn bench(path: &Path, frames: u64, seconds: u64) {
 		executed_instructions as f64 / elapsed / 1e6,
 		presented as f64 / elapsed,
 	);
+	let last_rpc = machine.ee.sif.rpc_trace.last().map_or_else(
+		|| "none".to_owned(),
+		|(sid, number, _, _)| format!("0x{sid:08X}#{number}"),
+	);
 	println!(
-		"{label}\n  frames={presented} secs={elapsed:.1} fps={fps:.1} instr={executed_instructions} mips={mips:.0} steps={steps} halt={halted} idle={} pc=0x{:08X} rpc={} disc_reads={} gif_qw={} prims={} vram={} vu1={}",
+		"{label}\n  frames={presented} secs={elapsed:.1} fps={fps:.1} instr={executed_instructions} mips={mips:.0} steps={steps} halt={halted} idle={} pc=0x{:08X} last_rpc={last_rpc} rpc={} disc_reads={} gif_qw={} prims={} vram={} vu1={}",
 		machine.ee.kernel.idle,
 		machine.ee.pc,
 		machine.ee.sif.rpc_binds + machine.ee.sif.rpc_calls,
