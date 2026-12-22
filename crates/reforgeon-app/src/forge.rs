@@ -1,4 +1,4 @@
-//! Background 100% Native Rust PS2 static recompilation service (`reforgeon_core::ps2`),
+//! Background game build service (`reforgeon_core::ps2`: the prebuilt player plus a manifest),
 //! persistent launcher settings, and native Windows 11 game runner.
 
 use std::fs;
@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use reforgeon_core::ps2::{
-	IssueCategory, IssueRecorder, IssueSeverity, NativeRecompConfig, RecompStageEvent,
-	RuntimeIssue, recompile_iso_native, resolve_issues_dir,
+	IssueCategory, IssueRecorder, IssueSeverity, PackageConfig, RecompStageEvent, RuntimeIssue,
+	package_game, resolve_issues_dir,
 };
 use reforgeon_core::{Core, GameId, IdentityRecord};
 use serde::{Deserialize, Serialize};
@@ -189,13 +189,23 @@ pub enum ForgeJobState {
 
 /// Names of the 6 displayed pipeline stages (matching the `FigCraft` design).
 pub const STAGE_LABELS: [&str; 6] = [
-	"1. Extract & verify disc (reforgeon-disc)",
-	"2. Decode MIPS R5900 ELF (reforgeon-ps2)",
-	"3. Lift functions to native Rust units",
-	"4. Generate standalone Windows 11 harness",
-	"5. Compile native x64 binary (Rust)",
-	"6. Package Windows .exe to output folder",
+	"1. Open and verify the disc",
+	"2. Read the boot program",
+	"3. Check the program",
+	"4. Create the game executable",
+	"5. Write the game settings",
+	"6. Ready to play",
 ];
+
+/// The prebuilt game player that ships next to the launcher.
+#[must_use]
+pub fn find_player() -> Option<PathBuf> {
+	let launcher = std::env::current_exe().ok()?;
+	let player = launcher
+		.parent()?
+		.join(format!("reforgeon-player{}", std::env::consts::EXE_SUFFIX));
+	player.is_file().then_some(player)
+}
 
 /// Handle to a running background native Rust forge job, polled cleanly by the UI thread.
 #[derive(Clone)]
@@ -329,13 +339,13 @@ pub fn identify_disc_sync(core: &Core, iso_path: &Path) -> Result<IdentifiedDisc
 	Err("Disc was added but its identity record could not be loaded".to_owned())
 }
 
-/// Runs the 100% Native Rust PS2 Static Recompiler (`reforgeon-ps2`) in a background thread and
-/// writes the standalone Windows 11 executable directly into `output_dir`.
+/// Builds the game in a background thread: copies the player into `output_dir` under the game's
+/// name and writes its manifest. No compiler is involved.
 #[must_use]
 pub fn start_background_forge(
 	disc: IdentifiedDisc,
 	output_dir: PathBuf,
-	crates_root: PathBuf,
+	player_exe: PathBuf,
 	data_dir: PathBuf,
 ) -> ActiveForgeJob {
 	let initial = ForgeJobSnapshot {
@@ -356,7 +366,7 @@ pub fn start_background_forge(
 		stage_durations: [None; 6],
 		stage_detail: "Mounting ISO 9660 read-only via reforgeon-disc...".to_owned(),
 		logs: vec![format!(
-			"[reforgeon-ps2] starting 100% Native Rust PS2 recompilation for {} ({})",
+			"[reforgeon-ps2] building {} ({})",
 			disc.title, disc.game_id
 		)],
 		started_at: Instant::now(),
@@ -376,7 +386,7 @@ pub fn start_background_forge(
 		run_background_forge_worker(
 			&disc,
 			&output_dir,
-			&crates_root,
+			&player_exe,
 			&data_dir,
 			&snapshot,
 			&cancel_flag,
@@ -389,25 +399,23 @@ pub fn start_background_forge(
 fn run_background_forge_worker(
 	disc: &IdentifiedDisc,
 	output_dir: &Path,
-	crates_root: &Path,
+	player_exe: &Path,
 	data_dir: &Path,
 	snapshot: &Arc<Mutex<ForgeJobSnapshot>>,
 	cancel_flag: &Arc<AtomicBool>,
 ) {
-	let cfg = NativeRecompConfig {
+	let cfg = PackageConfig {
 		iso_path: disc.path.clone(),
 		output_dir: output_dir.to_path_buf(),
 		game_title: disc.title.clone(),
-		runtime_crate_dir: crates_root.join("reforgeon-ps2"),
-		input_crate_dir: crates_root.join("reforgeon-input"),
-		compile_binary: true,
+		player_exe: player_exe.to_path_buf(),
 	};
 
 	let stage_started = Arc::new(Mutex::new(Instant::now()));
 	let snap_cb = Arc::clone(snapshot);
 	let started_cb = Arc::clone(&stage_started);
 
-	let res = recompile_iso_native(&cfg, |ev: RecompStageEvent| {
+	let res = package_game(&cfg, |ev: RecompStageEvent| {
 		advance_stage(&snap_cb, &started_cb, ev.stage_index, &ev.message);
 		push_log(&snap_cb, ev.message);
 	});
@@ -454,18 +462,10 @@ fn run_background_forge_worker(
 				g.exe_path = Some(exe_path.clone());
 				g.state = ForgeJobState::Succeeded;
 				g.finished_elapsed = Some(g.started_at.elapsed());
-				g.stage_detail = format!(
-					"Complete: {} functions lifted ({} units) -> {}",
-					report.discovered_functions,
-					report.emitted_rust_units,
-					exe_path.display()
-				);
+				g.stage_detail = format!("Game ready: {}", exe_path.display());
 				g.logs.push(format!(
-					"[done] Decoded {}/{} R5900 instructions, lifted {} functions into {} Rust units.",
-					report.decoded_instructions,
-					report.total_instructions,
-					report.discovered_functions,
-					report.emitted_rust_units
+					"[done] Checked {}/{} R5900 instructions.",
+					report.decoded_instructions, report.total_instructions
 				));
 			}
 		}

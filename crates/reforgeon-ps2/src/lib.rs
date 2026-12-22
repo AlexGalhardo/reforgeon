@@ -18,6 +18,7 @@ pub mod events;
 pub mod gs;
 pub mod hw;
 mod mmi;
+pub mod package;
 pub mod r5900;
 pub mod recompiler;
 mod sched;
@@ -34,6 +35,7 @@ pub use elf::{ElfError, ElfImage, ElfSegment};
 pub use events::{EE_CLOCK_HZ, EventState};
 pub use gs::{GS_DEFAULT_HEIGHT, GS_DEFAULT_WIDTH, GS_VRAM_SIZE, GsState};
 pub use hw::{FrameRun, Ps2Machine, SPU2_RAM_SIZE, SPU2_VOICE_COUNT, Spu2State};
+pub use package::{GameManifest, PackageConfig, package_game};
 pub use r5900::{Instr, decode};
 pub use recompiler::{
 	NativeRecompConfig, NativeRecompReport, RecompError, RecompStageEvent, discover_functions,

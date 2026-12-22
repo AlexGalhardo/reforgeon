@@ -19,10 +19,9 @@ use reforgeon_core::input::{ConnectedController, discover_connected};
 use crate::covers::{import_user_cover, load_gpui_image, resolve_cover_path, spawn_cover_fetch};
 use crate::forge::{
 	ActiveForgeJob, ForgeJobSnapshot, ForgeJobState, ForgedGame, IdentifiedDisc, LauncherConfig,
-	STAGE_LABELS, StageProgress, find_workspace_crates_root, format_bytes, format_elapsed,
-	identify_disc_sync, launch_forged_game, load_config, load_forged_library,
-	open_folder_in_explorer, open_saves_folder, save_config, save_forged_library,
-	start_background_forge,
+	STAGE_LABELS, StageProgress, find_player, format_bytes, format_elapsed, identify_disc_sync,
+	launch_forged_game, load_config, load_forged_library, open_folder_in_explorer,
+	open_saves_folder, save_config, save_forged_library, start_background_forge,
 };
 use crate::theme::{AspectRatioPreset, ForgePalette, ThemeMode};
 use crate::updater::{AUTO_UPDATE_INTERVAL, GITHUB_RELEASES_URL, UpdateStatus, spawn_update_check};
@@ -63,7 +62,7 @@ pub struct ReforgeonApp {
 	core: Arc<Core>,
 	data_dir: PathBuf,
 	offline: bool,
-	crates_root: Option<PathBuf>,
+	player_exe: Option<PathBuf>,
 	config: LauncherConfig,
 	brand_icon: Arc<Image>,
 	logo_dark: Arc<Image>,
@@ -84,7 +83,7 @@ pub struct ReforgeonApp {
 impl ReforgeonApp {
 	#[must_use]
 	pub fn new(core: Arc<Core>, data_dir: PathBuf, offline: bool, cx: &mut Context<Self>) -> Self {
-		let crates_root = find_workspace_crates_root();
+		let player_exe = find_player();
 		let config = load_config(&data_dir);
 		let mut library = load_forged_library(&data_dir);
 		auto_discover_existing_build(&data_dir, &mut library);
@@ -169,7 +168,7 @@ impl ReforgeonApp {
 			core,
 			data_dir,
 			offline,
-			crates_root,
+			player_exe,
 			config,
 			brand_icon,
 			logo_dark,
@@ -364,15 +363,16 @@ impl ReforgeonApp {
 			cx.notify();
 			return;
 		};
-		let Some(crates_root) = self.crates_root.clone() else {
+		let Some(player_exe) = self.player_exe.clone() else {
 			self.banner_notice = Some((
-				"Native Rust PS2 workspace crates (crates/reforgeon-ps2) not found.".to_owned(),
+				"reforgeon-player is missing from the launcher's folder. Reinstall REFORGEON."
+					.to_owned(),
 				true,
 			));
 			cx.notify();
 			return;
 		};
-		let job = start_background_forge(disc, out_dir, crates_root, self.data_dir.clone());
+		let job = start_background_forge(disc, out_dir, player_exe, self.data_dir.clone());
 		self.active_job = Some(job);
 		self.active_tab = NavTab::Jobs;
 		self.banner_notice = None;
@@ -838,7 +838,7 @@ impl ReforgeonApp {
 							.font_weight(FontWeight::BOLD)
 							.text_color(p.text_primary)
 							.child(if can_start {
-								"Ready to recompile"
+								"Ready to build"
 							} else {
 								"Forge a native PC executable"
 							}),
@@ -848,9 +848,9 @@ impl ReforgeonApp {
 							.text_size(px(14.0))
 							.text_color(p.text_secondary)
 							.child(if can_start {
-								"Disc verified and output destination selected. Click Start to run static recompilation in the background."
+								"Disc verified and output folder selected. Click Start to create the game."
 							} else {
-								"Select a PlayStation 2 disc image, choose where to save the native binary, and click Start to recompile in the background."
+								"Choose a PlayStation 2 disc image, choose a folder, and click Start."
 							}),
 					),
 			)
@@ -1358,7 +1358,7 @@ impl ReforgeonApp {
 					.child(if can_start {
 						"Start"
 					} else {
-						"Start Recompilation"
+						"Build game"
 					}),
 			);
 
@@ -2227,7 +2227,7 @@ impl ReforgeonApp {
 							.text_size(px(14.0))
 							.text_color(p.text_secondary)
 							.child(
-								"Click '+ Forge New ISO' to recompile a PlayStation 2 disc image natively for Windows 11.",
+								"Click '+ Forge New ISO' to build a game from a PlayStation 2 disc image.",
 							),
 					),
 			);

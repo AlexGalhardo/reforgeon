@@ -20,6 +20,7 @@ exceptions = [
   { crate = "reforgeon-disc", allow = ["AGPL-3.0-or-later"] },
   { crate = "reforgeon-input", allow = ["AGPL-3.0-or-later"] },
   { crate = "reforgeon-oracle", allow = ["AGPL-3.0-or-later"] },
+  { crate = "reforgeon-player", allow = ["AGPL-3.0-or-later"] },
   { crate = "reforgeon-ps2", allow = ["AGPL-3.0-or-later"] },
   # BSL-1.0 (permissive): hashing crate used by GPUI Kit.
   { crate = "xxhash-rust", allow = ["BSL-1.0"] },

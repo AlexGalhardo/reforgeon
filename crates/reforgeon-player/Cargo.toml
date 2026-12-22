@@ -1,0 +1,19 @@
+[package]
+name = "reforgeon-player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit = "=1.0.0"
+reforgeon-input = { path = "../reforgeon-input" }
+reforgeon-ps2 = { path = "../reforgeon-ps2" }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "=3.0.12"

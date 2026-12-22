@@ -5755,6 +5755,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "reforgeon-player"
+version = "0.8.0"
+dependencies = [
+ "embed-resource",
+ "gpui-kit",
+ "reforgeon-input",
+ "reforgeon-ps2",
+]
+
+[[package]]
 name = "reforgeon-ps2"
 version = "0.8.0"
 dependencies = [
