@@ -18,8 +18,13 @@ What already went wrong in `crates/reforgeon-ps2` and which approaches were set 
 | Title decides the disc is not ready | `sceCdNCmdDiskReady` answered 1 instead of 2 |
 | Threads are created and never start; main thread sleeps forever | COP0 `Status.IE` started clear, so the kernel library refused `StartThread` without any syscall |
 | Random memory cleared when a thread starts | `ReferThreadStatus` did not report the stack, which the library uses to build the first context |
+| Endless retries of `open`, or no disc reads at all | No file below the root was ever found: the HLE passed `\`-separated paths to `reforgeon-disc`, which splits on `/` |
+| Title polls CDVD S-command `0x0C` forever | `sceCdStatus` got the default answer 1, which means the tray is open |
+| Wrong file names such as `<file>\<other file>` | A probe with a relative path and no device succeeded; it must fail |
 
-The `Status.IE` fix alone took one title from 1 to 147,812 drawn primitives. A single wrong answer of the kernel can look like a graphics problem.
+The `Status.IE` fix alone took one title from 1 to 147,812 drawn primitives. A single wrong answer of the kernel can look like a graphics problem. The path fix took another from 2 to 274,833, and the drive status a third from 0 to 147,828.
+
+The default answer of an unhandled RPC (1) is a real status code in several services: check what 1 means before trusting a title to ignore it.
 
 ## Mistakes in how we worked
 
