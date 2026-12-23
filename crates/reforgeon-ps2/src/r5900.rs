@@ -567,7 +567,7 @@ impl Instr {
 				| Self::Bltzal { .. }
 				| Self::Bgezal { .. }
 				| Self::Bc1 { .. }
-		)
+		) || matches!(self, Self::Cop2Op { raw } if (raw >> 21) & 0x1F == 0x08) // BC2x
 	}
 
 	/// True when this instruction terminates a basic block unconditionally (`JR $ra`, `J`, etc.).

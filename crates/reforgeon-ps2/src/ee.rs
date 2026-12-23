@@ -2573,6 +2573,11 @@ impl EeState {
 		let instr = self.decoded.decode(slot_pc, word);
 		self.cycles = self.cycles.saturating_add(1);
 		self.executed_instructions += 1;
+		// A branch here has no defined result on the hardware. Following it would nest once per
+		// word and exhaust the host's stack in memory filled with branch words.
+		if instr.has_delay_slot() {
+			return;
+		}
 		let _ = self.execute_one(instr, slot_pc, slot_pc.wrapping_add(4));
 	}
 
@@ -2873,6 +2878,22 @@ mod tests {
 		assert_eq!(ee.read_u32(0x0010_0508), 0x0030_0000);
 		assert_eq!(ee.read_u32(0x0010_050C), 0x1000);
 		assert_eq!(ee.read_u32(0x0010_0510), 0x0050_0000);
+	}
+
+	#[test]
+	fn a_branch_in_a_delay_slot_does_not_run_the_slot_after_it() {
+		let base = 0x0010_0000;
+		// Three branches in a row, as in memory filled with one word: `j` and `bc2f`.
+		for word in [0x0804_0010, 0x4900_000F] {
+			let mut ee = EeState::new();
+			ee.events.next_event = 1000;
+			for slot in 0..3 {
+				ee.write_u32(base + slot * 4, word);
+			}
+			ee.pc = base;
+			ee.step();
+			assert_eq!((ee.pc, ee.executed_instructions), (base + 0x40, 2));
+		}
 	}
 
 	#[test]
