@@ -148,6 +148,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **core:** Keep the migration marker tests that do not depend on an engine ([af01a9b](https://github.com/AlexGalhardo/reforgeon/commit/af01a9b707d9c75e1fbea9abeeb19a29b2f25346))
 - Confirm the prebuilt player and state that there are no patch releases ([eae07e7](https://github.com/AlexGalhardo/reforgeon/commit/eae07e76fc3fa3e88b23f3f5bbdbfada880a82f4))
 - **agents:** Point the compiler and runtime seniors at reforgeon-ps2 ([af11d41](https://github.com/AlexGalhardo/reforgeon/commit/af11d41b3af56ba66669d46b29269ec5f4bfdc06))
+- **changelog:** Update the 0.8.0 section for the in-house PS2 engine ([28e762a](https://github.com/AlexGalhardo/reforgeon/commit/28e762a5921c4573a513ae082faf39262ae3c600))
+- Fix markdown lint and leave third-party skills out of it ([6333e22](https://github.com/AlexGalhardo/reforgeon/commit/6333e22ebb64ea1537fafe0bcb0c3ce42c3528c6))
+- Accept vX.Y.Z as the title of release pull requests ([66f77cc](https://github.com/AlexGalhardo/reforgeon/commit/66f77cc7f0b93bfe9e07c3c060f3e93850a55a72))
+- **ps2:** Record the disc path and drive status lessons ([e129833](https://github.com/AlexGalhardo/reforgeon/commit/e129833ca257e23d1c06c1dbd0282deb710446ea))
+- **ps2:** Look up GS page offsets in tables built at compile time ([889eec7](https://github.com/AlexGalhardo/reforgeon/commit/889eec7136ee336938ab9d4b3c1e555d3be6ec71))
+- **ps2:** Record the GS memory layout lesson ([ffb324a](https://github.com/AlexGalhardo/reforgeon/commit/ffb324a45a8956677fa6d075b6543aaaa61894bb))
+- **ps2:** Keep the frame of the interpreter's step small ([3bce91c](https://github.com/AlexGalhardo/reforgeon/commit/3bce91c5bfa6af446fc42bb1eeabdea25a54a99b))
+- **ps2:** Decode each executed instruction word once ([6ba9164](https://github.com/AlexGalhardo/reforgeon/commit/6ba91640c2c1355a7d7a1fca27a7bf49ea6ff1e1))
 
 ### Fixed
 
@@ -189,6 +197,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **ps2:** Pass file results through the pointer of asynchronous FILEIO calls ([5a1d8af](https://github.com/AlexGalhardo/reforgeon/commit/5a1d8af8f80b944a293b8c4380001f8d91e8ef52))
 - **ps2:** Report the IOP module releases that libdbc, libpad and libmc require ([0ebc904](https://github.com/AlexGalhardo/reforgeon/commit/0ebc904951cf6557742212114aa42b5cec5d65ea))
 - **ps2:** Answer the second disk ready server with complete ([42d6534](https://github.com/AlexGalhardo/reforgeon/commit/42d6534c9b21e7c7af75d4e71fa51f2617c7e0a1))
+- **ps2:** Find disc files below the root directory ([b879093](https://github.com/AlexGalhardo/reforgeon/commit/b8790930e04aeda7160623771dd1712ab76ab15b))
+- **ps2:** Answer the drive status query with a closed tray ([f431093](https://github.com/AlexGalhardo/reforgeon/commit/f431093544ced2dd4e98a118d03ddc21869c8f10))
+- **ps2:** Refuse to open a relative path that names no device ([8add74c](https://github.com/AlexGalhardo/reforgeon/commit/8add74c5ce344c63f711bf0642adc25696916a90))
+- **ps2:** Keep DMA tags out of the GIF stream when TTE is set ([769d26f](https://github.com/AlexGalhardo/reforgeon/commit/769d26f90ea43778d1408bba93ffc3752f0dcb1a))
+- **ps2:** Address GS local memory in the hardware page, block and column order ([41cc5e7](https://github.com/AlexGalhardo/reforgeon/commit/41cc5e78d8ce0c10af1bd2c6f676fa17181f8d7d))
+- **ps2:** Pack 24-bit transfers and apply TEXA to 24-bit and 16-bit texels ([e203c65](https://github.com/AlexGalhardo/reforgeon/commit/e203c653ae44ad6faa0ca54d77ba6b6065741fd1))
 
 ## [0.7.0] - 2026-11-29
 
