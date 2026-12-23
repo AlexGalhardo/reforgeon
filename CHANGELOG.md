@@ -156,6 +156,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **ps2:** Record the GS memory layout lesson ([ffb324a](https://github.com/AlexGalhardo/reforgeon/commit/ffb324a45a8956677fa6d075b6543aaaa61894bb))
 - **ps2:** Keep the frame of the interpreter's step small ([3bce91c](https://github.com/AlexGalhardo/reforgeon/commit/3bce91c5bfa6af446fc42bb1eeabdea25a54a99b))
 - **ps2:** Decode each executed instruction word once ([6ba9164](https://github.com/AlexGalhardo/reforgeon/commit/6ba91640c2c1355a7d7a1fca27a7bf49ea6ff1e1))
+- **changelog:** Add the console, picture and speed fixes to 0.8.0 ([eb88444](https://github.com/AlexGalhardo/reforgeon/commit/eb88444ffa714b68cfb9b99dd90b6c765c09f909))
+- **site:** Say that a built game is interpreted and what uses the network ([84e2a6d](https://github.com/AlexGalhardo/reforgeon/commit/84e2a6d3f91409a9319396bba3d9fcf0dbe6013b))
+- Mark the two manual checklists that describe the removed engine ([bdf23d3](https://github.com/AlexGalhardo/reforgeon/commit/bdf23d3cfb4d9d20d6c6220604a065d5d9afa956))
+- **deny:** Allow the AGPL licence of the extension crate ([03b03e8](https://github.com/AlexGalhardo/reforgeon/commit/03b03e8632a21a644eddd19f9427278610bc31ce))
+- **status:** Record the state after the review ([3b5e70a](https://github.com/AlexGalhardo/reforgeon/commit/3b5e70adb5ac70e4b2c7bfc76b1e5e6151431a6a))
 
 ### Fixed
 
@@ -203,6 +208,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **ps2:** Keep DMA tags out of the GIF stream when TTE is set ([769d26f](https://github.com/AlexGalhardo/reforgeon/commit/769d26f90ea43778d1408bba93ffc3752f0dcb1a))
 - **ps2:** Address GS local memory in the hardware page, block and column order ([41cc5e7](https://github.com/AlexGalhardo/reforgeon/commit/41cc5e78d8ce0c10af1bd2c6f676fa17181f8d7d))
 - **ps2:** Pack 24-bit transfers and apply TEXA to 24-bit and 16-bit texels ([e203c65](https://github.com/AlexGalhardo/reforgeon/commit/e203c653ae44ad6faa0ca54d77ba6b6065741fd1))
+- **ps2:** Deliver only the replies that were waiting per SIF0 interrupt ([97b0230](https://github.com/AlexGalhardo/reforgeon/commit/97b02307639747529c670c7daddfec82d7ca7e49))
+- **ps2:** Give each DMA channel its own completion time ([a7042c9](https://github.com/AlexGalhardo/reforgeon/commit/a7042c929db0bb4116653b67a1fc2b6832a58f6c))
+- **ps2:** Do not follow a branch that sits in a delay slot ([06a2c19](https://github.com/AlexGalhardo/reforgeon/commit/06a2c19e8023f4c19106ed4b83b23cd1886022ed))
+- **ps2:** Signal a semaphore at the largest count without overflow ([c824a68](https://github.com/AlexGalhardo/reforgeon/commit/c824a68ed4c11de69ddf8a5193e25a441a5e33b0))
+- **ps2:** Limit the threads, semaphores and handlers of the guest kernel ([dcaa299](https://github.com/AlexGalhardo/reforgeon/commit/dcaa29942ffd547b3f302dfdd2b94ab7237c9be3))
+- **ps2:** Refuse a program whose segments exceed main memory ([893556d](https://github.com/AlexGalhardo/reforgeon/commit/893556df85c3181c5f40815ecd91cf202e78b2fc))
+- **ps2:** Record the full disc path in a game's manifest ([649efd3](https://github.com/AlexGalhardo/reforgeon/commit/649efd3d14f1a7738ddf40f08df03c8d1daf612e))
+- **ps2:** Keep the letters of every script in a game's file name ([d457341](https://github.com/AlexGalhardo/reforgeon/commit/d457341da1172b2bf4a9b8fcd4bf7687cf055543))
+- **ps2:** Bound the game manifest and check its version ([e93d27f](https://github.com/AlexGalhardo/reforgeon/commit/e93d27f147d865295cb8550e025ee3af36f15d89))
+- **player:** Show the frame rate only when the launcher asks for it ([18cda10](https://github.com/AlexGalhardo/reforgeon/commit/18cda10315d2aed57a548b6bde903ffc8bde5bf9))
+- **player:** Say why a game cannot start ([3dea0c1](https://github.com/AlexGalhardo/reforgeon/commit/3dea0c1c4e997ca2a9836177754593634f5b8201))
 
 ## [0.7.0] - 2026-11-29
 
