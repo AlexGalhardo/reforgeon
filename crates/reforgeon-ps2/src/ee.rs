@@ -19,6 +19,12 @@ pub const EE_RAM_SIZE: usize = 32 * 1024 * 1024;
 /// Size of Emotion Engine fast scratchpad RAM (16 KiB at `0x7000_0000`).
 pub const EE_SCRATCHPAD_SIZE: usize = 16 * 1024;
 
+/// Objects the kernel holds at once; creating one more fails with -1.
+const MAX_THREADS: usize = 256;
+const MAX_SEMAPHORES: usize = 256;
+/// Handlers of each interrupt controller.
+const MAX_HANDLERS: usize = 128;
+
 /// Return address of a thread's entry function: reaching it ends the thread.
 const EXIT_SENTINEL: u32 = 0x0000_0FF4;
 /// Cycles charged for reading a status register that only time changes, so that busy-wait loops
@@ -244,6 +250,10 @@ impl KernelHle {
 			}
 			0x10 => {
 				// AddIntcHandler(cause, func, next, arg)
+				if self.intc_handlers.len() >= MAX_HANDLERS {
+					ee.set_gpr_u32(2, u32::MAX);
+					return StepOutcome::Continue;
+				}
 				let cause = ee.gpr_u32(4);
 				let func = ee.gpr_u32(5);
 				let arg = ee.gpr_u32(7);
@@ -290,6 +300,10 @@ impl KernelHle {
 			}
 			0x12 => {
 				// AddDmacHandler(channel, func, next, arg)
+				if self.dmac_handlers.len() >= MAX_HANDLERS {
+					ee.set_gpr_u32(2, u32::MAX);
+					return StepOutcome::Continue;
+				}
 				let channel = ee.gpr_u32(4);
 				let func = ee.gpr_u32(5);
 				let arg = ee.gpr_u32(7);
@@ -336,6 +350,10 @@ impl KernelHle {
 			}
 			0x20 => {
 				// CreateThread
+				if self.threads.len() >= MAX_THREADS {
+					ee.set_gpr_u32(2, u32::MAX);
+					return StepOutcome::Continue;
+				}
 				let tid = self.next_thread_id;
 				self.next_thread_id = self.next_thread_id.saturating_add(1);
 				let param_addr = ee.gpr_u32(4);
@@ -412,11 +430,16 @@ impl KernelHle {
 				}
 				StepOutcome::Continue
 			}
-			0x23 | 0x24 => {
-				// ExitThread / ExitDeleteThread
+			0x23 => {
+				// ExitThread
 				if let Some(cur) = self.threads.get_mut(&self.current_thread) {
 					cur.active = false;
 				}
+				StepOutcome::Continue
+			}
+			0x24 => {
+				// ExitDeleteThread
+				self.threads.remove(&self.current_thread);
 				StepOutcome::Continue
 			}
 			0x25 | 0x26 => {
@@ -625,6 +648,10 @@ impl KernelHle {
 			}
 			0x40 => {
 				// CreateSema
+				if self.semas.len() >= MAX_SEMAPHORES {
+					ee.set_gpr_u32(2, u32::MAX);
+					return StepOutcome::Continue;
+				}
 				let sid = self.next_sema_id;
 				self.next_sema_id = self.next_sema_id.saturating_add(1);
 				let param = ee.gpr_u32(4);
@@ -2905,6 +2932,38 @@ mod tests {
 		ee.pc = 0x0010_0000;
 		ee.step();
 		ee.gpr_u32(2)
+	}
+
+	#[test]
+	fn kernel_objects_are_limited_and_deleted_ones_make_room() {
+		let mut ee = EeState::new();
+		// Main is the first thread; the program fills the rest of the table.
+		for _ in 1..MAX_THREADS {
+			assert_ne!(kernel_call(&mut ee, 0x20, [0x0010_0400, 0]), u32::MAX);
+		}
+		assert_eq!(kernel_call(&mut ee, 0x20, [0x0010_0400, 0]), u32::MAX);
+		for _ in 0..MAX_SEMAPHORES {
+			assert_ne!(kernel_call(&mut ee, 0x40, [0x0010_0300, 0]), u32::MAX);
+		}
+		assert_eq!(kernel_call(&mut ee, 0x40, [0x0010_0300, 0]), u32::MAX);
+		for add_handler in [0x10, 0x12] {
+			for _ in 0..MAX_HANDLERS {
+				let id = kernel_call(&mut ee, add_handler, [2, 0x0011_0000]);
+				assert_ne!(id, u32::MAX);
+			}
+			let id = kernel_call(&mut ee, add_handler, [2, 0x0011_0000]);
+			assert_eq!(id, u32::MAX);
+		}
+
+		// `ExitDeleteThread` of a started thread gives its place back.
+		ee.write_u32(0x0010_0400 + 4, 0x0012_0000);
+		kernel_call(&mut ee, 0x21, [2, 0]);
+		let tid = kernel_call(&mut ee, 0x20, [0x0010_0400, 0]);
+		kernel_call(&mut ee, 0x22, [tid, 0]);
+		assert_eq!(ee.kernel.current_thread, tid.cast_signed());
+		kernel_call(&mut ee, 0x24, [0, 0]);
+		assert_eq!(ee.kernel.current_thread, 1);
+		assert_ne!(kernel_call(&mut ee, 0x20, [0x0010_0400, 0]), u32::MAX);
 	}
 
 	#[test]
