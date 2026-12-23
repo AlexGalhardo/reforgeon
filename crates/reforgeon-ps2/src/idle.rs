@@ -59,6 +59,8 @@ impl EeState {
 
 	/// Interprets one iteration and, if it changed nothing, skips the ones that follow.
 	/// Every instruction it runs is run exactly as `step` would, so giving up is always safe.
+	/// Kept out of line: its 1.5 KiB of locals would otherwise become the frame of `step`.
+	#[inline(never)]
 	fn probe_idle_loop(&mut self) {
 		let head = self.pc;
 		let before = self.gpr;

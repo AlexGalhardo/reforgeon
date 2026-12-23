@@ -1337,7 +1337,18 @@ impl EeState {
 	}
 
 	/// Executes one instruction at `self.pc` (including delay slot for branches/jumps).
+	#[inline]
 	pub fn step(&mut self) -> StepOutcome {
+		if self.cycles >= self.events.next_event || self.kernel.idle || self.pc == EXIT_SENTINEL {
+			return self.step_outside_the_fast_path();
+		}
+		self.step_instruction()
+	}
+
+	/// Events, the idle CPU and the end of a thread. Kept out of line so that the frame and the
+	/// spills they need are not set up again for every guest instruction.
+	#[inline(never)]
+	fn step_outside_the_fast_path(&mut self) -> StepOutcome {
 		if self.cycles >= self.events.next_event {
 			self.process_events();
 		}
@@ -1354,9 +1365,23 @@ impl EeState {
 			self.run_scheduler();
 			return StepOutcome::Continue;
 		}
+		self.step_instruction()
+	}
+
+	/// The word at `pc`. Code runs from plain memory, which is looked up without the MMIO
+	/// decoding of [`Self::read_u32`].
+	#[inline]
+	fn fetch(&self, pc: u32) -> u32 {
+		match self.memory(pc, 4) {
+			Some(m) => u32::from_le_bytes([m[0], m[1], m[2], m[3]]),
+			None => self.read_u32(pc),
+		}
+	}
+
+	#[inline]
+	fn step_instruction(&mut self) -> StepOutcome {
 		let pc = self.pc;
-		let word = self.read_u32(pc);
-		let instr = decode(word);
+		let instr = decode(self.fetch(pc));
 		self.cycles = self.cycles.saturating_add(1);
 		self.executed_instructions += 1;
 		let next_pc = pc.wrapping_add(4);
@@ -1373,6 +1398,7 @@ impl EeState {
 		clippy::cast_possible_wrap,
 		clippy::cast_possible_truncation
 	)]
+	#[inline]
 	pub(crate) fn execute_one(&mut self, instr: Instr, pc: u32, next_pc: u32) -> StepOutcome {
 		match instr {
 			Instr::Add { rd, rs, rt } | Instr::Addu { rd, rs, rt } => {
@@ -2538,8 +2564,7 @@ impl EeState {
 	}
 
 	fn exec_delay_slot(&mut self, slot_pc: u32) {
-		let word = self.read_u32(slot_pc);
-		let instr = decode(word);
+		let instr = decode(self.fetch(slot_pc));
 		self.cycles = self.cycles.saturating_add(1);
 		self.executed_instructions += 1;
 		let _ = self.execute_one(instr, slot_pc, slot_pc.wrapping_add(4));
@@ -2698,6 +2723,65 @@ mod tests {
 		assert_eq!(ee.gpr_u32(8), 42);
 		assert_eq!(ee.step(), StepOutcome::Continue);
 		assert_eq!(ee.step(), StepOutcome::Halt);
+	}
+
+	#[test]
+	fn the_instruction_fetch_reads_what_a_data_load_reads() {
+		let mut ee = EeState::new();
+		ee.write_u32(0x0010_0000, 0x1234_5678);
+		ee.write_u32(0x01FF_FFFC, 0x9ABC_DEF0);
+		ee.write_u32(0x7000_0010, 0x0BAD_F00D);
+		ee.write_u32(0x1100_0008, 0xCAFE_BABE); // VU0 micro memory
+		ee.intc_stat = 4; // INTC_STAT
+		for addr in [
+			0x0010_0000, // RAM and its mirrors
+			0x2010_0000,
+			0x8010_0000,
+			0xA010_0000,
+			0x01FF_FFFC, // last word of RAM, and one that crosses its end
+			0x01FF_FFFE,
+			0x7000_0010,
+			0x1100_0008,
+			0x1000_F000,
+			0x0400_0000, // nothing mapped
+		] {
+			assert_eq!(ee.fetch(addr), ee.read_u32(addr), "0x{addr:08X}");
+		}
+		assert_eq!(ee.fetch(0xA010_0000), 0x1234_5678);
+		assert_eq!(ee.fetch(0x1100_0008), 0xCAFE_BABE);
+	}
+
+	#[test]
+	fn a_due_event_is_processed_before_the_instruction_that_follows_it() {
+		let mut ee = EeState::new();
+		let base = 0x0010_0000u32;
+		ee.write_u32(base, 0x2408_002A); // addiu t0, zero, 42
+		ee.pc = base;
+		assert_eq!(ee.events.next_event, 0);
+		assert_eq!(ee.step(), StepOutcome::Continue);
+		assert!(ee.events.next_event > 0, "events were processed");
+		assert_eq!((ee.gpr_u32(8), ee.pc, ee.cycles), (42, base + 4, 1));
+	}
+
+	#[test]
+	fn an_idle_cpu_jumps_to_the_next_event_without_executing() {
+		let mut ee = EeState::new();
+		ee.pc = 0x0010_0000;
+		ee.kernel.idle = true;
+		ee.events.next_event = 1000;
+		assert_eq!(ee.step(), StepOutcome::Continue);
+		assert_eq!((ee.cycles, ee.executed_instructions), (1000, 0));
+		assert_eq!(ee.pc, 0x0010_0000);
+	}
+
+	#[test]
+	fn reaching_the_end_of_a_thread_executes_nothing() {
+		let mut ee = EeState::new();
+		ee.events.next_event = 1000;
+		ee.pc = EXIT_SENTINEL;
+		ee.write_u32(EXIT_SENTINEL, 0x2408_002A);
+		assert_eq!(ee.step(), StepOutcome::Continue);
+		assert_eq!((ee.gpr_u32(8), ee.executed_instructions), (0, 0));
 	}
 
 	#[test]
