@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+use crate::ee::EE_RAM_SIZE;
+
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 const ELFCLASS32: u8 = 1;
 const ELFDATA2LSB: u8 = 1;
@@ -22,6 +24,8 @@ pub enum ElfError {
 	ProgramHeaderOutOfBounds,
 	#[error("segment data extends past end of ELF file")]
 	SegmentOutOfBounds,
+	#[error("segments hold more data than the console's main memory")]
+	SegmentsTooLarge,
 }
 
 /// One loadable `PT_LOAD` segment from a PS2 ELF executable.
@@ -76,6 +80,7 @@ impl ElfImage {
 		}
 
 		let mut segments = Vec::new();
+		let mut loaded = 0usize;
 		for i in 0..phnum {
 			let off = phoff
 				.checked_add(
@@ -103,6 +108,11 @@ impl ElfImage {
 				.ok_or(ElfError::SegmentOutOfBounds)?;
 			if data_end > bytes.len() {
 				return Err(ElfError::SegmentOutOfBounds);
+			}
+			// Headers may name the same bytes thousands of times, and each segment is a copy.
+			loaded = loaded.saturating_add(p_filesz as usize);
+			if loaded > EE_RAM_SIZE {
+				return Err(ElfError::SegmentsTooLarge);
 			}
 			segments.push(ElfSegment {
 				vaddr: p_vaddr,
@@ -195,5 +205,32 @@ mod tests {
 			assert_eq!(img.entry, 0x0010_0000);
 			assert_eq!(img.read_word(0x0010_0004), Some(0x03E0_0008));
 		}
+	}
+
+	#[test]
+	fn headers_that_repeat_one_large_segment_are_refused() {
+		const HEADERS: usize = 40;
+		const SEGMENT: usize = 1024 * 1024;
+		let table = 52 + HEADERS * 32;
+		let mut buf = vec![0u8; table + SEGMENT];
+		buf[0..4].copy_from_slice(&ELF_MAGIC);
+		buf[4] = ELFCLASS32;
+		buf[5] = ELFDATA2LSB;
+		buf[18..20].copy_from_slice(&EM_MIPS.to_le_bytes());
+		buf[28..32].copy_from_slice(&52u32.to_le_bytes()); // phoff
+		buf[42..44].copy_from_slice(&32u16.to_le_bytes()); // phentsize
+		buf[44..46].copy_from_slice(&40u16.to_le_bytes()); // phnum
+		for header in buf[52..table].as_chunks_mut::<32>().0 {
+			header[0..4].copy_from_slice(&PT_LOAD.to_le_bytes());
+			header[4..8].copy_from_slice(&1332u32.to_le_bytes()); // offset
+			header[16..20].copy_from_slice(&0x0010_0000u32.to_le_bytes()); // filesz
+		}
+		// 40 MiB of segments from a 1 MiB file: more than the console's memory.
+		assert!(matches!(
+			ElfImage::parse(&buf),
+			Err(ElfError::SegmentsTooLarge)
+		));
+		buf[44..46].copy_from_slice(&32u16.to_le_bytes());
+		assert!(ElfImage::parse(&buf).is_ok(), "32 MiB still fit");
 	}
 }
