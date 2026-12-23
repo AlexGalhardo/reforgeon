@@ -530,47 +530,10 @@ pub fn launch_forged_game(game: &ForgedGame, config: &LauncherConfig) -> Result<
 				detail,
 			);
 			issue.exit_code = code;
-			let _ = IssueRecorder::new(issues_dir.clone()).record(&issue);
+			let _ = IssueRecorder::new(issues_dir).record(&issue);
 		}
-		// If gameplay left any open runtime issues (crashes or perf drops) and the user is online,
-		// upload deduplicated metadata-only GitHub Issues for agent triage.
-		sync_github_issues_background(&issues_dir);
 	});
 	Ok(())
-}
-
-/// Runs `tools/telemetry/sync_github_issues.py --sync` silently (no console window) when open
-/// local runtime issues exist, so online sessions automatically file deduplicated GitHub Issues.
-fn sync_github_issues_background(issues_dir: &Path) {
-	let issues_file = issues_dir.join("issues.jsonl");
-	if !issues_file.is_file() {
-		return;
-	}
-	let Some(script) = find_workspace_crates_root()
-		.and_then(|crates| crates.parent().map(Path::to_path_buf))
-		.map(|root| {
-			root.join("tools")
-				.join("telemetry")
-				.join("sync_github_issues.py")
-		})
-		.filter(|p| p.is_file())
-	else {
-		return;
-	};
-	let mut cmd = Command::new("python");
-	cmd.arg("-I")
-		.arg(script)
-		.arg("--sync")
-		.arg("--issues-file")
-		.arg(issues_file);
-	#[cfg(windows)]
-	{
-		use std::os::windows::process::CommandExt;
-		const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-		cmd.creation_flags(CREATE_NO_WINDOW);
-	}
-	// Best-effort offline-safe telemetry sync; local issues remain queued if offline.
-	let _ = cmd.output();
 }
 
 /// Opens a directory in the OS file manager (Windows Explorer).

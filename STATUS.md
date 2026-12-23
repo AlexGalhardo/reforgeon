@@ -21,7 +21,7 @@ Read `.agents/skills/ps2-bringup/SKILL.md`, `docs/engine/ps2-bringup-lessons.md`
 - **Player:** no sound output, keyboard only (a connected controller is named but not read), memory card kept in memory so saves are lost.
 - **Games' own IOP modules:** their calls are not answered, which stops five titles. Emulating the IOP processor instead of answering for it is worth a study.
 - **Graphics:** PACKED descriptors `0x06`-`0x09`, `0x0C`, `0x0D`, `FBMSK`, VRAM-to-VRAM transfers, `DBX`/`DBY` and depth formats are missing.
-- **Privacy, needs a decision:** after a game exits, the launcher runs `tools/telemetry/sync_github_issues.py --sync`, which opens public GitHub issues naming the title without asking (only from a source checkout with `gh` signed in). This conflicts with `NFR-PRIV-001`.
+- **Privacy, decided:** the launcher only records runtime issues locally. Filing them as public GitHub issues is a manual step (`tools/telemetry/sync_github_issues.py --sync`).
 - **Settings:** internal resolution and graphics back end have no effect; a build records level C3 although it only copies the player.
 - **Limits:** a running game has no memory or time limit.
 - **Launcher:** no keyboard focus or gamepad navigation, ignores `--reduced-motion`, and some texts still say "static recompiler".
