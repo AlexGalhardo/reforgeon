@@ -9,7 +9,7 @@
 
 ## Status
 
-**Accepted** on 2026-12-22. The maintainer set the goal and asked for whatever it needs; the design was chosen by the implementing agent and is to be confirmed by the maintainer.
+**Accepted** on 2026-12-22. The maintainer set the goal, and confirmed this design the same day over compiling each game on the user's machine. Per-game compilation comes back only as an optional step, if a measurement shows a relevant speed gain.
 
 **Deciders:** the maintainers.
 

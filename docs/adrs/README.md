@@ -32,7 +32,7 @@
 | [0019](0019-technical-identifiers.md) | Technical identifiers use the name reforgeon | Accepted; bundle identifier Proposed | Crates, programs, data directory, assets and environment variables are renamed in one mechanical epic with a data-directory migration; published versions keep their names |
 | [0020](0020-launcher-ui-in-gpui-kit.md) | The launcher interface is built with GPUI Kit | Accepted | GPUI Kit is the launcher toolkit; the approved screens and tokens stay; the licence is set by ADR-0021 |
 | [0021](0021-agpl-licence-and-own-rust-engine.md) | AGPL-3.0 licence and an engine of our own | Accepted | The project is `AGPL-3.0-or-later`; no external engine; C++ projects are read as reference and never copied |
-| [0022](0022-prebuilt-player-no-compiler.md) | A game is built by packaging a prebuilt player | Accepted; design to be confirmed by the maintainer | The release ships the player; building copies it and writes a manifest, with no compiler and no download |
+| [0022](0022-prebuilt-player-no-compiler.md) | A game is built by packaging a prebuilt player | Accepted | The release ships the player; building copies it and writes a manifest, with no compiler and no download |
 
 ## Deferred decisions
 
