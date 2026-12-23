@@ -161,6 +161,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Mark the two manual checklists that describe the removed engine ([bdf23d3](https://github.com/AlexGalhardo/reforgeon/commit/bdf23d3cfb4d9d20d6c6220604a065d5d9afa956))
 - **deny:** Allow the AGPL licence of the extension crate ([03b03e8](https://github.com/AlexGalhardo/reforgeon/commit/03b03e8632a21a644eddd19f9427278610bc31ce))
 - **status:** Record the state after the review ([3b5e70a](https://github.com/AlexGalhardo/reforgeon/commit/3b5e70adb5ac70e4b2c7bfc76b1e5e6151431a6a))
+- **changelog:** Add the review fixes to 0.8.0 ([5062ab5](https://github.com/AlexGalhardo/reforgeon/commit/5062ab5dde0d63a6e62fb856366212e4ae1101fd))
 
 ### Fixed
 
@@ -219,6 +220,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **ps2:** Bound the game manifest and check its version ([e93d27f](https://github.com/AlexGalhardo/reforgeon/commit/e93d27f147d865295cb8550e025ee3af36f15d89))
 - **player:** Show the frame rate only when the launcher asks for it ([18cda10](https://github.com/AlexGalhardo/reforgeon/commit/18cda10315d2aed57a548b6bde903ffc8bde5bf9))
 - **player:** Say why a game cannot start ([3dea0c1](https://github.com/AlexGalhardo/reforgeon/commit/3dea0c1c4e997ca2a9836177754593634f5b8201))
+- **app:** Stop filing public GitHub issues when a game closes ([dac2adf](https://github.com/AlexGalhardo/reforgeon/commit/dac2adf4d02cdd69688d6783199cf3b18e8956f5))
 
 ## [0.7.0] - 2026-11-29
 
