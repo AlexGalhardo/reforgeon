@@ -663,7 +663,7 @@ impl KernelHle {
 				if !self.wake_sema_waiter(sid, raw_sid)
 					&& let Some(s) = self.semas.get_mut(&sid)
 				{
-					s.count = (s.count + 1).min(s.max_count);
+					s.count = s.count.saturating_add(1).min(s.max_count);
 				}
 				ee.set_gpr_u32(2, raw_sid);
 				StepOutcome::Continue
@@ -2894,6 +2894,27 @@ mod tests {
 			ee.step();
 			assert_eq!((ee.pc, ee.executed_instructions), (base + 0x40, 2));
 		}
+	}
+
+	/// Runs one syscall from a fixed address and returns `$v0`.
+	fn kernel_call(ee: &mut EeState, number: u32, args: [u32; 2]) -> u32 {
+		ee.set_gpr_u32(3, number);
+		ee.set_gpr_u32(4, args[0]);
+		ee.set_gpr_u32(5, args[1]);
+		ee.write_u32(0x0010_0000, 0x0000_000C);
+		ee.pc = 0x0010_0000;
+		ee.step();
+		ee.gpr_u32(2)
+	}
+
+	#[test]
+	fn signalling_a_full_semaphore_keeps_its_count() {
+		let mut ee = EeState::new();
+		ee.write_u32(0x0010_0304, i32::MAX.cast_unsigned()); // max_count
+		ee.write_u32(0x0010_0308, i32::MAX.cast_unsigned()); // init_count
+		let sid = kernel_call(&mut ee, 0x40, [0x0010_0300, 0]);
+		assert_eq!(kernel_call(&mut ee, 0x42, [sid, 0]), sid);
+		assert_eq!(ee.kernel.semas[&sid.cast_signed()].count, i32::MAX);
 	}
 
 	#[test]
