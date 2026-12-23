@@ -154,9 +154,8 @@ impl Buffer {
 		let at = nibble / 2;
 		let byte = |offset: usize| u32::from(memory.get(at + offset).copied().unwrap_or(0));
 		match self.psm {
-			PixelFormat::Psmct32 | PixelFormat::Psmct24 => {
-				byte(0) | (byte(1) << 8) | (byte(2) << 16) | (byte(3) << 24)
-			}
+			PixelFormat::Psmct32 => byte(0) | (byte(1) << 8) | (byte(2) << 16) | (byte(3) << 24),
+			PixelFormat::Psmct24 => byte(0) | (byte(1) << 8) | (byte(2) << 16),
 			PixelFormat::Psmct16 | PixelFormat::Psmct16s => byte(0) | (byte(1) << 8),
 			PixelFormat::Psmt8 => byte(0),
 			PixelFormat::Psmt4 => (byte(0) >> ((nibble & 1) * 4)) & 0x0F,
@@ -174,8 +173,14 @@ impl Buffer {
 		// Where the bits of a sub-byte format sit: byte offset and shift.
 		let (offset, shift) = match self.psm {
 			PixelFormat::Psmct32 | PixelFormat::Psmct24 => {
-				if let Some(word) = memory.get_mut(at..at + 4) {
-					word.copy_from_slice(&value.to_le_bytes());
+				// A 24-bit pixel leaves the top byte to the `PSMT8H` / `PSMT4H*` formats.
+				let bytes = if self.psm == PixelFormat::Psmct32 {
+					4
+				} else {
+					3
+				};
+				if let Some(word) = memory.get_mut(at..at + bytes) {
+					word.copy_from_slice(&value.to_le_bytes()[..bytes]);
 				}
 				return;
 			}

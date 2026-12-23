@@ -72,6 +72,7 @@ struct DrawParams {
 	clamp: u64,
 	alpha: u64,
 	test: u64,
+	texa: u64,
 	zmsk: bool,
 }
 
@@ -146,6 +147,8 @@ pub struct GsState {
 	pub test_2: u64,
 	/// Buffer width and offset of a `CSM2` palette.
 	pub texclut: u64,
+	/// Alpha of 24-bit and 16-bit texels.
+	pub texa: u64,
 	// VRAM transfer registers (`BITBLTBUF`, `TRXPOS`, `TRXREG`, `TRXDIR`)
 	pub bitbltbuf: u64,
 	pub trxpos: u64,
@@ -153,6 +156,9 @@ pub struct GsState {
 	pub trxdir: u64,
 	trx_x: u32,
 	trx_y: u32,
+	/// Bytes of a 24-bit pixel that a transfer has not completed yet.
+	trx_rest: [u8; 3],
+	trx_rest_len: usize,
 	// GIF state & vertex queue
 	gif_tag: GifTagState,
 	vtx_queue: [GsVertex; 3],
@@ -220,12 +226,15 @@ impl GsState {
 			test_1: 0,
 			test_2: 0,
 			texclut: 0,
+			texa: 0,
 			bitbltbuf: 0,
 			trxpos: 0,
 			trxreg: 0,
 			trxdir: 3,
 			trx_x: 0,
 			trx_y: 0,
+			trx_rest: [0; 3],
+			trx_rest_len: 0,
 			gif_tag: GifTagState::default(),
 			vtx_queue: [GsVertex::default(); 3],
 			vtx_count: 0,
@@ -440,6 +449,7 @@ impl GsState {
 			}
 			0x18 => self.xyoffset_1 = val,
 			0x1C => self.texclut = val,
+			0x3B => self.texa = val,
 			0x19 => self.xyoffset_2 = val,
 			0x1A => self.prmodecont = val,
 			0x1B => self.prmode = val,
@@ -460,6 +470,7 @@ impl GsState {
 				self.trxdir = val & 0x03;
 				self.trx_x = 0;
 				self.trx_y = 0;
+				self.trx_rest_len = 0;
 			}
 			0x54 => self.transfer_hwreg(val),
 			0x60 => {
@@ -671,11 +682,13 @@ impl GsState {
 			clamp,
 			alpha,
 			test,
+			texa: self.texa,
 			zmsk: ((zbuf >> 32) & 1) != 0,
 		}
 	}
 
-	/// Reads a colour pixel `[r, g, b, a]` of `buffer` at `(px_x, px_y)`.
+	/// Reads a colour pixel `[r, g, b, a]` of `buffer` at `(px_x, px_y)`. A 24-bit pixel reads
+	/// with the alpha 0x80 that blending uses as its destination alpha.
 	#[allow(clippy::cast_sign_loss)]
 	fn read_vram_pixel(&self, buffer: Buffer, px_x: i32, px_y: i32) -> [u8; 4] {
 		if px_x < 0 || px_y < 0 {
@@ -683,7 +696,11 @@ impl GsState {
 		}
 		let raw = buffer.read(&self.vram, px_x as u32, px_y as u32);
 		match buffer.psm {
-			PixelFormat::Psmct32 | PixelFormat::Psmct24 => raw.to_le_bytes(),
+			PixelFormat::Psmct32 => raw.to_le_bytes(),
+			PixelFormat::Psmct24 => {
+				let [r, g, b, _] = raw.to_le_bytes();
+				[r, g, b, 0x80]
+			}
 			PixelFormat::Psmct16 | PixelFormat::Psmct16s => expand_rgba16(raw),
 			_ => [0, 0, 0, 0],
 		}
@@ -714,13 +731,18 @@ impl GsState {
 		let ty = wrap_texcoord(raw_v.floor() as i32, th, wmt);
 
 		match texture.psm {
-			PixelFormat::Psmct32
-			| PixelFormat::Psmct24
-			| PixelFormat::Psmct16
-			| PixelFormat::Psmct16s => self.read_vram_pixel(texture, tx, ty),
+			PixelFormat::Psmct32 => self.read_vram_pixel(texture, tx, ty),
+			PixelFormat::Psmct24 | PixelFormat::Psmct16 | PixelFormat::Psmct16s => {
+				let colour = self.read_vram_pixel(texture, tx, ty);
+				expand_alpha(texture.psm, colour, p.texa)
+			}
 			_ => {
 				let index = texture.read(&self.vram, tx.max(0) as u32, ty.max(0) as u32);
-				self.clut_colour(p.tex0, index as usize)
+				let colour = self.clut_colour(p.tex0, index as usize);
+				match PixelFormat::from_code(((p.tex0 >> 51) & 0x0F) as u32) {
+					PixelFormat::Psmct32 => colour,
+					narrow => expand_alpha(narrow, colour, p.texa),
+				}
 			}
 		}
 	}
@@ -1083,7 +1105,18 @@ impl GsState {
 		}
 
 		match target.psm {
-			PixelFormat::Psmct32 | PixelFormat::Psmct24 => {
+			PixelFormat::Psmct24 => {
+				for byte in val.to_le_bytes() {
+					if self.trx_y >= rrh {
+						break;
+					}
+					if let Some([r, g, b]) = self.collect_packed_byte(byte) {
+						let rgba = [r, g, b, 0];
+						self.commit_trx_pixel(target, dst_origin_x, dst_origin_y, rrw, rgba);
+					}
+				}
+			}
+			PixelFormat::Psmct32 => {
 				for shift in [0u32, 32] {
 					if self.trx_y >= rrh {
 						break;
@@ -1150,6 +1183,17 @@ impl GsState {
 		}
 		self.vram_uploads = self.vram_uploads.saturating_add(1);
 		self.dirty = true;
+	}
+
+	/// Collects one byte of a 24-bit transfer and returns the pixel that it completes.
+	fn collect_packed_byte(&mut self, byte: u8) -> Option<[u8; 3]> {
+		// The count stays below 3: a full pixel is handed out at once.
+		self.trx_rest[self.trx_rest_len] = byte;
+		self.trx_rest_len += 1;
+		(self.trx_rest_len == self.trx_rest.len()).then(|| {
+			self.trx_rest_len = 0;
+			self.trx_rest
+		})
 	}
 
 	#[allow(clippy::cast_possible_wrap)]
@@ -1292,6 +1336,21 @@ const fn expand_rgba16(raw: u32) -> [u8; 4] {
 		(((raw >> 10) & 0x1F) << 3) as u8,
 		if (raw & 0x8000) != 0 { 0x80 } else { 0x00 },
 	]
+}
+
+/// Alpha that `TEXA` gives a 24-bit or 16-bit texel: `TA0`, or `TA1` for a 16-bit texel with its
+/// alpha bit set. With `AEM`, a black texel without that bit is transparent.
+#[allow(clippy::cast_possible_truncation, reason = "8-bit fields")]
+fn expand_alpha(psm: PixelFormat, [r, g, b, a]: [u8; 4], texa: u64) -> [u8; 4] {
+	let alpha_bit = psm != PixelFormat::Psmct24 && a != 0;
+	let alpha = if alpha_bit {
+		(texa >> 32) as u8
+	} else if (texa >> 15) & 1 != 0 && (r, g, b) == (0, 0, 0) {
+		0
+	} else {
+		texa as u8
+	};
+	[r, g, b, alpha]
 }
 
 fn wrap_texcoord(coord: i32, size: i32, mode: u8) -> i32 {
@@ -1605,6 +1664,87 @@ mod tests {
 
 		gs.scanout_vram();
 		assert_eq!(gs.framebuffer[40 * 64] & 0x00FF_FFFF, 0x00FF_0000);
+	}
+
+	/// Draws the texel `(u, 0)` of a 64-pixel-wide texture at block 0x100 to pixel `(0, 0)`,
+	/// decal with texture alpha, and returns the pixel of the 32-bit frame buffer.
+	fn draw_texel(gs: &mut GsState, psm: u64, u: u64) -> u32 {
+		let tex0 = 0x100 | (1 << 14) | (psm << 20) | (6 << 26) | (6 << 30) | (1 << 34) | (1 << 35);
+		gs.write_internal_reg(0x06, tex0);
+		gs.write_internal_reg(0x00, 6 | (1 << 4) | (1 << 8));
+		gs.write_internal_reg(0x03, u << 4);
+		gs.write_internal_reg(0x05, xyz2(0, 0, 0));
+		gs.write_internal_reg(0x03, (u + 1) << 4 | (1 << 4) << 16);
+		gs.write_internal_reg(0x05, xyz2(1, 1, 0));
+		Buffer {
+			block: 0,
+			width: 1,
+			psm: PixelFormat::Psmct32,
+		}
+		.read(&gs.vram, 0, 0)
+	}
+
+	#[test]
+	fn a_24_bit_upload_is_packed_and_keeps_the_fourth_byte() {
+		let mut gs = GsState::new(64, 64);
+		upload_ct32(&mut gs, 0x100, 8, &[0xAB00_0000; 8]);
+		// Eight 3-byte pixels, pixel `n` holding the bytes `3n+1`, `3n+2`, `3n+3`.
+		let bytes: Vec<u8> = (1..=24).collect();
+		gs.write_internal_reg(0x50, (0x100 << 32) | (1 << 48) | (1 << 56));
+		gs.write_internal_reg(0x52, 8 | (1 << 32));
+		gs.write_internal_reg(0x53, 0);
+		for &word in bytes.as_chunks::<8>().0 {
+			gs.write_internal_reg(0x54, u64::from_le_bytes(word));
+		}
+
+		let pixel = |x| {
+			Buffer {
+				block: 0x100,
+				width: 1,
+				psm: PixelFormat::Psmct32,
+			}
+			.read(&gs.vram, x, 0)
+		};
+		assert_eq!(pixel(0), 0xAB03_0201);
+		assert_eq!(pixel(2), 0xAB09_0807);
+		assert_eq!(pixel(7), 0xAB18_1716);
+	}
+
+	#[test]
+	fn texa_supplies_the_alpha_of_24_and_16_bit_texels() {
+		let mut gs = GsState::new(64, 64);
+		// TA0 = 0x40, AEM = 1, TA1 = 0x70.
+		gs.write_internal_reg(0x3B, 0x40 | (1 << 15) | (0x70 << 32));
+		upload_ct32(&mut gs, 0x100, 2, &[0x9900_00FF, 0x9900_0000]);
+		assert_eq!(draw_texel(&mut gs, 1, 0), 0x4000_00FF, "24-bit colour");
+		assert_eq!(draw_texel(&mut gs, 1, 1), 0, "24-bit black with AEM");
+
+		// 16-bit texels: red with the alpha bit, red without it, black without it.
+		gs.write_internal_reg(0x50, (0x100 << 32) | (1 << 48) | (2 << 56));
+		gs.write_internal_reg(0x52, 4 | (1 << 32));
+		gs.write_internal_reg(0x53, 0);
+		gs.write_internal_reg(0x54, 0x0000_0000_001F_801F);
+		assert_eq!(draw_texel(&mut gs, 2, 0), 0x7000_00F8, "alpha bit set");
+		assert_eq!(draw_texel(&mut gs, 2, 1), 0x4000_00F8, "alpha bit clear");
+		assert_eq!(draw_texel(&mut gs, 2, 2), 0, "16-bit black with AEM");
+	}
+
+	#[test]
+	fn destination_alpha_of_a_24_bit_buffer_is_one() {
+		let mut gs = GsState::new(64, 64);
+		gs.write_internal_reg(0x4C, (1 << 16) | (1 << 24)); // FRAME: PSMCT24
+		gs.write_internal_reg(0x00, 6);
+		gs.write_internal_reg(0x01, 0x0000_0050);
+		gs.write_internal_reg(0x05, xyz2(0, 0, 0));
+		gs.write_internal_reg(0x05, xyz2(1, 1, 0));
+		// ALPHA: (Cs - 0) * Ad >> 7 + 0, so the source passes unchanged when Ad is 0x80.
+		gs.write_internal_reg(0x42, (2 << 2) | (1 << 4) | (2 << 6));
+		gs.write_internal_reg(0x00, 6 | (1 << 6));
+		gs.write_internal_reg(0x01, 0x0000_0064);
+		gs.write_internal_reg(0x05, xyz2(0, 0, 0));
+		gs.write_internal_reg(0x05, xyz2(1, 1, 0));
+		gs.scanout_vram();
+		assert_eq!(gs.framebuffer[0] & 0x00FF_FFFF, 0x64);
 	}
 
 	#[test]
