@@ -1,6 +1,6 @@
 # GUI design gate: design systems and launcher models
 
-Status: proposal for the maintainers' choice (EPIC-008, section 6). Nothing here is implemented, and `reforgeon-app` does not exist yet. All names, serials and covers are generic placeholders. No game art, logo or console trademark appears in any file.
+Status: the maintainers chose model B with model A as TV mode on 2026-11-28; the documents here are the proposals and the approved design. The launcher is built with GPUI Kit ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)): screens, copy, focus order and tokens remain the reference, and what the documents say about components, properties and files of the earlier toolkit is historical. The colours the launcher uses are in `crates/reforgeon-app/src/theme.rs`. All names, serials and covers are generic placeholders. No game art, logo or console trademark appears in any file.
 
 ## Summary
 
@@ -21,7 +21,7 @@ Status: proposal for the maintainers' choice (EPIC-008, section 6). Nothing here
 | `tokens/<a\|b\|c>/figcraft-variables.css` | The same variables exported back from the FigCraft files (`variable.export`), as a round-trip check |
 | `tokens/b/typography.v2.json`, `tokens/b/dimension.v2.json` | Version 2 additions of design system B (EPIC-030); version 1 files are unchanged |
 | `tools/fcbuild_b2.py`, `screens_b2*.py`, `copy_b2.py`, `build_launcher_v2.py` | Version 2 of design system B: the added components, the screens of the REFORGEON launcher and their text (EPIC-030). Design systems A and C and launcher model B version 1 are built by the same files as before |
-| `launcher-reforgeon.md` | REFORGEON launcher, version 2 of model B: audit, screens, focus order, copy and the specification for Slint (EPIC-030) |
+| `launcher-reforgeon.md` | REFORGEON launcher, version 2 of model B: audit, screens, focus order, copy and the implementation specification (EPIC-030) |
 | `f1-menu.md` | Three designs for the in-game F1 settings menu (EPIC-021), the overlay contrast worst case and the recommendation |
 | `tools/` | The driver and builders (Python, standard library only) |
 
@@ -112,6 +112,6 @@ Checked again on 2026-11-28 for EPIC-030, before any design change (`TASK-591`).
 
 ## Not verified
 
-- How any of this renders in Slint 1.19. FigCraft has no Slint export, so components must be written by hand from these documents (`docs/research/slint.md`).
+- How any of this renders in the launcher. FigCraft exports no UI code, so components are written by hand from these documents.
 - Gamepad behaviour, screen-reader output and 200 percent text scaling. These are designed and annotated, not tested; the 1280×720 frames are the only layout check performed.
 - Real user covers in the grid; only placeholders were used.

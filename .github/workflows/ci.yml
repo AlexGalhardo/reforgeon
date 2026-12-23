@@ -87,6 +87,8 @@ jobs:
             !target
             !**/node_modules
             !site/dist
+            !.agents/skills/rust-best-practices/**
+            !.agents/skills/rust-review/**
 
   # EPIC-028: the names the project had before REFORGEON stay only where the allow-list says.
   old-names:

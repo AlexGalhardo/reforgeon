@@ -4,13 +4,13 @@ run_test_set.py --data-dir DIR --out DIR --reforgeon PATH [--list FILE] [limits]
 
 For each image named by the maintainer it runs the `reforgeon` program: identify, library add,
 build, run with a time limit, report. It writes ONE record per title, `title-NNN.json`, in --out.
-It never opens an image, never searches for one, never prepares or configures the engine, never
-downloads (every command gets --offline) and never uses the default data directory.
+It never opens an image, never searches for one, never downloads (every command gets --offline) and
+never uses the default data directory. `build` copies the game player that is next to --reforgeon.
 
 The level in a record comes from the program's own `report` and from nothing else. A record is built
 from an allow-list of fields with checked types, patterns and lengths; text from the program is never
 copied. Exit codes: 0 every title was processed (whatever its level), 1 an unexpected error of the script,
-2 refused or usage error, 3 the engine is not prepared or not configured, 130 interrupted.
+2 refused or usage error, 130 interrupted.
 
 When a step ends (time limit, failure, Ctrl+C, hang-up) the whole process tree of the program ends with it,
 the game included: a job object on Windows, a stop-then-kill of every descendant on POSIX.
@@ -27,16 +27,16 @@ import sys
 import threading
 import time
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_TITLES = 64
 MAX_LIST_BYTES = 256 * 1024
 MAX_PATH_CHARS = 4096
 MAX_RECORD_BYTES = 8192
 MAX_KEPT_FAILED_STAGES = 8
-BUILD_STAGES = ("disc", "executable", "translate", "explore", "vector-units", "build")
+BUILD_STAGES = ("disc", "executable", "check", "player", "manifest", "ready")
 STEP_NAMES = ("identify", "add", "build", "run", "report")
 FAILING = {"failed", "timeout", "invalid-output", "output-limit", "not-started", "interrupted"}
-RECORD_FIELDS = {"schema_version", "index", "started_at", "reforgeon_version", "engine_commit", "game_id", "level",
+RECORD_FIELDS = {"schema_version", "index", "started_at", "reforgeon_version", "game_id", "level",
 	"first_failing_level", "first_failing_stage", "build_stage", "error_code", "completed", "run", "steps"}
 STEP_FIELDS = {"name", "outcome", "exit_status", "duration_ms"}
 # The deprecated spellings are written in two parts so that this file needs no entry in the old-names allow-list.
@@ -47,13 +47,9 @@ DEFAULT_DIRS = ("reforgeon", OLD_DIR)
 GAME_ID_RE = re.compile(r"[A-Z]{4}-[0-9]{5}")
 LEVEL_RE = re.compile(r"C[0-9]")
 CODE_RE = re.compile(r"RF-[A-Z]{2,8}-[0-9]{3}")
-COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 VERSION_RE = re.compile(r"reforgeon ([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})")
 BUILD_ID_RE = re.compile(r"bld-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
-
-ENGINE_MESSAGE = ("the engine is not prepared or not configured. This script never prepares or downloads anything: "
-	"follow 'Before you start' in docs/testing/smoke-run.md, then run it again")
 
 
 def clean_game_id(value):
@@ -74,10 +70,6 @@ def clean_build_stage(value):
 	if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= len(BUILD_STAGES):
 		return BUILD_STAGES[value - 1]
 	return None
-
-
-def clean_commit(value):
-	return value[:12] if isinstance(value, str) and COMMIT_RE.fullmatch(value) else None
 
 
 def clean_version(value):
@@ -106,7 +98,6 @@ class Collector:
 		self.keep_head = keep_head
 		self.head = bytearray()
 		self.terminal = None
-		self.document = None
 		self.failed_stages = []
 		self.build_id = None
 		self.started_seen = False
@@ -136,8 +127,6 @@ class Collector:
 		elif name == "build.stage":
 			if obj.get("status") == "failed" and len(self.failed_stages) < MAX_KEPT_FAILED_STAGES:
 				self.failed_stages.append(obj)
-		elif name is None and isinstance(obj.get("ok"), bool) and self.document is None:
-			self.document = obj
 
 	def take_line(self, raw):
 		try:
@@ -202,8 +191,8 @@ def _wait(proc, timeout):
 def open_job(pid):
 	"""Windows: puts the process in a job object that kills every process in it when the handle closes.
 
-	The engine starts the game in a new process group of its own and keeps no job object, so ending
-	only the program would leave the game running. A job also ends the tree when this script itself is
+	The game is a process of its own that the program keeps in no job object, so ending only the
+	program would leave the game running. A job also ends the tree when this script itself is
 	killed. Returns the job handle, or None when no job could be made (the caller falls back to taskkill).
 	"""
 	if os.name != "nt":
@@ -312,8 +301,8 @@ def _process_table():
 def _kill_posix_tree(root):
 	"""Stops, then kills, the program and everything below it, wherever it put its process group.
 
-	The engine starts the game with `process_group(0)`, so the game is not in the program's group and
-	`killpg` alone would leave it running. Processes are stopped first (a stopped process cannot fork) and
+	A game may run in a process group of its own, where `killpg` of the program's group alone would
+	leave it running. Processes are stopped first (a stopped process cannot fork) and
 	the table is read again until no new descendant shows up; then all are killed.
 	"""
 	own = os.getpid()
@@ -403,24 +392,19 @@ class Interrupted(Exception):
 		self.result = result
 
 
-def evaluate(kind, collector, exit_status, timed_out, is_run):
-	"""Returns (outcome, error_code) for a finished step. `kind` is "job" or "document"."""
+def evaluate(collector, exit_status, timed_out, is_run):
+	"""Returns (outcome, error_code) for a finished step."""
 	if collector.limit_hit:
 		return "output-limit", None
 	if timed_out:
 		return ("limit-reached" if is_run else "timeout"), None
-	terminal, document = collector.terminal, collector.document
+	terminal = collector.terminal
 	if exit_status == 0:
-		if kind == "job":
-			good = isinstance(terminal, dict) and terminal.get("event") == "job.finished" and terminal.get("state") == "succeeded"
-		else:
-			good = isinstance(document, dict) and document.get("ok") is True
+		good = isinstance(terminal, dict) and terminal.get("event") == "job.finished" and terminal.get("state") == "succeeded"
 		return ("ok" if good else "invalid-output"), None
 	code = None
-	if kind == "job" and isinstance(terminal, dict) and terminal.get("event") == "job.failed":
+	if isinstance(terminal, dict) and terminal.get("event") == "job.failed":
 		code = clean_code(terminal.get("code"))
-	elif kind == "document" and isinstance(document, dict) and isinstance(document.get("error"), dict):
-		code = clean_code(document["error"].get("code"))
 	return "failed", code
 
 
@@ -431,7 +415,7 @@ class Runner:
 		self.limits = limits
 		self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("REFORGEON_", OLD_PREFIX))}
 
-	def run(self, name, args, timeout, kind="job", is_run=False, global_flags=True, keep_head=False):
+	def run(self, name, args, timeout, is_run=False, global_flags=True, keep_head=False):
 		# Checked again before every command: a folder can be swapped for a link while the run goes on.
 		check_data_dir(self.data_dir)
 		argv = list(self.program)
@@ -485,7 +469,7 @@ class Runner:
 		exit_status = None if killed else proc.returncode
 		if interrupted:
 			raise Interrupted(StepResult(name, "interrupted", None, duration, None, collector))
-		outcome, code = evaluate(kind, collector, exit_status, timed_out, is_run)
+		outcome, code = evaluate(collector, exit_status, timed_out, is_run)
 		return StepResult(name, outcome, exit_status, duration, code, collector)
 
 
@@ -497,7 +481,7 @@ def build_stage_of(result):
 		stage = clean_build_stage(event.get("name"))
 		if stage:
 			return stage
-	return clean_build_stage(result.result().get("failed_stage"))
+	return None
 
 
 def process_title(index, image, runner, config):
@@ -564,7 +548,6 @@ def make_record(index, started_at, config, steps, game_id, level, first_level, b
 		"index": index,
 		"started_at": started_at,
 		"reforgeon_version": config["version"],
-		"engine_commit": config["engine_commit"],
 		"game_id": game_id,
 		"level": level,
 		"first_failing_level": first_level,
@@ -801,16 +784,8 @@ def run_all(args, images, program):
 		return 2
 	head = bytes(version.collector.head) if version.collector is not None else b""
 	text = head.split(b"\n")[0].decode("utf-8", "replace").rstrip("\r")
-	status = runner.run("engine", ["engine", "status"], args.step_seconds, kind="document")
-	data = status.collector.document.get("data") if status.collector and isinstance(status.collector.document, dict) else None
-	engine = data.get("engine") if isinstance(data, dict) else None
-	ready = (status.outcome == "ok" and isinstance(data, dict) and data.get("state") == "prepared"
-		and data.get("tools_ok") is True)
-	if not ready:
-		sys.stderr.write("stopped: " + ENGINE_MESSAGE + "\n")
-		return 3
 	config = {"step_seconds": args.step_seconds, "build_seconds": args.build_seconds, "run_seconds": args.run_seconds,
-		"version": clean_version(text), "engine_commit": clean_commit(engine.get("commit") if isinstance(engine, dict) else None)}
+		"version": clean_version(text)}
 	# One folder only, never its parents; "x" in write_record refuses to overwrite anything that appears meanwhile.
 	if not os.path.isdir(args.out):
 		os.mkdir(args.out)

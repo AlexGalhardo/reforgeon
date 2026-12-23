@@ -7,7 +7,6 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use reforgeon_analysis::test_support::ElfBuilder;
 use reforgeon_core::{Core, CoreDeps, CoreOptions, GameId, GameRef, WordCountProblem};
@@ -15,10 +14,9 @@ use reforgeon_disc::test_support::IsoBuilder;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared with the build and run tests")]
-mod fake_engine;
-use fake_engine::FakeEngine;
+#[path = "support/player.rs"]
+#[allow(dead_code, reason = "shared with the other core tests")]
+mod player;
 
 #[path = "support/bounded.rs"]
 mod bounded;
@@ -52,7 +50,7 @@ fn env() -> Env {
 			data_dir: dir.path().join("data"),
 			offline: false,
 		},
-		CoreDeps::default().with_engine(Arc::new(FakeEngine::new(true))),
+		CoreDeps::default(),
 	)
 	.expect("open");
 	core.library_add(&image)
@@ -73,7 +71,7 @@ fn analyzed_and_built(env: &Env) -> String {
 		.wait_bounded()
 		.expect("analysis");
 	env.core
-		.build(&GameRef::Id(env.id.clone()), None)
+		.build(&GameRef::Id(env.id.clone()), player::options())
 		.expect("submit")
 		.wait_bounded()
 		.expect("build");
@@ -343,7 +341,7 @@ fn env_with_program(words: &[u32]) -> Env {
 			data_dir: dir.path().join("data"),
 			offline: false,
 		},
-		CoreDeps::default().with_engine(Arc::new(FakeEngine::new(true))),
+		CoreDeps::default(),
 	)
 	.expect("open");
 	core.library_add(&image)

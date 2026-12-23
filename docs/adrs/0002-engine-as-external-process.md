@@ -11,6 +11,8 @@
 
 Accepted on 2026-11-28. The maintainers approved this decision.
 
+**Note of 2026-12-22:** the PlayStation 2 runtime is now the project's own Rust engine ([ADR-0015, amendment](0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)), and the launcher builds with it. The adapter described here is still in the code; its future is not decided.
+
 **Deciders:** the maintainers.
 
 ## Context

@@ -7,7 +7,7 @@ Evidence classes: verified fact / developer claim / inference / hypothesis.
 ## Summary
 
 - FigCraft is real: an open-source, clean-room, pure-Rust interface design and prototyping app (verified fact; high).
-- It is a Figma-like editor, not a Slint tool; no Slint export was found (high).
+- It is a Figma-like editor, not a UI toolkit; no export to the launcher toolkit considered then was found (high).
 - Licence: README and LICENSE files say MIT OR Apache-2.0; the GitHub API reports Apache-2.0 only (verified fact; open discrepancy). Update 2026-11-28: the repository root holds `LICENSE-MIT` and `LICENSE-APACHE`, and its README says "dual-licensed under MIT or Apache-2.0, at your option" (<https://raw.githubusercontent.com/storytold/figcraft/HEAD/LICENSE-MIT>, <https://raw.githubusercontent.com/storytold/figcraft/HEAD/LICENSE-APACHE>). The licence is MIT OR Apache-2.0; the file text, not the API value, is taken as the licence statement.
 - Maturity: alpha, 7 weeks old (created 2026-10-09), v0.18.1 on 2026-11-12, 310 open issues; stability and longevity unknown (verified fact; high).
 - Real headless CLI (`render|export|run|commands|mcp`) and an MCP server over stdio (verified in README and docs).
@@ -49,7 +49,7 @@ Evidence classes: verified fact / developer claim / inference / hypothesis.
 | Variables / tokens | Exist inside the app (modes, aliases); the `.penpot` export carries tokens | developer claim (app); `.penpot` carries tokens: verified fact in the notes |
 | JSON token export | Not found in the CLI docs read; the `docs/mcp.md` command list was not read in full | not verified |
 | Auto layout | Frames, auto layout with wrap and grid | developer claim |
-| Slint export | No Slint generator found | verified fact (absence in search); medium confidence |
+| Export to the launcher toolkit considered then | No generator found | verified fact (absence in search); medium confidence |
 
 ## 5. Privacy
 
@@ -63,7 +63,7 @@ Evidence classes: verified fact / developer claim / inference / hypothesis.
 | Young project | 7 weeks, alpha, 310 open issues, experimental export formats | verified fact |
 | Longevity | Single organisation/maintainer dependency | inference |
 | Leak via sharing | Default Share upload to the vendor's server | developer claim |
-| No direct bridge to Slint | `.slint` must be hand-written or come from the Slint Figma plugin, which needs Figma (see `slint.md`) | inference |
+| No direct bridge to UI code | Components must be hand-written from the mock-ups | inference |
 | Licence ambiguity | MIT OR Apache-2.0 vs Apache-2.0 | verified fact (discrepancy) |
 | CLI/MCP stability | Very fast release cadence; commands may change | inference |
 
@@ -73,8 +73,8 @@ Evidence classes: verified fact / developer claim / inference / hypothesis.
   Class: inference | Confidence: medium
   Source: <https://github.com/storytold/figcraft> `docs/cli.md`, `docs/mcp.md` @ `b86fffd`, consulted 2026-11-28
   Evidence: headless CLI and stdio MCP verified in the docs.
-  Limits: nothing was run; the bridge to Slint needs hand-written `.slint` or the Slint Figma plugin (needs Figma, not FigCraft); a FigCraft `.fig` export might be importable into Figma, untested.
-- Conclusion (inference): usable as an optional headless mockup tool; do not adopt it as a project dependency or source of truth for the GUI until a hands-on trial. See `slint.md` and `security.md`.
+  Limits: nothing was run; there is no bridge to UI code, which has to be hand-written; a FigCraft `.fig` export might be importable into Figma, untested.
+- Conclusion (inference): usable as an optional headless mockup tool; do not adopt it as a project dependency or source of truth for the GUI until a hands-on trial. See `security.md`.
 
 ## Open inconsistencies
 

@@ -1,4 +1,4 @@
-//! Background 100% Native Rust PS2 static recompilation service (`reforgeon_core::ps2`),
+//! Background game build service (`reforgeon_core::ps2`: the prebuilt player plus a manifest),
 //! persistent launcher settings, and native Windows 11 game runner.
 
 use std::fs;
@@ -9,11 +9,19 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use reforgeon_core::ps2::{NativeRecompConfig, RecompStageEvent, recompile_iso_native};
+pub use reforgeon_core::find_player;
+use reforgeon_core::ps2::{
+	IssueCategory, IssueRecorder, IssueSeverity, PackageConfig, RecompStageEvent, RuntimeIssue,
+	package_game, resolve_issues_dir,
+};
 use reforgeon_core::{Core, GameId, IdentityRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::theme::{AspectRatioPreset, ThemeMode};
+
+fn default_auto_update() -> bool {
+	true
+}
 
 /// Persistent launcher UI & runtime defaults stored in `<data_dir>/launcher_settings.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +33,8 @@ pub struct LauncherConfig {
 	pub backend: String,
 	pub fullscreen: bool,
 	pub show_fps: bool,
+	#[serde(default = "default_auto_update")]
+	pub auto_update: bool,
 	pub last_output_dir: Option<PathBuf>,
 }
 
@@ -38,6 +48,7 @@ impl Default for LauncherConfig {
 			backend: "vulkan".to_owned(),
 			fullscreen: false,
 			show_fps: true,
+			auto_update: true,
 			last_output_dir: None,
 		}
 	}
@@ -55,6 +66,53 @@ pub struct ForgedGame {
 	pub exe_path: PathBuf,
 	pub memcard_path: PathBuf,
 	pub size_bytes: u64,
+	#[serde(default)]
+	pub cover_path: Option<PathBuf>,
+}
+
+impl ForgedGame {
+	/// Dedicated per-game saves directory (`<output_dir>/saves`, or the parent directory of
+	/// `memcard_path` if it already stores saves in a custom subdirectory).
+	#[must_use]
+	pub fn saves_dir(&self) -> PathBuf {
+		let dedicated = self.output_dir.join("saves");
+		if dedicated.is_dir() {
+			return dedicated;
+		}
+		if self.memcard_path.is_file()
+			&& let Some(parent) = self.memcard_path.parent()
+			&& parent != self.output_dir.as_path()
+		{
+			return parent.to_path_buf();
+		}
+		dedicated
+	}
+
+	/// Counts save files and total bytes stored for this game.
+	#[must_use]
+	pub fn save_stats(&self) -> (usize, u64) {
+		let mut count = 0usize;
+		let mut bytes = 0u64;
+		let dir = self.saves_dir();
+		if let Ok(entries) = fs::read_dir(&dir) {
+			for entry in entries.flatten() {
+				if let Ok(meta) = entry.metadata()
+					&& meta.is_file()
+				{
+					count += 1;
+					bytes = bytes.saturating_add(meta.len());
+				}
+			}
+		}
+		if self.memcard_path.is_file()
+			&& self.memcard_path.parent() != Some(dir.as_path())
+			&& let Ok(meta) = fs::metadata(&self.memcard_path)
+		{
+			count += 1;
+			bytes = bytes.saturating_add(meta.len());
+		}
+		(count, bytes)
+	}
 }
 
 /// Verified metadata extracted from a user-selected PS2 disc image.
@@ -132,12 +190,12 @@ pub enum ForgeJobState {
 
 /// Names of the 6 displayed pipeline stages (matching the `FigCraft` design).
 pub const STAGE_LABELS: [&str; 6] = [
-	"1. Extract & verify disc (reforgeon-disc)",
-	"2. Decode MIPS R5900 ELF (reforgeon-ps2)",
-	"3. Lift functions to native Rust units",
-	"4. Generate standalone Windows 11 harness",
-	"5. Compile native x64 binary (Rust)",
-	"6. Package Windows .exe to output folder",
+	"1. Open and verify the disc",
+	"2. Read the boot program",
+	"3. Check the program",
+	"4. Create the game executable",
+	"5. Write the game settings",
+	"6. Ready to play",
 ];
 
 /// Handle to a running background native Rust forge job, polled cleanly by the UI thread.
@@ -272,13 +330,13 @@ pub fn identify_disc_sync(core: &Core, iso_path: &Path) -> Result<IdentifiedDisc
 	Err("Disc was added but its identity record could not be loaded".to_owned())
 }
 
-/// Runs the 100% Native Rust PS2 Static Recompiler (`reforgeon-ps2`) in a background thread and
-/// writes the standalone Windows 11 executable directly into `output_dir`.
+/// Builds the game in a background thread: copies the player into `output_dir` under the game's
+/// name and writes its manifest. No compiler is involved.
 #[must_use]
 pub fn start_background_forge(
 	disc: IdentifiedDisc,
 	output_dir: PathBuf,
-	crates_root: PathBuf,
+	player_exe: PathBuf,
 	data_dir: PathBuf,
 ) -> ActiveForgeJob {
 	let initial = ForgeJobSnapshot {
@@ -299,7 +357,7 @@ pub fn start_background_forge(
 		stage_durations: [None; 6],
 		stage_detail: "Mounting ISO 9660 read-only via reforgeon-disc...".to_owned(),
 		logs: vec![format!(
-			"[reforgeon-ps2] starting 100% Native Rust PS2 recompilation for {} ({})",
+			"[reforgeon-ps2] building {} ({})",
 			disc.title, disc.game_id
 		)],
 		started_at: Instant::now(),
@@ -319,7 +377,7 @@ pub fn start_background_forge(
 		run_background_forge_worker(
 			&disc,
 			&output_dir,
-			&crates_root,
+			&player_exe,
 			&data_dir,
 			&snapshot,
 			&cancel_flag,
@@ -332,25 +390,23 @@ pub fn start_background_forge(
 fn run_background_forge_worker(
 	disc: &IdentifiedDisc,
 	output_dir: &Path,
-	crates_root: &Path,
+	player_exe: &Path,
 	data_dir: &Path,
 	snapshot: &Arc<Mutex<ForgeJobSnapshot>>,
 	cancel_flag: &Arc<AtomicBool>,
 ) {
-	let cfg = NativeRecompConfig {
+	let cfg = PackageConfig {
 		iso_path: disc.path.clone(),
 		output_dir: output_dir.to_path_buf(),
 		game_title: disc.title.clone(),
-		runtime_crate_dir: crates_root.join("reforgeon-ps2"),
-		input_crate_dir: crates_root.join("reforgeon-input"),
-		compile_binary: true,
+		player_exe: player_exe.to_path_buf(),
 	};
 
 	let stage_started = Arc::new(Mutex::new(Instant::now()));
 	let snap_cb = Arc::clone(snapshot);
 	let started_cb = Arc::clone(&stage_started);
 
-	let res = recompile_iso_native(&cfg, |ev: RecompStageEvent| {
+	let res = package_game(&cfg, |ev: RecompStageEvent| {
 		advance_stage(&snap_cb, &started_cb, ev.stage_index, &ev.message);
 		push_log(&snap_cb, ev.message);
 	});
@@ -370,6 +426,9 @@ fn run_background_forge_worker(
 			let exe_path = report.executable_path.clone().unwrap_or_else(|| {
 				output_dir.join(format!("{}.exe", sanitize_exe_name(&disc.title)))
 			});
+			let saves_dir = output_dir.join("saves");
+			let _ = fs::create_dir_all(&saves_dir);
+			let cover_path = crate::covers::resolve_cover_path(data_dir, &report.game_id, None);
 			let forged = ForgedGame {
 				game_id: report.game_id.clone(),
 				title: disc.title.clone(),
@@ -378,8 +437,9 @@ fn run_background_forge_worker(
 				iso_path: disc.path.clone(),
 				output_dir: output_dir.to_path_buf(),
 				exe_path: exe_path.clone(),
-				memcard_path: output_dir.join(format!("{slug}.ps2")),
+				memcard_path: saves_dir.join(format!("{slug}.ps2")),
 				size_bytes: disc.image_size_bytes,
+				cover_path,
 			};
 			let mut lib = load_forged_library(data_dir);
 			upsert_forged_game(data_dir, &mut lib, forged);
@@ -393,18 +453,10 @@ fn run_background_forge_worker(
 				g.exe_path = Some(exe_path.clone());
 				g.state = ForgeJobState::Succeeded;
 				g.finished_elapsed = Some(g.started_at.elapsed());
-				g.stage_detail = format!(
-					"Complete: {} functions lifted ({} units) -> {}",
-					report.discovered_functions,
-					report.emitted_rust_units,
-					exe_path.display()
-				);
+				g.stage_detail = format!("Game ready: {}", exe_path.display());
 				g.logs.push(format!(
-					"[done] Decoded {}/{} R5900 instructions, lifted {} functions into {} Rust units.",
-					report.decoded_instructions,
-					report.total_instructions,
-					report.discovered_functions,
-					report.emitted_rust_units
+					"[done] Checked {}/{} R5900 instructions.",
+					report.decoded_instructions, report.total_instructions
 				));
 			}
 		}
@@ -437,11 +489,10 @@ pub fn launch_forged_game(game: &ForgedGame, config: &LauncherConfig) -> Result<
 		.arg(config.fps_target.to_string())
 		.env("PS2_SCALE", config.scale.to_string())
 		.env("PS2_GPU_BACKEND", &config.backend)
-		.env(
-			"PS2_WINDOW_TITLE",
-			format!("{} — Reforgeon Native", game.title),
-		);
+		.env("PS2_WINDOW_TITLE", &game.title);
 
+	let issues_dir = resolve_issues_dir(None);
+	cmd.env("REFORGEON_ISSUES_DIR", &issues_dir);
 	if config.fullscreen {
 		cmd.arg("--fullscreen");
 	}
@@ -455,9 +506,34 @@ pub fn launch_forged_game(game: &ForgedGame, config: &LauncherConfig) -> Result<
 		cmd.creation_flags(CREATE_NO_WINDOW);
 	}
 
-	cmd.spawn()
-		.map(|_| ())
-		.map_err(|e| format!("Could not launch {}: {e}", game.exe_path.display()))
+	let mut child = cmd
+		.spawn()
+		.map_err(|e| format!("Could not launch {}: {e}", game.exe_path.display()))?;
+
+	// Monitor the spawned native game process in the background so native crashes or non-zero
+	// exit codes are automatically persisted to `development/runtime-issues/` for triage.
+	let game_title = game.title.clone();
+	thread::spawn(move || {
+		if let Ok(status) = child.wait()
+			&& !status.success()
+		{
+			let code = status.code();
+			let detail = code.map_or_else(
+				|| "Game process terminated by signal or OS fault".to_owned(),
+				|c| format!("Game exited abnormally with code {c} (0x{c:08X})"),
+			);
+			let mut issue = RuntimeIssue::new(
+				IssueSeverity::Critical,
+				IssueCategory::ExitNonZero,
+				game_title,
+				"Native game process crashed or exited with error",
+				detail,
+			);
+			issue.exit_code = code;
+			let _ = IssueRecorder::new(issues_dir).record(&issue);
+		}
+	});
+	Ok(())
 }
 
 /// Opens a directory in the OS file manager (Windows Explorer).
@@ -479,6 +555,16 @@ pub fn open_folder_in_explorer(dir: &Path) {
 	}
 	// Best-effort desktop shell launch; failure is non-fatal.
 	let _ = cmd.spawn();
+}
+
+/// Ensures the per-game saves folder exists and opens it directly in the OS file manager so the
+/// player can copy, cut, back up, or inspect save files.
+#[must_use]
+pub fn open_saves_folder(game: &ForgedGame) -> PathBuf {
+	let saves_dir = game.saves_dir();
+	let _ = fs::create_dir_all(&saves_dir);
+	open_folder_in_explorer(&saves_dir);
+	saves_dir
 }
 
 fn advance_stage(
@@ -608,5 +694,34 @@ mod tests {
 	fn slug_and_exe_names_are_sanitized() {
 		assert_eq!(sanitize_slug("Game Title 01"), "game-title-01");
 		assert_eq!(sanitize_exe_name("Game Title 01"), "GameTitle01");
+	}
+
+	#[test]
+	fn forged_game_saves_dir_and_stats_count_files() {
+		let root =
+			std::env::temp_dir().join(format!("reforgeon_saves_test_{}", std::process::id()));
+		let _ = fs::remove_dir_all(&root);
+		let saves = root.join("saves");
+		assert!(fs::create_dir_all(&saves).is_ok());
+		let memcard = saves.join("test-game.ps2");
+		assert!(fs::write(&memcard, [0u8; 4096]).is_ok());
+		assert!(fs::write(saves.join("slot2.ps2"), [1u8; 1024]).is_ok());
+
+		let game = ForgedGame {
+			game_id: "SLUS-00001".to_owned(),
+			title: "Test Game".to_owned(),
+			region: "NTSC-U".to_owned(),
+			boot_file: "SLUS_000.01".to_owned(),
+			iso_path: root.join("test.iso"),
+			output_dir: root.clone(),
+			exe_path: root.join("TestGame.exe"),
+			memcard_path: memcard,
+			size_bytes: 1_000_000,
+			cover_path: None,
+		};
+
+		assert_eq!(game.saves_dir(), saves);
+		assert_eq!(game.save_stats(), (2, 5120));
+		let _ = fs::remove_dir_all(&root);
 	}
 }

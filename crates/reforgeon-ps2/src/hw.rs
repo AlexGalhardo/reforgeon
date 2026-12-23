@@ -1,90 +1,35 @@
-//! Clean-room PlayStation 2 Hardware Subsystems: Graphics Synthesizer (`GS`), `DMAC`, `SIF`,
-//! `SPU2` 48 kHz audio mixer, `MCMAN` 8 MiB memory card, and `PADMAN` wired to `reforgeon-input`.
+//! Clean-room PlayStation 2 Machine container wiring `EE` (with `DMAC`, `GS`, `VIF1`, `VU1`,
+//! `SIF`/`CDVD`), `SPU2` 48-voice ADPCM mixer, `MCMAN` 8 MiB memory card, and `PADMAN`
+//! (`reforgeon-input`).
 
+use std::time::Instant;
+
+use reforgeon_disc::DiscImage;
 use reforgeon_input::{DualShock2State, PadBank, PadState};
 
-/// Default NTSC Graphics Synthesizer framebuffer dimensions.
-pub const GS_DEFAULT_WIDTH: u32 = 640;
-pub const GS_DEFAULT_HEIGHT: u32 = 448;
+use crate::ee::StepOutcome;
 
-/// Clean-room Graphics Synthesizer (`GS`) state and software RGBA framebuffer.
-#[derive(Debug, Clone)]
-pub struct GsState {
-	pub width: u32,
-	pub height: u32,
-	pub framebuffer: Vec<u32>,
-	pub primitives_drawn: u64,
-	pub frames_presented: u64,
+pub use crate::gs::{GS_DEFAULT_HEIGHT, GS_DEFAULT_WIDTH, GsState};
+pub use crate::spu2::{SPU2_RAM_SIZE, SPU2_VOICE_COUNT, Spu2State};
+
+/// Why [`Ps2Machine::run_frame`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameRun {
+	/// The guest reached its next vertical blank.
+	Presented,
+	/// The host deadline passed first; the next call resumes the same guest frame.
+	OutOfTime,
+	/// The guest program exited or hit a `BREAK`.
+	Halted,
 }
 
-impl Default for GsState {
-	fn default() -> Self {
-		Self::new(GS_DEFAULT_WIDTH, GS_DEFAULT_HEIGHT)
-	}
-}
+/// Instructions executed between two looks at the host clock.
+const STEPS_PER_CLOCK_CHECK: u32 = 4096;
 
-impl GsState {
-	#[must_use]
-	pub fn new(width: u32, height: u32) -> Self {
-		let pixels = (width as usize).saturating_mul(height as usize);
-		Self {
-			width,
-			height,
-			framebuffer: vec![0xFF00_0000; pixels],
-			primitives_drawn: 0,
-			frames_presented: 0,
-		}
-	}
-
-	/// Clears the GS display buffer to `rgba` (`0xAABBGGRR`).
-	pub fn clear(&mut self, rgba: u32) {
-		self.framebuffer.fill(rgba);
-	}
-
-	/// Draws an axis-aligned GS sprite (`PRIM_SPRITE = 6`) with alpha blending.
-	pub fn draw_sprite(&mut self, x: u32, y: u32, w: u32, h: u32, rgba: u32) {
-		let x1 = x.saturating_add(w).min(self.width);
-		let y1 = y.saturating_add(h).min(self.height);
-		for row in y..y1 {
-			let base = (row as usize) * (self.width as usize);
-			for col in x..x1 {
-				self.framebuffer[base + col as usize] = rgba;
-			}
-		}
-		self.primitives_drawn = self.primitives_drawn.saturating_add(1);
-	}
-}
-
-/// Clean-room `SPU2` stereo 48 kHz audio output ring buffer.
-#[derive(Debug, Clone, Default)]
-pub struct Spu2State {
-	pub sample_rate: u32,
-	pub pcm_stereo: Vec<i16>,
-	pub voices_active: u32,
-}
-
-impl Spu2State {
-	#[must_use]
-	pub fn new() -> Self {
-		Self {
-			sample_rate: 48_000,
-			pcm_stereo: Vec::with_capacity(4096),
-			voices_active: 0,
-		}
-	}
-
-	pub fn push_stereo(&mut self, left: i16, right: i16) {
-		if self.pcm_stereo.len() < 48_000 * 2 {
-			self.pcm_stereo.push(left);
-			self.pcm_stereo.push(right);
-		}
-	}
-}
-
-/// Complete clean-room PlayStation 2 machine combining EE, GS, SPU2, Memory Card, and Native Pads.
+/// Complete clean-room PlayStation 2 machine combining EE (CPU + DMAC + VIF1 + VU1 + GS + SIF/CDVD),
+/// SPU2 (48-voice ADPCM mixer), 8 MiB Memory Card, and Native Controllers.
 pub struct Ps2Machine {
 	pub ee: crate::ee::EeState,
-	pub gs: GsState,
 	pub spu2: Spu2State,
 	pub pads: PadBank,
 	pub memcard: Vec<u8>,
@@ -101,11 +46,53 @@ impl Ps2Machine {
 	pub fn new() -> Self {
 		Self {
 			ee: crate::ee::EeState::new(),
-			gs: GsState::default(),
 			spu2: Spu2State::new(),
 			pads: PadBank::new(),
 			memcard: vec![0xFF; 8 * 1024 * 1024], // 8 MiB PS2 memory card image
 		}
+	}
+
+	/// Attaches the read-only `PlayStation` 2 disc image to the SIF/CDVD subsystem so guest games
+	/// can read files directly from `.iso` / `.chd`.
+	pub fn attach_disc(&mut self, disc: DiscImage) {
+		self.ee.sif.attach_disc(disc);
+	}
+
+	/// Runs the guest until its next vertical blank or until `deadline`, using `dispatch` to
+	/// execute one unit of guest code. Returns the reason and the number of dispatches.
+	pub fn run_frame(
+		&mut self,
+		deadline: Instant,
+		mut dispatch: impl FnMut(&mut crate::ee::EeState) -> StepOutcome,
+	) -> (FrameRun, u64) {
+		let presented = self.ee.gs.frames_presented;
+		let mut steps = 0u64;
+		loop {
+			for _ in 0..STEPS_PER_CLOCK_CHECK {
+				let outcome = dispatch(&mut self.ee);
+				steps += 1;
+				if outcome == StepOutcome::Halt {
+					return (FrameRun::Halted, steps);
+				}
+				if self.ee.gs.frames_presented != presented {
+					return (FrameRun::Presented, steps);
+				}
+			}
+			if Instant::now() >= deadline {
+				return (FrameRun::OutOfTime, steps);
+			}
+		}
+	}
+
+	/// Borrows the Graphics Synthesizer (`GS`) state.
+	#[must_use]
+	pub const fn gs(&self) -> &GsState {
+		&self.ee.gs
+	}
+
+	/// Mutably borrows the Graphics Synthesizer (`GS`) state.
+	pub const fn gs_mut(&mut self) -> &mut GsState {
+		&mut self.ee.gs
 	}
 
 	/// Updates one controller port (`0..=3`) from `DualShock 4`, `DualSense`, or `Xbox` input.
@@ -117,6 +104,15 @@ impl Ps2Machine {
 	#[must_use]
 	pub fn read_ps2_pad(&self, port: usize) -> DualShock2State {
 		self.pads.dualshock2(port)
+	}
+
+	/// Injects the live `DualShock 2` state for all connected ports directly into any `PADMAN`
+	/// DMA buffers registered in EE RAM by the running guest game.
+	pub fn sync_pad_buffers(&mut self) {
+		for port in 0..4 {
+			let ds2 = self.pads.dualshock2(port);
+			self.ee.sif.write_pad_state(&mut self.ee.ram, port, ds2);
+		}
 	}
 }
 

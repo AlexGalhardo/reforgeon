@@ -4,5 +4,7 @@
 pub mod app;
 pub mod args;
 pub mod backend;
+pub mod covers;
 pub mod forge;
 pub mod theme;
+pub mod updater;

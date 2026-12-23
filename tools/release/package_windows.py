@@ -28,7 +28,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 REPO_URL = "https://github.com/AlexGalhardo/reforgeon"
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\Z")
-LICENCE_FILES = ["LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE-GPL-3.0", "THIRD_PARTY_NOTICES.md"]
+LICENCE_FILES = ["LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE-AGPL-3.0", "THIRD_PARTY_NOTICES.md"]
 ZIP_MIN_EPOCH = 315532800  # 1980-01-01, the earliest time a zip can hold
 
 
@@ -46,7 +46,7 @@ def sha256_file(path):
 
 def portable_readme(version, commit, has_app, statement):
 	gui = (
-		"reforgeon-app.exe is the desktop launcher. It is distributed under GPL-3.0 (see LICENSE-GPL-3.0)."
+		"reforgeon-app.exe is the desktop launcher. It is distributed under AGPL-3.0 (see LICENSE-AGPL-3.0)."
 		if has_app
 		else "This archive contains the command line only: the desktop launcher is not part of this release."
 	)
@@ -69,12 +69,11 @@ Data directory
   the data directory in place; delete that directory yourself if you want
   the data gone.
 
-First run needs the network
-  The recompilation engine snapshot and its nine toolchain archives
-  (llvm-mingw, CMake, Ninja, Python, MinGit, BusyBox, wgpu-native, SDL2 and
-  DXC) are NOT part of this archive. "reforgeon engine prepare" downloads them
-  and verifies the SHA-256 of every file before use. After that nothing needs
-  the network. Use --offline or REFORGEON_OFFLINE to forbid network access.
+Building a game
+  Open reforgeon-app.exe, choose your disc image, choose a folder and click
+  Start. The recompilation engine is inside reforgeon-player.exe, which is
+  copied under the game's name: nothing else has to be installed or downloaded.
+  Keep reforgeon-player.exe in the same folder as the launcher.
 
 No game data
   This archive contains no disc image, BIOS, firmware, key, game asset or
@@ -90,7 +89,7 @@ Signing status: unsigned
 Source and licences
   Built from tag v{version}, commit {commit}.
   Source code: {REPO_URL}/tree/v{version}
-  Licence texts: LICENSE.md, LICENSE-MIT, LICENSE-APACHE, LICENSE-GPL-3.0.
+  Licence texts: LICENSE.md, LICENSE-AGPL-3.0, LICENSE-MIT, LICENSE-APACHE.
   Third-party notices: THIRD_PARTY_NOTICES.md. Third-party licence texts:
   THIRD_PARTY_LICENSES.txt. Software bill of materials:
   SBOM.cdx.json. Every file with its SHA-256: MANIFEST.json.
@@ -120,7 +119,12 @@ def stage(root, version, target_dir, sbom, licenses, commit, repo, rustc, rustfl
 	shutil.copyfile(cli, top / "reforgeon.exe")
 	has_app = app.is_file()
 	if has_app:
+		# The launcher builds games by copying the player, so it never ships without it.
+		player = pathlib.Path(target_dir) / "reforgeon-player.exe"
+		if not player.is_file():
+			raise PackageError(f"{player.name} not found in the target directory")
 		shutil.copyfile(app, top / "reforgeon-app.exe")
+		shutil.copyfile(player, top / "reforgeon-player.exe")
 	for name in LICENCE_FILES:
 		src = pathlib.Path(repo) / name
 		if not src.is_file():
@@ -210,7 +214,7 @@ def main(argv=None):
 		if args.build:
 			cmd = ["cargo", "build", "--release", "--locked", "-p", "reforgeon-cli"]
 			if (REPO / "crates" / "reforgeon-app").is_dir():
-				cmd += ["-p", "reforgeon-app"]
+				cmd += ["-p", "reforgeon-app", "-p", "reforgeon-player"]
 			run(cmd)
 		commit = args.commit or run(["git", "rev-parse", "HEAD"])
 		if not re.fullmatch(r"[0-9a-f]{40}", commit):

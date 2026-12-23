@@ -1,17 +1,17 @@
 # Licences: facts and options for the licence ADR
 
-Sources: licence files and repository metadata read via `gh api repos/O/R/license` and the repositories' licence files, consulted 2026-11-28. **Nothing here is legal advice.** Compatibility conclusions are inferences and need review by a lawyer before becoming a decision. Status of the project licence decision: **proposed, not decided** (to be settled by the maintainers in an ADR).
+Sources: licence files and repository metadata read via `gh api repos/O/R/license` and the repositories' licence files, consulted 2026-11-28. **Nothing here is legal advice.** Compatibility conclusions are inferences and need review by a lawyer before becoming a decision. Status of the project licence decision on that date: **proposed, not decided**. It is decided since: [ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md) sets `AGPL-3.0-or-later`.
 
 Evidence classes: verified fact / developer claim / inference / hypothesis.
 
 ## Summary
 
-- The project licence is determined by two choices: how Slint is used (GPLv3 or Royalty-free) and whether any GPL code is linked into the binary (PCSX2, the PS2Recomp runtime, N64ModernRuntime). Confidence: high (texts read at the source).
-- With Slint under GPLv3 the distributed product is GPL as a whole, but the project's own files may stay MIT/Apache-2.0, which is the model Slint itself describes. Confidence: high.
-- Slint's Royalty-free option does not combine with GPL code in the same binary, and it forbids distributing an application that exposes Slint's API (relevant to UI plugins). Confidence: medium (inference from the text).
+- The project licence is determined by two choices: the licence option of the launcher toolkit considered then (GPLv3 or royalty-free) and whether any GPL code is linked into the binary (PCSX2, the PS2Recomp runtime, N64ModernRuntime). Confidence: high (texts read at the source).
+- With that toolkit under GPLv3 the distributed product is GPL as a whole, but the project's own files may stay MIT/Apache-2.0. Confidence: high.
+- The toolkit's royalty-free option does not combine with GPL code in the same binary, and it forbids distributing an application that exposes the toolkit's API (relevant to UI plugins). Confidence: medium (inference from the text).
 - The only reusable PS2 recompilers that do not impose GPL are `snuri00/ps2-web-recomp` and `exoteric33/ps2-native-recomp` (MIT). Their provenance cleanliness was checked by grep only. Confidence: medium.
 - Several PS2Recomp forks contain files copied from PCSX2; anything derived from them is GPL-3.0+. Confidence: high for the cases cited.
-- Research recommendation (an option, not a decision): project crates under `MIT OR Apache-2.0`; distributed application under GPL-3.0 because of Slint; no third-party GPL code inside the project's crates; GPL components only as separate processes (oracle, external tool).
+- Research recommendation (an option, not a decision): project crates under `MIT OR Apache-2.0`; distributed application under GPL-3.0 because of that toolkit; no third-party GPL code inside the project's crates; GPL components only as separate processes (oracle, external tool).
 - The decision has a deadline: it must be made before reuse is decided and before anyone implements while reading PCSX2 code.
 
 ## 1. Verified licences
@@ -34,30 +34,14 @@ Items marked with a check mark were re-checked directly.
 | ps2dev/ps2sdk | AFL-2.0 | The FSF treats AFL as incompatible with GPL (version 2.1 read on a mirror; 2.0 not confirmed) |
 | ps2dev/ps2toolchain | BSD-2-Clause | |
 | unknownbrackets/ps2autotests | ISC | |
-| Slint (checked) | Royalty-free 2.0 **or** GPLv3 **or** Commercial | See section 2 |
 | Cranelift, LLVM | Apache-2.0 WITH LLVM-exception | Cranelift's exception text not re-checked |
 | wgpu | Apache-2.0 (MIT half not confirmed) | |
 | SDL3 | Zlib | |
 | Ghidra, ghidra-emotionengine-reloaded | Apache-2.0 | Tools; not part of the binary |
 
-## 2. Slint
+## 2. Launcher toolkit
 
-```text
-- Claim: Slint can be used under three licences, at the user's choice.
-  Class: verified fact | Confidence: high
-  Source: https://github.com/slint-ui/slint LICENSE.md @ master 02bb0be28a and master on 2026-11-28
-  Evidence: "1. Royalty-free License - Permits use in proprietary desktop, mobile, and web applications at no
-            cost. Use in embedded systems is excluded. 2. GNU GPLv3 - Permits use in open source software under
-            GPL-compatible terms ... 3. Commercial license"; "Use Slint for free under the GPLv3 on any
-            platform; your own files can stay MIT or Apache-2.0."
-  Limits: text of the Commercial licence not read
-```
-
-| Option | Cost | Obligations | Consequence for the project |
-| --- | --- | --- | --- |
-| GPLv3 | Zero | The distributed product is GPL as a whole (FAQ: "the work as a whole must be licensed under the GPL") | Forks must be GPL or switch Slint option. Allows linking GPL code |
-| Royalty-free 2.0 | Zero | Attribution (`AboutSlint` widget or badge on a public page). Forbids embedded use. Forbids "distribution of Application that exposes the APIs ... of the Software" | The project's licence stays free, but there can be no GPL code in the same binary, and a plugin API cannot leak Slint types |
-| Commercial | Paid | Contract | Not considered for an open-source project |
+This section described the licence options of the toolkit considered then. It was removed on 2026-12-22: the project no longer uses that toolkit ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)). The number stays so that references to the other sections hold.
 
 ## 3. Scenarios for the ADR (options for a pending decision)
 
@@ -66,11 +50,11 @@ Status: **proposed, not decided.** "Recommended" below means the research recomm
 | Scenario | Project crates | Distributed app | May link third-party GPL? | Effects |
 | --- | --- | --- | --- | --- |
 | L1: everything GPL | GPL-3.0-or-later | GPL-3.0 | Yes | Maximum reuse (PCSX2, PS2Recomp, N64ModernRuntime). Mods and the extension SDK inherit GPL. Eligible for SignPath (OSI licence, no proprietary part) |
-| **L2: permissive core, GPL app (research recommendation)** | `MIT OR Apache-2.0` | GPL-3.0 (via Slint GPLv3) | Not inside the crates; only as a separate process | Compiler, runtime and SDK reusable by third parties. Leaves the door open to switch Slint to Royalty-free later. Requires provenance discipline |
-| L3: permissive + Slint Royalty-free | `MIT OR Apache-2.0` | Own terms plus Slint attribution | No | More flexible for forks. Restricts the plugin API. SignPath eligibility in doubt |
-| L4: MPL-2.0 | MPL-2.0 | GPL-3.0 (secondary-licence clause) or Royalty-free | No | Per-file copyleft. Less common in the Rust ecosystem |
+| **L2: permissive core, GPL app (research recommendation)** | `MIT OR Apache-2.0` | GPL-3.0 (via the toolkit's GPLv3 option) | Not inside the crates; only as a separate process | Compiler, runtime and SDK reusable by third parties. Leaves the door open to the toolkit's royalty-free option later. Requires provenance discipline |
+| L3: permissive + the toolkit's royalty-free option | `MIT OR Apache-2.0` | Own terms plus the toolkit's attribution | No | More flexible for forks. Restricts the plugin API. SignPath eligibility in doubt |
+| L4: MPL-2.0 | MPL-2.0 | GPL-3.0 (secondary-licence clause) or royalty-free | No | Per-file copyleft. Less common in the Rust ecosystem |
 
-Why the research recommends L2: it keeps what is expensive to rewrite (translator, runtime, mod SDK) reusable; it does not close the door on any Slint option; and the technical evidence (`compiler-architecture.md`) does not recommend any GPL component as a linked dependency, since PCSX2 enters as an oracle and the first recompiler is MIT.
+Why the research recommends L2: it keeps what is expensive to rewrite (translator, runtime, mod SDK) reusable; it does not close the door on any licence option of the toolkit; and the technical evidence (`compiler-architecture.md`) does not recommend any GPL component as a linked dependency, since PCSX2 enters as an oracle and the first recompiler is MIT.
 
 Cost of L2: code from PCSX2 or PS2Recomp cannot be copied or translated. `ps2-hardware.md` points to the permissive substitutes (Play!, ps2-web-recomp, ps2tek).
 
@@ -117,7 +101,6 @@ Before any reuse: a provenance audit of the exact commit (headers, file names id
 
 ## 8. Not verified
 
-- Text of Slint's Commercial licence; formal compatibility of Royalty-free with GPL in the same binary.
 - Exact status of AFL-2.0 on the FSF's current list (gnu.org returned 429).
 - Text of the LLVM exception in Cranelift; the MIT half of wgpu; the third clause of Play!; individual licences in PCSX2's `3rdparty/`.
 - Licence of `pcsx2_patches` (it has no licence file) and of the llvm-mingw content.

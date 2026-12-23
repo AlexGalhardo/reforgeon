@@ -126,20 +126,11 @@ class Agreement(NoticeCase):
 		f = self.run_check(pk, [("app 0.1.0", "alpha 1.0.0", None)])
 		self.assertIn("no licence expression", f[0])
 
-	def test_slint_exception(self):
-		app_table = TABLE.replace("\n## Not distributed", "| `slint`, `slintx` | 1.0.0 | GPL-3.0-only | app |\n\n## Not distributed")
-		pk = [pkg("slint", "1.0.0", "GPL-3.0-only OR LicenseRef-Slint-Software-3.0")]
-		pk2 = [pkg("slintx", "1.0.0", "GPL-3.0-only")]
-		self.assertEqual(self.run_check(pk, [("app 0.1.0", "slint 1.0.0", None)], app_table.replace("GPL-3.0-only |", "GPL-3.0-only OR LicenseRef-Slint-Software-3.0 |")), [])
-		f = self.run_check(pk2, [("app 0.1.0", "slintx 1.0.0", None)], app_table)
-		self.assertTrue(any("outside the allowed list" in x for x in f))
-
-	def test_slint_crate_missing_from_the_table_fails_with_a_clear_message(self):
-		pk = [pkg("slint", "1.0.0", "GPL-3.0-only OR LicenseRef-Slint-Software-3.0")]
-		f = self.run_check(pk, [("app 0.1.0", "slint 1.0.0", None)])
+	def test_crate_missing_from_the_table_fails_with_a_clear_message(self):
+		pk = [pkg("unlisted", "1.0.0", "MIT")]
+		f = self.run_check(pk, [("app 0.1.0", "unlisted 1.0.0", None)])
 		self.assertEqual(len(f), 1)
 		self.assertIn("missing from THIRD_PARTY_NOTICES.md", f[0])
-		self.assertIn("Slint", f[0])
 
 	def test_deny_exceptions_are_honoured(self):
 		self.deny.write_text(DENY + '\n[[licenses.exceptions]]\ncrate = "beta"\nallow = ["GPL-2.0-only"]\n', encoding="utf-8")

@@ -11,7 +11,7 @@ Tags: **[verified]** = verified fact; **[dev claim]**; **[inference]**; **[hypot
 3. Cost of C++ in a Cargo workspace [inference]: every developer and CI machine needs a C++ toolchain per platform (MSVC/clang-cl on Windows, g++/clang++ on Linux, Xcode CLT on macOS); MSVC, Windows SDK, libc++/libstdc++ ABI and `libclang` (bindgen) become pinned inputs.
 4. `bindgen` needs `libclang` at build time, on developer/CI machines only, not on end-user machines. [verified]
 5. Mixed C++ blocks `cargo-fuzz`/Miri on the affected crates and complicates `cargo-vet`/supply chain: vendored C++ sources are not covered by `cargo-audit`. [inference]
-6. A Rust-only stack (Cranelift, `chd`, own decoder, wgpu, Slint) avoids all of this; C++ is forced only when reusing PS2Recomp's runtime (option F, C++20, GPL-3.0) or PCSX2 code (option G, C++, GPL-3.0). [inference]
+6. A Rust-only stack (Cranelift, `chd`, own decoder, wgpu) avoids all of this; C++ is forced only when reusing PS2Recomp's runtime (option F, C++20, GPL-3.0) or PCSX2 code (option G, C++, GPL-3.0). [inference]
 7. [inference] C++ interop in the product build does not by itself put a C++ toolchain on the end user's machine when the C++ is compiled at distribution time; it does when the user-side code generator emits C++ (options A/F/G). See `cross-platform.md`.
 8. Confidence: versions, licences and dates high (API-read); "when each fits" is inference.
 
@@ -45,7 +45,7 @@ The evidence is what existing recompilation projects do (see `recompilers.md`).
 - Reusing paraLLEl-GS (C++/Vulkan, LGPL-3.0) through FFI; see `ps2-hardware.md`, GS section.
 - Build dependencies in C that already appear: `rabbitizer` 1.16.2 compiles C sources via `cc`; `tracy-client` needs the Tracy C++ client built by `cc` (see `rust-ecosystem.md`).
 
-Rust-only alternatives avoid all of this for the user-facing product (Cranelift, `chd`, own decoder, wgpu, Slint) [inference].
+Rust-only alternatives avoid all of this for the user-facing product (Cranelift, `chd`, own decoder, wgpu) [inference].
 
 ## Not verified
 

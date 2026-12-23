@@ -1,7 +1,7 @@
 ---
 title: Command line
 description: Every command of the reforgeon program, its common flags, output modes and exit codes.
-updated: 2026-11-28
+updated: 2026-12-22
 ---
 
 The program is called `reforgeon`. Every command prints plain text by default and a stable JSON document with `--json`.
@@ -31,11 +31,8 @@ The program is called `reforgeon`. Every command prints plain text by default an
 | `reforgeon library show <serial>` | Shows one game in detail |
 | `reforgeon library remove <serial>` | Removes the entry and derived data; add `--everything --yes` to remove saves and settings too |
 | `reforgeon library scan` | Adds the images found in your configured folders |
-| `reforgeon engine status` | Shows whether the engine is prepared |
-| `reforgeon engine prepare` | Downloads and verifies the engine and its tools |
-| `reforgeon engine verify` | Checks the prepared files again |
-| `reforgeon build <serial>` | Rebuilds the game as a native program |
-| `reforgeon run <serial>` | Starts the rebuilt game |
+| `reforgeon build <serial>` | Makes the executable of a game by copying the game player under its title; add `--player <path>` to copy a player that is not next to `reforgeon` |
+| `reforgeon run <serial>` | Starts the built game |
 | `reforgeon report <serial>` | Writes the compatibility report |
 | `reforgeon saves list <serial>` | Lists the save files and backups of a game |
 | `reforgeon saves backup <serial>` | Makes a backup of the saves |
@@ -58,7 +55,7 @@ A script can rely on these codes.
 | 10 | The image is invalid or unreadable |
 | 11 | The image format is not supported |
 | 12 | The image is not a PlayStation 2 disc |
-| 20 | The engine is not prepared, or failed verification |
+| 20 | The game player (`reforgeon-player`) is missing |
 | 21 | The build failed |
 | 22 | The game could not be started |
 | 30 | A file or disk error |

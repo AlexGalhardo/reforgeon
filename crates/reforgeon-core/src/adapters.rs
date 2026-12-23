@@ -6,7 +6,6 @@
 
 use reforgeon_analysis::ElfError;
 use reforgeon_disc::DiscError;
-use reforgeon_engine::EngineError;
 
 use crate::error::{CoreError, ErrorCode};
 
@@ -44,27 +43,12 @@ pub fn from_elf(err: &ElfError) -> CoreError {
 	}
 }
 
-/// `RF-ENGINE-*`, `RF-NET-*` and `RF-IO-*` of `reforgeon-engine`.
-#[must_use]
-pub fn from_engine(err: &EngineError) -> CoreError {
-	match err {
-		EngineError::Cancelled => CoreError::Cancelled,
-		EngineError::BuildFailed {
-			stage: Some(n),
-			detail,
-		} => lower(err.code(), &err.to_string()).with_detail(format!("stage {n}: {detail}")),
-		other => lower(other.code(), &other.to_string()),
-	}
-}
-
 #[cfg(test)]
 mod tests {
-	use reforgeon_analysis::ElfError;
-	use reforgeon_disc::{DiscError, NotPs2Reason};
-	use reforgeon_engine::EngineError;
-
 	use super::*;
 	use crate::error::HasErrorCode;
+	use reforgeon_analysis::ElfError;
+	use reforgeon_disc::{DiscError, NotPs2Reason};
 
 	#[test]
 	fn disc_codes_and_exit_codes_pass_through() {
@@ -100,31 +84,8 @@ mod tests {
 	}
 
 	#[test]
-	fn engine_codes_pass_through() {
-		let not_prepared = from_engine(&EngineError::NotPrepared("x".into()));
-		assert_eq!(not_prepared.code(), Some("RF-ENGINE-001"));
-		assert_eq!(not_prepared.exit_code(), 20);
-		let failed = from_engine(&EngineError::BuildFailed {
-			stage: Some(3),
-			detail: "boom".into(),
-		});
-		assert_eq!(failed.code(), Some("RF-ENGINE-004"));
-		assert_eq!(failed.exit_code(), 21);
-		assert_eq!(failed.detail(), Some("stage 3: boom"));
-		assert_eq!(
-			from_engine(&EngineError::RunFailed("x".into())).exit_code(),
-			22
-		);
-		assert_eq!(
-			from_engine(&EngineError::Offline("x".into())).code(),
-			Some("RF-NET-001")
-		);
-	}
-
-	#[test]
 	fn cancellation_stays_a_cancellation() {
 		assert_eq!(from_disc(&DiscError::Cancelled), CoreError::Cancelled);
 		assert_eq!(from_elf(&ElfError::Cancelled), CoreError::Cancelled);
-		assert_eq!(from_engine(&EngineError::Cancelled), CoreError::Cancelled);
 	}
 }

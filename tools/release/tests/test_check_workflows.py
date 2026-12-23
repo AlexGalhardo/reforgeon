@@ -175,10 +175,6 @@ class ReleaseMutations(unittest.TestCase):
 	def test_publish_must_verify_the_attestation(self):
 		self.flagged(self.good.replace("gh attestation verify", "gh attestation show"), "must verify the attestation")
 
-	def test_unverified_installer_cannot_reach_the_release(self):
-		for word in ("reforgeon-1.2.3-windows-x64-setup.exe", "build_installer.py", "verify_installer.py", "reforgeon.iss", "ISCC.exe"):
-			self.flagged(self.good + f"\n# {word}\n", "must not become a release asset")
-
 	def test_cache_is_refused(self):
 		step = "      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3\n"
 		self.flagged(self.mutate("      - name: Install toolchain from rust-toolchain.toml\n", step + "      - name: Install toolchain from rust-toolchain.toml\n"), "no cache")

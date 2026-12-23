@@ -11,7 +11,7 @@ A senior has an assigned epic, branch, worktree, file scope and acceptance crite
 
 ## Steps
 
-1. Read the epic, the linked requirements, ADRs and SDDs, `AGENTS.md`, `.agents/workflows/rust-session.md`, `.agents/skills/rust-best-practices/SKILL.md`, `.agents/skills/rust-review/SKILL.md` and the relevant `.agents/rules/`.
+1. Read the epic, the linked requirements, ADRs and SDDs, `AGENTS.md`, `.agents/workflows/rust-session.md`, `.agents/workflows/runtime-triage.md`, `.agents/skills/rust-best-practices/SKILL.md`, `.agents/skills/rust-review/SKILL.md` and the relevant `.agents/rules/`. Check `development/runtime-issues/LATEST_ISSUES.md` for open crashes or perf issues.
 2. Check repository state: current branch, clean tree, base commit, worktree path.
 3. Validate premises: do the referenced files, names and contracts exist? If not, stop and report.
 4. Pick the next unblocked task.

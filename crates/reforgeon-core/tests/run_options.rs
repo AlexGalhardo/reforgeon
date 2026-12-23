@@ -1,143 +1,59 @@
-//! EPIC-029 `TASK-572`, core half: the run options reach the engine request through the real
-//! run path, in the priority the settings give them, and the two keys that now take effect
-//! are no longer marked "not applied". The fake engine records the request it receives. What
-//! the real runner does with the options is the business of the engine half and its tests.
+//! The run options reach the built game through the real run path, in the priority the settings
+//! give them. The fake player records its arguments and `PS2_SCALE`.
 
 #![expect(clippy::expect_used, reason = "test helpers fail loudly by design")]
 
-use std::sync::atomic::Ordering;
-
-use reforgeon_core::{GameRef, HasErrorCode, Source, registry};
+use reforgeon_core::{GameId, GameRef, HasErrorCode, Source, registry};
 
 #[path = "support/bounded.rs"]
 mod bounded;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared with the build tests")]
-mod fake_engine;
 #[path = "support/games.rs"]
 #[allow(dead_code, reason = "shared with the scan tests")]
 mod games;
+#[path = "support/player.rs"]
+#[allow(dead_code, reason = "shared with the other core tests")]
+mod player;
 
 use games::Games;
 
 const A: (&str, &str) = ("SLUS_216.72", "SLUS-21672");
 const B: (&str, &str) = ("SLUS_200.01", "SLUS-20001");
 
-/// The back ends that this host accepts in the settings and the engine request shows: `auto`
-/// is always there and is not listed. There is no runner back end on macOS (`metal` is not one).
-fn host_backends() -> &'static [(&'static str, &'static str)] {
-	if cfg!(windows) {
-		&[("dx12", "Dx12"), ("vulkan", "Vulkan")]
-	} else if cfg!(target_os = "linux") {
-		&[("vulkan", "Vulkan")]
-	} else {
-		&[]
-	}
-}
-
-/// A back end that the settings refuse on this host.
-fn refused_backend() -> &'static str {
-	if cfg!(target_os = "macos") {
-		"dx12"
-	} else {
-		"metal"
-	}
-}
-
-fn last_request(g: &Games, game: &str) -> String {
-	g.engine
-		.recorded()
-		.into_iter()
-		.rev()
-		.find(|r| r.contains(game))
-		.expect("a request for the game")
-}
-
-fn options_of(request: &str) -> &str {
-	let start = request.find("options: RunOptions").expect("the options");
-	let rest = &request[start..];
-	&rest[..rest.find('}').expect("end of the options")]
+/// Runs the game and returns its scale and whether it was asked to fill the screen.
+fn run_and_look(g: &Games, id: &GameId) -> (String, bool) {
+	g.run(id);
+	let starts = player::starts(&g.image(id));
+	let last = starts.last().expect("a start");
+	let mut fields = last.split('\t');
+	let scale = fields.next().expect("scale").to_owned();
+	(scale, fields.any(|f| f == "--fullscreen"))
 }
 
 #[test]
-fn the_default_sends_no_back_end_and_a_window() {
+fn the_default_is_scale_one_in_a_window() {
 	let g = Games::new();
 	let a = g.add(A.0, A.1);
 	g.build(&a);
-	g.run(&a);
-	let options = last_request(&g, A.1);
-	let options = options_of(&options);
-	assert!(options.contains("backend: Auto"), "{options}");
-	assert!(options.contains("fullscreen: false"), "{options}");
-	assert!(options.contains("scale: 1"), "{options}");
-}
-
-#[test]
-fn each_back_end_of_this_host_reaches_the_request() {
-	let g = Games::new();
-	let a = g.add(A.0, A.1);
-	g.build(&a);
-	let s = g.core.settings();
-	for (setting, typed) in host_backends() {
-		s.set("run.backend", setting, None).expect("set");
-		g.run(&a);
-		let request = last_request(&g, A.1);
-		assert!(
-			options_of(&request).contains(&format!("backend: {typed}")),
-			"{setting}: {request}"
-		);
-	}
-	s.set("run.backend", "auto", None).expect("auto");
-	g.run(&a);
-	assert!(options_of(&last_request(&g, A.1)).contains("backend: Auto"));
+	assert_eq!(run_and_look(&g, &a), ("1".to_owned(), false));
 }
 
 #[test]
 fn a_game_value_beats_the_global_one_and_unset_returns_to_it() {
-	let Some(&(global, global_typed)) = host_backends().first() else {
-		return;
-	};
 	let g = Games::new();
 	let a = g.add(A.0, A.1);
 	let b = g.add(B.0, B.1);
 	g.build(&a);
 	g.build(&b);
 	let s = g.core.settings();
-	s.set("run.backend", global, None).expect("global");
 	s.set("run.fullscreen", "true", None).expect("global");
-	s.set("run.backend", "auto", Some(&a)).expect("game");
+	s.set("run.scale", "2", None).expect("global");
 	s.set("run.fullscreen", "false", Some(&a)).expect("game");
-
-	g.run(&a);
-	let request = last_request(&g, A.1);
-	assert!(options_of(&request).contains("backend: Auto"), "{request}");
-	assert!(
-		options_of(&request).contains("fullscreen: false"),
-		"{request}"
-	);
-	g.run(&b);
-	let request = last_request(&g, B.1);
-	assert!(
-		options_of(&request).contains(&format!("backend: {global_typed}")),
-		"{request}"
-	);
-	assert!(
-		options_of(&request).contains("fullscreen: true"),
-		"{request}"
-	);
-
-	s.unset("run.backend", Some(&a)).expect("unset");
+	s.set("run.scale", "3", Some(&a)).expect("game");
+	assert_eq!(run_and_look(&g, &a), ("3".to_owned(), false));
+	assert_eq!(run_and_look(&g, &b), ("2".to_owned(), true));
 	s.unset("run.fullscreen", Some(&a)).expect("unset");
-	g.run(&a);
-	let request = last_request(&g, A.1);
-	assert!(
-		options_of(&request).contains(&format!("backend: {global_typed}")),
-		"{request}"
-	);
-	assert!(
-		options_of(&request).contains("fullscreen: true"),
-		"{request}"
-	);
+	s.unset("run.scale", Some(&a)).expect("unset");
+	assert_eq!(run_and_look(&g, &a), ("2".to_owned(), true));
 }
 
 #[test]
@@ -146,26 +62,19 @@ fn a_stored_window_mode_decides_full_screen_and_a_game_value_beats_it() {
 	let a = g.add(A.0, A.1);
 	g.build(&a);
 	let s = g.core.settings();
-	let fullscreen_in_request = |g: &Games| {
-		g.run(&a);
-		options_of(&last_request(g, A.1)).contains("fullscreen: true")
-	};
 	s.set("run.fullscreen", "true", None).expect("set");
-	assert!(fullscreen_in_request(&g), "run.fullscreen alone");
+	assert!(run_and_look(&g, &a).1, "run.fullscreen alone");
 	// D-10: a stored window mode decides, in either direction.
 	s.set("video.window_mode", "windowed", None).expect("mode");
-	assert!(!fullscreen_in_request(&g), "windowed beats run.fullscreen");
+	assert!(!run_and_look(&g, &a).1, "windowed beats run.fullscreen");
 	s.set("run.fullscreen", "false", None).expect("set");
 	s.set("video.window_mode", "fullscreen", None)
 		.expect("mode");
-	assert!(fullscreen_in_request(&g), "the mode fullscreen");
+	assert!(run_and_look(&g, &a).1, "the mode fullscreen");
 	// A game value of the window mode beats the global one.
 	s.set("video.window_mode", "borderless", Some(&a))
 		.expect("game mode");
-	assert!(
-		!fullscreen_in_request(&g),
-		"a game mode beats the global mode"
-	);
+	assert!(!run_and_look(&g, &a).1, "a game mode beats the global mode");
 	assert_eq!(
 		s.get("run.fullscreen", Some(&a)).expect("get").source,
 		Source::Game
@@ -173,50 +82,16 @@ fn a_stored_window_mode_decides_full_screen_and_a_game_value_beats_it() {
 }
 
 #[test]
-fn every_scale_of_the_setting_reaches_the_request_unchanged() {
-	// The runner stops at 4 (docs/engine/runner-options.md); the setting allows 8 and the core
-	// passes it as it is. Whether to refuse more than 4 is an open question of the report.
+fn every_scale_of_the_setting_reaches_the_game_unchanged() {
+	// The player stops at 4; the setting allows 8 and the core passes it as it is.
 	let g = Games::new();
 	let a = g.add(A.0, A.1);
 	g.build(&a);
 	let s = g.core.settings();
 	for scale in 1..=8 {
 		s.set("run.scale", &scale.to_string(), None).expect("set");
-		g.run(&a);
-		let request = last_request(&g, A.1);
-		assert!(
-			options_of(&request).contains(&format!("scale: {scale}")),
-			"{scale}: {request}"
-		);
+		assert_eq!(run_and_look(&g, &a).0, scale.to_string());
 	}
-}
-
-#[test]
-fn a_back_end_this_host_refuses_starts_nothing_and_gives_rf_cfg_002() {
-	let g = Games::new();
-	let a = g.add(A.0, A.1);
-	g.build(&a);
-	let refused = refused_backend();
-	// Only a hand-edited file can hold it: `config set` refuses it first.
-	assert_eq!(
-		g.core
-			.settings()
-			.set("run.backend", refused, None)
-			.expect_err("refused by the setting")
-			.code(),
-		Some("RF-CFG-002")
-	);
-	std::fs::write(
-		g.core.layout().config_path(),
-		format!("[run]\nbackend = \"{refused}\"\n"),
-	)
-	.expect("hand-edited config");
-	let before = g.engine.runs_started.load(Ordering::SeqCst);
-	let Err(err) = g.core.run(&GameRef::Id(a.clone()), None) else {
-		panic!("the run must be refused before a job starts");
-	};
-	assert_eq!(err.code(), Some("RF-CFG-002"));
-	assert_eq!(g.engine.runs_started.load(Ordering::SeqCst), before);
 }
 
 /// Settings files that must be refused, with the error code of each. `mark` stands for private
@@ -306,7 +181,6 @@ fn a_damaged_or_very_large_stored_value_starts_no_job_and_is_not_repeated() {
 			std::fs::write(&file, text).expect("hand-edited file");
 			let short: String = text.chars().take(60).collect();
 			let sub = g.core.subscribe();
-			let runs = g.engine.runs_started.load(Ordering::SeqCst);
 			let Err(err) = g.core.run(&GameRef::Id(a.clone()), None) else {
 				panic!("{short}: the run must be refused before a job starts");
 			};
@@ -315,11 +189,7 @@ fn a_damaged_or_very_large_stored_value_starts_no_job_and_is_not_repeated() {
 			assert!(!shown.contains(mark), "{short}: {shown}");
 			assert!(!shown.contains(&data), "{short}: {shown}");
 			assert!(shown.len() < 2000, "{short}: {} bytes", shown.len());
-			assert_eq!(
-				g.engine.runs_started.load(Ordering::SeqCst),
-				runs,
-				"{short}"
-			);
+			assert!(player::starts(&g.image(&a)).is_empty(), "{short}");
 			assert!(
 				sub.recv_timeout(std::time::Duration::from_millis(20))
 					.is_none(),
@@ -336,37 +206,33 @@ fn a_damaged_or_very_large_stored_value_starts_no_job_and_is_not_repeated() {
 }
 
 #[test]
-fn back_end_and_full_screen_are_applied_and_the_menu_only_keys_are_not() {
+fn scale_and_full_screen_are_applied_and_the_back_end_and_menu_keys_are_not() {
 	let marked: Vec<&str> = registry()
 		.iter()
 		.filter(|k| !k.applied)
 		.map(|k| k.name)
 		.collect();
-	assert!(!marked.contains(&"run.backend"), "{marked:?}");
 	assert!(!marked.contains(&"run.fullscreen"), "{marked:?}");
 	assert!(!marked.contains(&"run.scale"), "{marked:?}");
-	// The 29 keys of the in-game menu keep their flag: no runner reads them.
-	assert_eq!(marked.len(), 29, "{marked:?}");
+	// The player reads neither the back end nor the 29 keys of the in-game menu.
+	assert!(marked.contains(&"run.backend"), "{marked:?}");
+	assert_eq!(marked.len(), 30, "{marked:?}");
+}
+
+#[test]
+fn run_options_return_what_config_get_prints() {
 	let g = Games::new();
 	let a = g.add(A.0, A.1);
-	for key in ["run.backend", "run.fullscreen", "run.scale"] {
-		assert!(
-			!g.core
-				.settings()
-				.get(key, Some(&a))
-				.expect("get")
-				.not_applied,
-			"{key}"
-		);
-	}
-	for key in ["overlay.enabled", "video.vsync", "audio.volume"] {
-		assert!(
-			g.core
-				.settings()
-				.get(key, Some(&a))
-				.expect("get")
-				.not_applied,
-			"{key}"
-		);
-	}
+	let s = g.core.settings();
+	s.set("run.scale", "5", Some(&a)).expect("scale");
+	s.set("run.fullscreen", "true", None).expect("fullscreen");
+	let options = g.core.run_options(&a).expect("options");
+	assert_eq!(
+		serde_json::json!(options.scale),
+		s.get("run.scale", Some(&a)).expect("get").value
+	);
+	assert_eq!(
+		serde_json::json!(options.fullscreen),
+		s.get("run.fullscreen", Some(&a)).expect("get").value
+	);
 }

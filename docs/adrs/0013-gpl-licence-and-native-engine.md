@@ -3,7 +3,7 @@
 ## Summary
 
 - The maintainers chose GPL-3.0 for the project so that the MIT engine can become native code and parts of PCSX2 can be ported. A Rust rewrite of PCSX2 code is treated as a derivative work.
-- They did not choose between "version 3 only" and "version 3 or later". This ADR proposes **GPL-3.0-or-later** for project code and keeps `reforgeon-app` **GPL-3.0-only** because it uses Slint's GPL option.
+- They did not choose between "version 3 only" and "version 3 or later". This ADR proposes **GPL-3.0-or-later** for project code and keeps `reforgeon-app` **GPL-3.0-only** because of the GPL option of the launcher toolkit of that time.
 - No notice or author credit is removed. Versions already published keep their licences.
 - The first delivery of EPIC-026 imports the engine without PCSX2 code or a licence switch. It does not depend on this ADR.
 - This ADR switches nothing by itself. ADR-0001, including rule 5, applies until the maintainers accept this ADR and complete the switch.
@@ -12,6 +12,8 @@
 This is an engineering record, not legal advice. Questions for a lawyer are listed at the end.
 
 ## Status
+
+**Note of 2026-12-22:** [ADR-0021](0021-agpl-licence-and-own-rust-engine.md) replaces the licence decisions of this record: the project is `AGPL-3.0-or-later` and the GPL switch below is not carried out. The application also uses another toolkit ([ADR-0020](0020-launcher-ui-in-gpui-kit.md)), and no port of the C++ engine or of PCSX2 is planned for the PlayStation 2 runtime ([ADR-0015, amendment](0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)). The parts of this ADR that rest on either need to be reviewed before any licence switch.
 
 **Accepted in part** on 2026-11-28 (maintainer, planning interview).
 
@@ -27,7 +29,7 @@ From the date of the switch, this ADR supersedes only these parts:
 
 | ADR | Superseded part | What stays |
 | --- | --- | --- |
-| [ADR-0001](0001-project-license.md) | Decision 1 (`MIT OR Apache-2.0` crates), decision 3 where it forbids approved ports, the licence statement in decision 4, decision 5, and the consequences that rely on them | Decision 2 (the app uses Slint under GPL-3.0). Generated game code stays local and is never distributed by the project (decision 4). Nothing proprietary is distributed (decision 6) |
+| [ADR-0001](0001-project-license.md) | Decision 1 (`MIT OR Apache-2.0` crates), decision 3 where it forbids approved ports, the licence statement in decision 4, decision 5, and the consequences that rely on them | Decision 2 (the app is distributed under GPL-3.0). Generated game code stays local and is never distributed by the project (decision 4). Nothing proprietary is distributed (decision 6) |
 | [ADR-0003](0003-engine-fork-in-cpp.md) | Decision 3 for later project versions, where it says that the engine stays MIT | The original notices, attribution before distribution, and the audit of each pin. [ADR-0014](0014-native-engine-architecture.md) covers the engine's location and synchronisation |
 | [ADR-0006](0006-unsafe-policy.md) | The statement that generated code comes only from permissively licensed templates | The rest of the `unsafe` and generated-code policy |
 
@@ -51,7 +53,6 @@ Upstream sources were read through public pages or APIs on 2026-11-28. PCSX2 was
 | PCSX2's terms differ between files: `pcsx2/Mdec.cpp` and `pcsx2/IPU/mpeg2_vlc.h` say `GPL-2.0+`, and `pcsx2/USB/usb-pad/lg/lg_ff.cpp` says `GPL-3.0-only` | Headers at the commit above |
 | SPDX lists `GPL-3.0+` as a deprecated identifier named "GNU General Public License v3.0 or later" | [SPDX licence data](https://github.com/spdx/license-list-data/blob/main/json/licenses.json) |
 | PCSX2 requires a BIOS dump | [README](https://github.com/PCSX2/pcsx2/blob/e486160b77b33df3871b6da4c7f1d0cc339dd140/README.md) |
-| Slint offers its framework under a royalty-free licence, GPLv3 or a commercial licence. Its GPLv3 option links to `GPL-3.0-only.txt` | [Slint licence](https://github.com/slint-ui/slint/blob/master/LICENSE.md) |
 | The FSF lists the Expat (MIT) and ISC licences as GPL-compatible. It lists Apache-2.0 as compatible with GPLv3 but not GPLv2. It lists all AFL versions through 3.0 as **incompatible** with the GPL | [FSF licence list](https://www.gnu.org/licenses/license-list.html) |
 | GPL-3.0 section 2 lets people make and run covered works that they do not convey "without conditions so long as your license otherwise remains in force". Section 5(a) requires modified source that is conveyed to carry "prominent notices stating that you modified it, and giving a relevant date" | `LICENSE-GPL-3.0` in this repository |
 | libchdr's licence says "Copyright Romain Tisserand". The fork's `containers.py` says that its CHD layout and dictionary alignment follow MAME and libchdr, but its notice names only Aaron Giles and MAMEdev. `THIRD_PARTY_NOTICES.md` on `reforge/attribution` has the same gap | [libchdr licence](https://github.com/rtissera/libchdr/blob/master/LICENSE.txt) and the fork's files on `reforge/attribution` |
@@ -66,7 +67,7 @@ Upstream sources were read through public pages or APIs on 2026-11-28. PCSX2 was
 
 ### Engineering inferences
 
-- GPL-3.0-or-later code can be used under version 3. Combined with Slint under GPL-3.0-only, the app would be distributed under version 3, while the files of our own that say "or later" keep that permission.
+- GPL-3.0-or-later code can be used under version 3. Combined with a toolkit under GPL-3.0-only, the app would be distributed under version 3, while the files of our own that say "or later" keep that permission.
 - Apache-2.0 code can be combined with GPL-3.0 code, but not under GPL-2.0-only terms. A `GPL-2.0-or-later` PCSX2 file would be used under version 3 in this project.
 - A runtime that contains PCSX2-derived code must follow the GPL when it is distributed. A game build also contains material owned by the game's rights holders.
 
@@ -75,7 +76,7 @@ Upstream sources were read through public pages or APIs on 2026-11-28. PCSX2 was
 ### 1. Project licence
 
 1. From the switch, project crates, the engine, tools and `extensions/gh3` use `GPL-3.0-or-later`. `reforgeon-app` stays `GPL-3.0-only`. Third-party material keeps its own terms.
-2. "Or later" lets recipients also use our code under a later GPL version. "Only" keeps our code on version 3. Both can be used with Slint's GPL-3.0 option. The proposal uses "or later" because it fits most checked PCSX2 headers and keeps more choices open. The maintainers must choose.
+2. "Or later" lets recipients also use our code under a later GPL version. "Only" keeps our code on version 3. Both can be used with the GPL-3.0 option of the toolkit of that time. The proposal uses "or later" because it fits most checked PCSX2 headers and keeps more choices open. The maintainers must choose.
 3. A component that contains GPL-3.0-only material can be distributed only under version 3, whatever our own files say. Such material needs separate approval.
 4. The dependency policy does not become a general permission for GPL crates. `deny.toml` keeps its permissive list and uses exact per-crate exceptions. Workspace crates and the separate `extensions/gh3` workspace are checked separately.
 5. Project documentation keeps its current terms unless it is listed for the switch. The plan must state the terms of documentation, site assets, fonts, icons and data instead of assuming that one licence covers them all.
@@ -156,7 +157,7 @@ Before the first PCSX2 port, every P question that applies also needs an answer 
 | Option | Result |
 | --- | --- |
 | Keep the current licences and use independently written code | Remains the fallback, but it does not allow the requested PCSX2 ports |
-| Use GPL-3.0-only for all project code | Works with Slint's GPL option, but removes the choice of a later GPL version for our code |
+| Use GPL-3.0-only for all project code | Works with the GPL option of the toolkit of that time, but removes the choice of a later GPL version for our code |
 | Use GPL-3.0-or-later for project code and keep the app GPL-3.0-only | Proposed. Recipients can use our own code under later versions, and the app's version-3 limit stays clear |
 | Keep some crates permissive | Possible for crates without GPL code. It keeps them easier to reuse, but needs stricter dependency and provenance boundaries |
 | Add a linking exception | Not proposed. The project cannot grant one for other authors' PCSX2 code |
@@ -198,10 +199,10 @@ Accepted ADRs remain historical records. Change only their status or "superseded
 
 | Group | Review and update |
 | --- | --- |
-| Contributor and agent rules | `AGENTS.md`, `CONTRIBUTING.md`, `REVIEW.md`, `.github/PULL_REQUEST_TEMPLATE.md`, the affected files in `.agents/rules/` (`licensing.md`, `dependencies.md`, `cpp.md`, `compiler.md`, `runtime.md`, `slint.md`), `.agents/skills/dependency-review/SKILL.md`, and the senior and specialist definitions in `.claude/agents/` |
+| Contributor and agent rules | `AGENTS.md`, `CONTRIBUTING.md`, `REVIEW.md`, `.github/PULL_REQUEST_TEMPLATE.md`, the affected files in `.agents/rules/` (`licensing.md`, `dependencies.md`, `cpp.md`, `compiler.md`, `runtime.md`, the launcher UI rule), `.agents/skills/dependency-review/SKILL.md`, and the senior and specialist definitions in `.claude/agents/` |
 | ADR links | Status notes in ADR-0001, 0003 and 0006, a link from ADR-0007 to the new provenance rules, and `docs/adrs/README.md` |
 | Package metadata | Root and crate `Cargo.toml` files, `extensions/gh3/Cargo.toml`, both lock files if Cargo changes them, `deny.toml`, and engine metadata |
-| Licences and credits | `LICENSE.md` (including the outdated statement that the app does not exist), licence texts, `THIRD_PARTY_NOTICES.md` (including its Slint and "No GPL code" statements) and `CREDITS.md` from `docs/credits` once merged. Keep inherited notices unchanged |
+| Licences and credits | `LICENSE.md` (including the outdated statement that the app does not exist), licence texts, `THIRD_PARTY_NOTICES.md` (including its launcher toolkit and "No GPL code" statements) and `CREDITS.md` from `docs/credits` once merged. Keep inherited notices unchanged |
 | User documents | `README.md`; the site pages `legal.md`, `faq.md`, `install.md` and `introduction.md` in `site/content/docs/`; `docs/README.md`; the portable README text; installer text and release documents |
 | Policies and design | `docs/development/policies.md`, `docs/references.md` (including "never linked or ported" for PCSX2), `docs/architecture/overview.md`, `docs/security/threat-model.md`, and SDDs 000, 030 and 040 where affected |
 | Requirements and plans | PRDs 060 and 100, the traceability matrix, the roadmap, and active plans such as 015, 016, 017, 019, 020, 021, 024 and 025 where their statements change. Review each mention of PCSX2 in context. Oracle and patch-format mentions may still be correct |
@@ -217,7 +218,7 @@ The licence switch updates current licence statements. The first port updates it
 | Id | Question |
 | --- | --- |
 | B1 | Do the existing licences and contribution records give the project the rights it needs for the switch, with all notices kept? Does any contribution need more permission? |
-| B2 | Are the "or later", "only" and app labels correct when the app uses Slint under GPL-3.0-only? |
+| B2 | Are the "or later", "only" and app labels correct when the app links its toolkit under GPL-3.0-only? |
 | B3 | Does any AFL-2.0 material, including the `mcman` logic, structures or fixtures, prevent the combination, and what would fix it? |
 | B4 | Is the mymc public-domain statement enough for the intended places and uses? |
 | B5 | Is the wording about users' game builds accurate and neutral in the places where the project is offered? |

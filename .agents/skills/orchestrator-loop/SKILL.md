@@ -11,7 +11,7 @@ The main session coordinates seniors, specialists and interns. Requires the main
 
 ## Steps
 
-1. Load `development/STATE.md` and structured state files; verify against `git status`, branches and worktrees; confirm agents follow `.agents/workflows/rust-session.md` (`rust-best-practices` and `rust-review` loaded at session start).
+1. Load `development/STATE.md`, `development/runtime-issues/LATEST_ISSUES.md` (if present, per `.agents/workflows/runtime-triage.md`), and structured state files; verify against `git status`, branches and worktrees; confirm agents follow `.agents/workflows/rust-session.md` (`rust-best-practices` and `rust-review` loaded at session start).
 2. Check deadline, budget and machine limits; lower concurrency if needed.
 3. List unblocked epics; detect conflicts on crates and shared files; keep at most 5 seniors, never two on the same module.
 4. Write a briefing per agent: objective, epic, branch, worktree, file scope, acceptance criteria, ruled-out options, no leftover background processes.

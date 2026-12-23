@@ -8,7 +8,7 @@ Status after the review of 2026-11-28. Details and evidence are in `025-simple-b
 | --- | --- |
 | D-1 | The first version saves a **game folder with a start file**. It works only on this computer, depends on the launcher's data and is for the user's own use. A separate, later epic (`EPIC-027`, planning label, plan section 6.12) tests the one-file pack and ships it only if it works; it never blocks EPIC-025. The maintainer was told that one file holding the disc holds the whole game, that it is for the user's own use only, and that the project never distributes it. Every text in the application states the folder's limits |
 | D-3 | `rfd` `=0.18.0` (MIT), `reforgeon-app` only, Windows first, Linux only after its backend is reviewed. Checked: latest stable, MIT, Rust 1.92, three new lock packages, no advisory, no `deny.toml` change |
-| D-4 | Slint feature `unstable-winit-030` on `slint` `=1.19.1`, in `reforgeon-app` only. Checked: no new package, **one added dependency line** in the `slint` entry of `Cargo.lock`, the layering test must allow this one name |
+| D-4 | A windowing feature of the launcher toolkit of that time, in `reforgeon-app` only. Checked: no new package, **one added dependency line** in the toolkit's entry of `Cargo.lock`, the layering test must allow this one name |
 | D-5 | `fs4` `=1.1.0` (`MIT OR Apache-2.0`), `reforgeon-core` only; the function is `fs4::available_space`. Checked: latest stable, Rust 1.75, one new lock package |
 
 ## Adopted by the orchestrator (reversible)

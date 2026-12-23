@@ -6,7 +6,7 @@ Credits for the open source projects that this project used, studied or built on
 
 ## Distributed third-party code
 
-No third-party source code is copied into the crates. Third-party material that does sit in the repository is the two bundled fonts (section "Bundled fonts") and four test fixtures that carry lines copied from the engine fork (section "Test fixtures copied from the engine fork"). The Rust crates below are dependencies resolved from crates.io and compiled into the project's binaries. The list is the normal (non-development) dependency graph of the workspace as of the last integration, produced with `cargo tree --workspace -e normal`; licences are enforced by `cargo deny` (`deny.toml`). The release check `tools/release/check_notices.py` fails when a crate of the release dependency graph is missing from this table or its licence expression differs from `cargo metadata`; the SBOM of a release lists every component.
+No third-party source code is copied into the crates. Third-party material that does sit in the repository is the two bundled fonts (section "Bundled fonts"). The Rust crates below are dependencies resolved from crates.io and compiled into the project's binaries. The list is the normal (non-development) dependency graph of the workspace as of the last integration, produced with `cargo tree --workspace -e normal`; licences are enforced by `cargo deny` (`deny.toml`). The release check `tools/release/check_notices.py` fails when a crate of the release dependency graph is missing from this table or its licence expression differs from `cargo metadata`; the SBOM of a release lists every component.
 
 | Crate | Version | Licence | Used by |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ No third-party source code is copied into the crates. Third-party material that 
 | `crossbeam-utils`, `crypto-common`, `ctor`, `ctutils`, `data-url`, `deranged`, `digest`, `dirs`, `dirs`, `dirs-sys`, `dirs-sys`, `displaydoc` | 0.8.23, 0.2.2, 1.0.15, 0.4.9, 0.3.2, 0.5.9, 0.11.3, 5.0.1, 6.0.0, 0.4.1, 0.5.0, 0.2.7 | Apache-2.0 OR MIT | workspace release binaries |
 | `document-features`, `downcast-rs`, `dyn-clone`, `either`, `encoding_rs_io`, `enumflags2`, `enumflags2_derive`, `enumn`, `equivalent`, `errno`, `etagere`, `etagere` | 0.2.12, 1.2.1, 1.0.20, 1.19.0, 0.1.8, 0.7.12, 0.7.12, 0.1.14, 1.0.3, 0.3.15, 0.2.15, 0.3.1 | Apache-2.0 OR MIT | workspace release binaries |
 | `euclid`, `event-listener`, `event-listener-strategy`, `fastrand`, `fdeflate`, `fearless_simd`, `flate2`, `float-ord`, `flume`, `fnv`, `font-types`, `font-types` | 0.22.14, 5.4.2, 0.5.4, 2.5.0, 0.3.7, 1.3.0, 1.1.11, 0.3.2, 0.12.0, 1.0.7, 0.11.3, 0.12.7 | Apache-2.0 OR MIT | workspace release binaries |
-| `foreign-types`, `foreign-types-macros`, `foreign-types-shared`, `form_urlencoded`, `fs4`, `futf`, `futures`, `futures-channel`, `futures-core`, `futures-executor`, `futures-io`, `futures-lite` | 0.5.0, 0.2.4, 0.3.1, 1.2.3, 1.1.0, 0.1.5, 0.3.34, 0.3.34, 0.3.34, 0.3.34, 0.3.34, 2.6.1 | Apache-2.0 OR MIT | workspace release binaries |
+| `foreign-types`, `foreign-types-macros`, `foreign-types-shared`, `form_urlencoded`, `futf`, `futures`, `futures-channel`, `futures-core`, `futures-executor`, `futures-io`, `futures-lite` | 0.5.0, 0.2.4, 0.3.1, 1.2.3, 0.1.5, 0.3.34, 0.3.34, 0.3.34, 0.3.34, 0.3.34, 2.6.1 | Apache-2.0 OR MIT | workspace release binaries |
 | `futures-macro`, `futures-sink`, `futures-task`, `futures-util`, `getrandom`, `getrandom`, `getrandom`, `gif`, `gimli`, `glob`, `gpu-allocator`, `granit-parser` | 0.3.34, 0.3.34, 0.3.34, 0.3.34, 0.2.17, 0.3.4, 0.4.3, 0.14.2, 0.34.1, 0.3.4, 0.28.0, 1.3.0 | Apache-2.0 OR MIT | workspace release binaries |
 | `half`, `hash32`, `hashbrown`, `hashbrown`, `hashbrown`, `heapless`, `heck`, `hermit-abi`, `hex`, `hkdf`, `hmac`, `html5ever` | 2.7.1, 0.3.1, 0.14.5, 0.16.1, 0.17.2, 0.9.4, 0.5.0, 0.5.3, 0.4.3, 0.13.0, 0.13.0, 0.27.0 | Apache-2.0 OR MIT | workspace release binaries |
 | `http`, `httparse`, `hybrid-array`, `idna`, `idna_adapter`, `image`, `image-webp`, `indexmap`, `inout`, `inventory`, `ipnet`, `itertools` | 1.6.0, 1.10.1, 0.4.15, 1.1.0, 1.2.2, 0.25.10, 0.2.4, 2.14.2, 0.2.6, 0.3.27, 2.12.3, 0.11.0 | Apache-2.0 OR MIT | workspace release binaries |
@@ -99,23 +99,18 @@ No third-party source code is copied into the crates. Third-party material that 
 
 New dependencies are added to this table in the commit that integrates them.
 
-## Slint (desktop application)
+## Desktop application (`reforgeon-app`)
 
-The desktop application `reforgeon-app` uses Slint under its **GPL-3.0-only** option, not the royalty-free or the commercial one (ADR-0001). The application is therefore distributed under GPL-3.0; the full text is [`LICENSE-GPL-3.0`](LICENSE-GPL-3.0) and is part of every archive. The versions, the licence choice and the licence families of the Slint stack are in the section "Distributed with the desktop application" below; the release check `check_notices.py` fails while a crate of the release graph is missing from the table above. The own crates stay `MIT OR Apache-2.0`.
+The desktop application is built with GPUI Kit (`gpui-kit` 1.0.0, Apache-2.0). Its crates are in the table above; the release check `check_notices.py` fails while a crate of the release graph is missing from it. The project's own code is `AGPL-3.0-or-later` ([`LICENSE-AGPL-3.0`](LICENSE-AGPL-3.0)).
 
-## Distributed with the desktop application (`reforgeon-app`, EPIC-008)
-
-The desktop application `reforgeon-app` is distributed as a whole under `GPL-3.0-only` (ADR-0001 rule 2, ADR-0010). The command-line crates and the library crates stay `MIT OR Apache-2.0` and do not depend on it.
+## Fonts listed for earlier versions
 
 | Component | Version | Licence | Notes |
 | --- | --- | --- | --- |
-| Slint (`slint`, `slint-build`, `slint-macros`, `i-slint-*`) | 1.19.1 (exact pin) | Used under the **GPL-3.0-only** option of `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | The Royalty-free and commercial options are not used. Corresponding source: this repository. The application shows this notice and the source link in its About view. |
 | Inter (Regular, Medium, SemiBold) | 4.1 | SIL Open Font License 1.1 | Copyright (c) 2016 The Inter Project Authors. Files in `crates/reforgeon-app/ui/fonts/`, licence text in `Inter-LICENSE.txt` there. Source: `https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip` (SHA-256 of the archive `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`); files `extras/ttf/Inter-Regular.ttf` (`40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82`), `Inter-Medium.ttf` (`97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872`), `Inter-SemiBold.ttf` (`78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3`). |
 | Liberation Mono (Regular) | 2.1.5 | SIL Open Font License 1.1 | Copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine; Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation. File `LiberationMono-Regular.ttf` (`f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1`), licence text in `Liberation-LICENSE.txt`. Source: `https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz`, the archive linked from the 2.1.5 release page (SHA-256 `7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0`). |
 
-The fonts are data bundled into the binary, not linked code. They are not modified and are not sold on their own.
-
-Licence families that the Slint window, font, rendering and accessibility stack adds to the normal dependency graph of `reforgeon-app` (355 crates other than the workspace's own, Windows target, `cargo tree -p reforgeon-app -e normal --prefix none | sort -u`): `MIT`, `Apache-2.0` and their combinations (the large majority), `Unicode-3.0` (25), `Zlib` and `Zlib OR ...` combinations, `BSD-3-Clause` and `BSD-2-Clause` (alone or in `OR` expressions), `BSL-1.0` (`clipboard-win`, `error-code`; Windows clipboard), `ISC` (`libloading`), `Unlicense OR MIT`, `CC0-1.0 OR Apache-2.0` (`imgref`) and `0BSD OR MIT OR Apache-2.0` (`adler2`). `deny.toml` allows `GPL-3.0-only` for `reforgeon-app` and the Slint crates only, and carries a reviewed ignore list for six "unmaintained" advisories of crates that only Slint's stack pulls in.
+These font files were bundled by the launcher of earlier versions and are not part of the current source.
 
 ## Bundled fonts
 
@@ -328,65 +323,9 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER
 DEALINGS IN THE FONT SOFTWARE.
 ```
 
-## Test fixtures copied from the engine fork
-
-Four text files in `crates/reforgeon-engine/tests/fixtures/fork-pins/` hold data lines (versions, URLs and SHA-256 values) copied verbatim from the scripts `scripts/portable.ps1`, `scripts/fetch_wgpu.sh`, `scripts/fetch_sdl2.sh` and `scripts/fetch_dxc.sh` of the engine fork at commit `955a125621343c5dfbb08d3e9724fea4d6bfb299`. The drift test of `reforgeon-engine` compares the built-in engine pin with them. Each file says in its header that the fork is MIT licensed, and names the copyright holders. The fork's MIT licence is reproduced here in full, so that its permission notice travels with the copied lines. The fixtures are test data, are not compiled into any binary and are not part of a release archive; this section is in the archive with the rest of this file.
-
-```text
-MIT License
-
-Copyright (c) 2026 Samir Nuri
-Copyright (c) 2026 exoteric33
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ## Downloaded, not distributed
 
-The engine snapshot and its toolchain are downloaded on the user's machine when `reforgeon engine prepare` runs, and every archive is verified by SHA-256 before use (ADR-0005). They are **not** part of any release archive of this project and nothing of them is redistributed: the engine snapshot (the maintained fork of the MIT-licensed C++ recompiler) and nine toolchain archives: llvm-mingw, CMake, Ninja, Python, MinGit, BusyBox, wgpu-native, SDL2 and DXC. Because nothing GPL-2.0 (MinGit, BusyBox) is distributed, no source offer for it is made; the release content check refuses these names by design.
-
-### The engine fork
-
-The engine snapshot is a fork of the native recompiler of the PS2 recompilation tooling, MIT licence, Copyright (c) 2026 Samir Nuri and exoteric33, which is itself built on `ps2-web-recomp` by Samir Nuri (MIT). The fork keeps the original notices and its changes are under the same MIT licence. Third-party material carried in its source tree, as listed in the fork's own `THIRD_PARTY_NOTICES.md` (one section per licence text, to be shipped unchanged with any copy of the fork):
-
-- Play! (BSD 2-clause, Copyright (c) 2006-2026 Jean-Philip Desjardins): the MPEG-2 variable-length code, DCT coefficient and scan tables, and, conservatively, the memory swizzle block tables.
-- `puff.c` of zlib contrib (zlib-style licence, Copyright (C) 2002-2013 Mark Adler): the inflate decoder and its tables, an altered version.
-- ps2sdk (Academic Free License 2.0): behaviour, export numbers and structure layouts of IOP modules, reimplemented from the public source.
-- mymc by Ross Ridge: the memory-card ECC and layout rules; the licence of its repository is to be confirmed.
-- MAME and libchdr (BSD 3-clause, Aaron Giles, MAMEdev and contributors): the CHD v5 layout and LZMA dictionary alignment; the maxcso (ISC) and CISO header formats are cited as format provenance. The BSD 3-clause licence file of libchdr itself reads "Copyright Romain Tisserand" (checked in the libchdr repository on 2026-11-28); the fork's own notice names the MAME holders and does not yet name that holder.
-- Specifications used without copying code: ISO/IEC 13818-2, RFC 1951, RFC 8878, RFC 9639, the LZMA specification, ECMA-119 and ECMA-130.
-
-No GPL code is in the fork. The pinned snapshot is commit `955a125621343c5dfbb08d3e9724fea4d6bfb299` (tag `reforge-base-955a125`); the attribution of the fork is added after that commit and enters the pin with the next pin entry. This project does not distribute the fork either: it is downloaded and verified on the user's machine.
-
-### The nine toolchain archives
-
-Pinned versions, exactly as in `docs/engine/pin-record.md`; licences are the maintainers' reading and are checked in `docs/engine/redistribution-review.md` before anything is packaged.
-
-- llvm-mingw 20260908 (LLVM licence with exceptions; some bundled parts are LGPL or GPL).
-- CMake 4.4.4 (BSD 3-clause).
-- Ninja 1.13.2 (Apache-2.0).
-- Python 3.13.16, embeddable package (Python Software Foundation licence).
-- MinGit 2.56.0.2 (GPL-2.0).
-- BusyBox for Windows FRP-6075 (GPL-2.0).
-- wgpu-native v29.0.1.1 (MIT or Apache-2.0).
-- SDL2 2.32.10 (zlib licence).
-- DirectX Shader Compiler v1.9.2609 (the `LICENSE.TXT` of its repository is the LLVM Release License of the University of Illinois/NCSA; the release package is said to carry Microsoft's own terms in `LICENSE-MS.txt`, which is not confirmed here).
+Nothing is downloaded on the user's machine to build a game: the recompilation engine is part of `reforgeon-player`, which the release ships (ADR-0022). Releases published before 2026-12-22 downloaded an external engine and its toolchain; the notices file of each of those releases lists them.
 
 ## Installer runtime (Inno Setup)
 

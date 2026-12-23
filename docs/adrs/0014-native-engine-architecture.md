@@ -13,6 +13,8 @@
 
 **Accepted** on 2026-11-28 (maintainer, planning interview), with one change to section 7: the engine is imported as **one import commit** that credits every author and links to the fork's history (option C of decision 2 in `docs/plans/026-decisions.md`). No history is rewritten, so no exception to linear history is needed and decision 3 does not apply.
 
+**Superseded for the PlayStation 2 runtime** on 2026-12-22: the runtime is the project's own Rust engine, not an import of the C++ engine ([ADR-0015, amendment](0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)).
+
 **Still Proposed:** publishing engine snapshots from this repository (decision 4), prebuilt engine libraries (decision 9) and freezing or archiving the fork (decision 10). Each is decided before its own step.
 
 **Deciders:** the maintainers.
@@ -24,7 +26,7 @@ When accepted, this ADR supersedes only these parts:
 | [ADR-0002](0002-engine-as-external-process.md) | "Fork" in decision 6, and the rejection of engine source code in the workspace. Linking engine code into a launcher crate stays forbidden | The child process, the project-owned contract, no engine user interface or self-update, replaceability, and the limits of decision 7, including those not built yet |
 | [ADR-0003](0003-engine-fork-in-cpp.md) | Decision 1 (separate repository) from the import, decision 5 (synchronisation) once the fork is frozen, and the consequence that keeps fork code out of the project's source tree | The C++ exception, **attribution before any distribution**, upstream contributions only with approval (decision 6), the audit of each pin, and no per-game logic in universal code. Decision 3 (MIT) applies until the switch in ADR-0013 |
 | [ADR-0005](0005-toolchain-distribution.md) | Nothing. The pinned snapshot may come from a release of this repository | All of it, including the open decision on an offline installer |
-| [ADR-0006](0006-unsafe-policy.md) | Nothing. Its Proposed part must be accepted before any Rust crate in the runtime contains `unsafe` | All of it, including `forbid(unsafe_code)` in the crates it names. [ADR-0010](0010-slint-generated-unsafe.md) remains the exception for the app |
+| [ADR-0006](0006-unsafe-policy.md) | Nothing. Its Proposed part must be accepted before any Rust crate in the runtime contains `unsafe` | All of it, including `forbid(unsafe_code)` in the crates it names. The app exception recorded at that time ended with [ADR-0020](0020-launcher-ui-in-gpui-kit.md) |
 | [ADR-0008](0008-runtime-reference-architecture.md) | Nothing. It keeps describing the runtime | The evidence classes, including what is unmeasured |
 
 Gate G1 to G8 in `docs/architecture/overview.md` still applies to a new engine. Importing the existing engine does not pass it. Replacing a single module uses the parity rule in section 8.
@@ -162,7 +164,7 @@ Section 2 compares the main routes. A submodule keeps engine review in a separat
 ## References
 
 - [ADR-0013](0013-gpl-licence-and-native-engine.md) and [EPIC-026](../plans/026-native-engine.md)
-- ADR-0002, 0003, 0005, 0006, 0008, 0010 and 0012
+- ADR-0002, 0003, 0005, 0006, 0008 and 0012
 - `docs/engine/pin-record.md`, `docs/engine/upstream-sync.md` and `docs/engine/redistribution-review.md`
 - [Archiving repositories](https://docs.github.com/en/repositories/archiving-a-github-repository/archiving-repositories)
 - [`gh release create`](https://cli.github.com/manual/gh_release_create)

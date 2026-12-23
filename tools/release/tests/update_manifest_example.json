@@ -12,7 +12,7 @@
       "size": 100
     },
     {
-      "name": "LICENSE-GPL-3.0",
+      "name": "LICENSE-AGPL-3.0",
       "sha256": "79de1a0ba48c2b90bb45acdae8a386b89f671eb58cbde30db31b4ce2e2598a95",
       "size": 101
     },
@@ -55,6 +55,11 @@
       "name": "reforgeon-app.exe",
       "sha256": "e68d4e29c6856770718e6e9eece03abfb9b7afcccdd339ffb9dd44d3577fa17c",
       "size": 109
+    },
+    {
+      "name": "reforgeon-player.exe",
+      "sha256": "9f2c4a1d7b3e5806c1a94d2f6e8b0357a2c4e6f8091b3d5e7f9a1c3b5d7e9f02",
+      "size": 111
     },
     {
       "name": "reforgeon.exe",

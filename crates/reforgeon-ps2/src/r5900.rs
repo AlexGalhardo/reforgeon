@@ -201,6 +201,16 @@ pub enum Instr {
 	Mtsa {
 		rs: u8,
 	},
+	/// `MTSAB`: byte shift amount for `QFSRV`.
+	Mtsab {
+		rs: u8,
+		imm: u16,
+	},
+	/// `MTSAH`: halfword shift amount for `QFSRV`.
+	Mtsah {
+		rs: u8,
+		imm: u16,
+	},
 	// Immediate ALU
 	Addi {
 		rt: u8,
@@ -557,7 +567,7 @@ impl Instr {
 				| Self::Bltzal { .. }
 				| Self::Bgezal { .. }
 				| Self::Bc1 { .. }
-		)
+		) || matches!(self, Self::Cop2Op { raw } if (raw >> 21) & 0x1F == 0x08) // BC2x
 	}
 
 	/// True when this instruction terminates a basic block unconditionally (`JR $ra`, `J`, etc.).
@@ -645,13 +655,8 @@ pub const fn decode(word: u32) -> Instr {
 			0x03 => Instr::Bgezl { rs, offset: imm_s },
 			0x10 => Instr::Bltzal { rs, offset: imm_s },
 			0x11 => Instr::Bgezal { rs, offset: imm_s },
-			0x18 | 0x19 => Instr::Mmi {
-				funct: rt,
-				sub: sa,
-				rd,
-				rs,
-				rt,
-			},
+			0x18 => Instr::Mtsab { rs, imm: imm_u },
+			0x19 => Instr::Mtsah { rs, imm: imm_u },
 			_ => Instr::Unknown { raw: word },
 		},
 		0x02 => Instr::J { target },

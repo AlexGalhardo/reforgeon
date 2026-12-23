@@ -12,6 +12,8 @@
 
 Accepted on 2026-11-28. The maintainers approved this decision.
 
+**Note of 2026-12-22:** the fork is no longer the PlayStation 2 runtime ([ADR-0015, amendment](0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)). Whether it is kept, frozen or archived is not decided.
+
 **Deciders:** the maintainers.
 
 ## Context

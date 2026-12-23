@@ -63,15 +63,15 @@ fn version_json_is_one_document_with_schema_versions() {
 	assert_eq!(doc["schema_version"], 1);
 	assert_eq!(doc["ok"], true);
 	assert_eq!(doc["data"]["version"], env!("CARGO_PKG_VERSION"));
-	for key in [
-		"library",
-		"identity",
-		"analysis",
-		"build_manifest",
-		"compat_report",
-		"event",
+	for (key, version) in [
+		("library", 1),
+		("identity", 1),
+		("analysis", 1),
+		("build_manifest", 2),
+		("compat_report", 2),
+		("event", 1),
 	] {
-		assert_eq!(doc["data"]["schemas"][key], 1, "{key}");
+		assert_eq!(doc["data"]["schemas"][key], version, "{key}");
 	}
 }
 
@@ -314,7 +314,7 @@ fn an_invalid_offline_environment_value_is_rejected_even_with_the_flag() {
 #[test]
 fn the_flag_wins_over_a_valid_offline_environment_value() {
 	let work = tempfile::tempdir().unwrap();
-	let key = "network.allow_toolchain_download";
+	let key = "network.allow_patch_lookup";
 	let set = reforgeon_in(
 		work.path(),
 		&["--data-dir", "d", "config", "set", key, "true"],
@@ -352,7 +352,7 @@ fn offline_source(args: &[&str], env: &[(&str, &str)]) -> (String, String) {
 		"d",
 		"config",
 		"get",
-		"network.allow_toolchain_download",
+		"network.allow_patch_lookup",
 	]);
 	let out = reforgeon_in(work.path(), &full, env);
 	assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));

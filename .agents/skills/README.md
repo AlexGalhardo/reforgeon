@@ -8,7 +8,7 @@ Reusable procedures for agents working on this repository. Each skill is `<name>
 | --- | --- |
 | `rust-best-practices` | **Mandatory (BeautifulRust, MIT):** idiomatic, robust, maintainable Rust guidelines & 6 reference digests; load at session start and apply continuously |
 | `rust-review` | **Mandatory (BeautifulRust, MIT):** structured Rust code/diff review with cited rules and concrete fixes; load at session start and run before every hand-off |
-| `rust-port` | **(BeautifulRust, MIT):** port C/C++/Python/Go/JS to idiomatic Rust with test parity (subject to ADR-0001 / ADR-0013 provenance rules) |
+| `rust-port` | **(BeautifulRust, MIT):** port C/C++/Python/Go/JS to idiomatic Rust with test parity (subject to the provenance rule of ADR-0021) |
 | `epic-loop` | Senior loop for one epic, task by task, to a verified hand-off |
 | `orchestrator-loop` | Dispatch, review, integration and checkpoint loop of the orchestrator |
 | `integrate-agent-work` | Verify and integrate an approved branch with linear history |
@@ -18,6 +18,7 @@ Reusable procedures for agents working on this repository. Each skill is `<name>
 | `ci-preflight` | Run locally what CI will run |
 | `dependency-review` | Check a dependency change against the allow-list and licensing |
 | `compatibility-testing` | Local compatibility level assessment with evidence |
+| `ps2-bringup` | Find why a title stops in `reforgeon-ps2`, fix it and prove the fix |
 | `reverse-engineering` | Headless Ghidra analysis with metadata-only outputs |
 
 ## Planned (not yet written)
@@ -31,7 +32,7 @@ Reusable procedures for agents working on this repository. Each skill is `<name>
 | `compiler-correctness` | Verify instruction semantics and translation correctness |
 | `differential-testing` | Compare state against an authorised oracle |
 | `cpp-interop` | Work on the engine fork or an approved FFI boundary |
-| `slint-development` | Build Slint components from the design system |
+| `gpui-kit-development` | Build GPUI Kit components from the design system |
 | `figcraft-design` | Produce and export designs and tokens with FigCraft |
 | `security-review` | Threat-model and audit parsers, plugins and downloads |
 | `performance-profiling` | Measure and profile against the performance budget |

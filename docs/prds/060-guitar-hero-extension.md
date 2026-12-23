@@ -16,7 +16,7 @@ Guitar Hero III is SLUS-21672 in its NTSC-U edition. Today's custom-song workflo
 
 - Level C6 for the title through the core (EPIC-015 resolves the stall).
 - The mod mechanisms of PRD 050 (data-file replacement, memory patches, later function hooks).
-- Licence rule: projects under GPL or AGPL are not copied into the permissively licensed crates; calling their tools as external programs is acceptable (see ADR-0001).
+- Licence rule: code of projects under GPL or AGPL is not copied into the project's crates; calling their tools as external programs is acceptable (see ADR-0021).
 
 ## Out of scope
 

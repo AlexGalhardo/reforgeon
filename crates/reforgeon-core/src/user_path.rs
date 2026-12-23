@@ -228,13 +228,46 @@ fn is_nt_namespace(path: &Path) -> bool {
 	first == "??" || first == "?"
 }
 
+/// The path screening for a folder the user names (`paths.output_dir`). What must pass it is a
+/// new folder inside, so the root of a drive, which names no file, is accepted. Two rules are
+/// added on Windows: a verbatim drive path (`\\?\C:\x`) is refused even though it names a local
+/// drive, because only a plain drive path is taken as typed, and no folder of the path may have
+/// a device name. The result is the absolute path.
+pub(crate) fn screen_folder(raw: &Path) -> Result<PathBuf, ()> {
+	if raw.as_os_str().is_empty() {
+		return Err(());
+	}
+	let screened = screen_user_path(raw, PathUse::Create).or_else(|_| {
+		let inside = screen_user_path(&raw.join("x"), PathUse::Create).map_err(|_| ())?;
+		match inside.parent() {
+			Some(root) if root.parent().is_none() => Ok(root.to_path_buf()),
+			_ => Err(()),
+		}
+	})?;
+	#[cfg(windows)]
+	{
+		use std::path::{Component, Prefix};
+		for component in screened.components() {
+			let refused = match component {
+				Component::Prefix(prefix) => matches!(prefix.kind(), Prefix::VerbatimDisk(_)),
+				Component::Normal(name) => is_device_name(&name.to_string_lossy()),
+				_ => false,
+			};
+			if refused {
+				return Err(());
+			}
+		}
+	}
+	Ok(screened)
+}
+
 /// True for the Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`,
 /// `CLOCK$`, `COM0`-`COM9`, `LPT0`-`LPT9`, including the superscript digits Windows also
 /// treats as devices), whatever the extension and whatever trailing dots or spaces follow the
 /// stem. This is the one device-name table of reforgeon-core: the patch name rule uses it, and
 /// saves and mods shall use it too instead of a copy of their own. It mirrors
-/// `is_windows_device_name` in reforgeon-engine and `is_reserved_device_name` in reforgeon-disc
-/// (the crates share no code); all are checked against one fixed table.
+/// `is_reserved_device_name` in reforgeon-disc (the crates share no code); both are checked
+/// against one fixed table.
 pub(crate) fn is_device_name(component: &str) -> bool {
 	let stem = component
 		.split('.')
@@ -261,8 +294,7 @@ pub(crate) fn is_device_name(component: &str) -> bool {
 mod tests {
 	use super::*;
 
-	/// Keep byte-identical with the same table in reforgeon-engine `prepare.rs` and
-	/// reforgeon-disc `iso9660.rs`.
+	/// Keep byte-identical with the same table in reforgeon-disc `iso9660.rs`.
 	const DEVICE_NAME_TABLE: &[(&str, bool)] = &[
 		("CON", true),
 		("con", true),

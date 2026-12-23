@@ -178,13 +178,13 @@ fn a_changed_default_range_or_choice_is_detected() {
 	for (from, to) in [
 		("| `\"auto\"` |", "| `\"dx12\"` |"),
 		("integer, 1 to 8", "integer, 1 to 9"),
-		("integer, 0 to 256", "integer, 0 to 255"),
+		("integer, 50 to 300", "integer, 50 to 299"),
 		("`light`, `dark`, `high-contrast`", "`light`, `dark`"),
 		(
-			"| `false` | global and per game | Allow",
-			"| `true` | global and per game | Allow",
+			"| `false` | global and per game | Allow an online",
+			"| `true` | global and per game | Allow an online",
 		),
-		("| `0` | global |", "| `1` | global |"),
+		("| `\"en\"` | global |", "| `\"fr\"` | global |"),
 		("global and per game | Graphics", "global | Graphics"),
 	] {
 		assert!(
@@ -200,14 +200,14 @@ fn a_changed_default_range_or_choice_is_detected() {
 }
 
 #[test]
-fn a_commit_default_that_differs_from_the_document_is_detected() {
+fn a_default_that_differs_from_the_document_is_detected() {
 	let doc = read_doc().unwrap_or_else(|e| panic!("{e}"));
 	let mut keys = registry();
-	let commit = keys
+	let theme = keys
 		.iter_mut()
-		.find(|k| k.name == "engine.commit")
-		.expect("engine.commit");
-	commit.default = Value::String("0".repeat(40));
+		.find(|k| k.name == "ui.theme")
+		.expect("ui.theme");
+	theme.default = Value::String("light".to_owned());
 	assert!(compare(&doc, &keys).is_err());
 }
 

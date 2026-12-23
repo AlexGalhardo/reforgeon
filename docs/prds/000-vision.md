@@ -3,7 +3,7 @@
 ## Summary
 
 - REFORGEON (the official name chosen by the maintainer on 2026-11-28; the project was called PS2-REFORGE before) is planned as a desktop platform that turns a PlayStation 2 disc image the user owns into a native PC program on the user's machine, and manages those programs.
-- It is planned in Rust with a Slint GUI; recompilation is done by an external engine behind a contract owned by the project.
+- It is written in Rust with a GPUI Kit launcher (ADR-0020); PlayStation 2 recompilation and runtime are the project's own Rust engine (ADR-0015, amendment of 2026-12-22).
 - It is not a faster emulator: the research shows that every generic recompiler still emulates the GS, vector units, IOP and SPU2. The value is a per-game native build, modding and extensions, and honest compatibility reports.
 - The MVP is five milestones (M1 to M5) in Phase 1 and Phase 2; the exit criterion of Phase 1 is any test-set title at level C6 through the project's CLI.
 - The project distributes no disc image, BIOS, game asset, generated code or recompiled binary.
@@ -17,7 +17,7 @@
 - **Targets.** Windows, then Linux and macOS, each proven by a real test. Android is a build target: the desktop launcher exports a package for the user's own device (ADR-0018). The non-goal "handhelds" below now means only that the launcher itself does not run on a handheld or phone.
 - **Milestones.** The sections "MVP milestones" and "Phases" below describe the previous plan and are superseded by the milestones M-A to M-G of ADR-0015 and by `docs/plans/00-roadmap.md`. M-A replaces M1 as the first exit criterion: one PlayStation 2 title built through the launcher's simple flow and played by the maintainer with a controller for 15 minutes on Windows.
 - **Deferred.** Mods (M5), the rhythm-title extension (Phase 7), the MCP server and accessibility and localisation work are deferred until M-A is done. Their requirements stay in this PRD set with their identifiers.
-- **Licence.** The maintainers accepted the move to GPL-3.0-or-later (ADR-0013); it has not taken effect.
+- **Licence.** The project is `AGPL-3.0-or-later` (ADR-0021).
 
 ## Vision
 

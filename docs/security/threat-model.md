@@ -1,5 +1,7 @@
 # Threat model
 
+> **Note of 2026-12-22:** the external engine and its toolchain download were removed (ADR-0021, ADR-0022). The threats and limits about preparing and running them no longer apply.
+
 ## Summary
 
 - Every disc, imported file, mod, patch, plugin, downloaded archive and generated executable is untrusted. The platform runs on the user's own machine for the user's own discs; the main risks are hostile or corrupt inputs, supply chain, and native code derived from an untrusted disc.

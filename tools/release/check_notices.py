@@ -7,7 +7,7 @@ Every third-party crate in the normal-dependency graph of the release binaries
 must appear in the table of THIRD_PARTY_NOTICES.md (or in a grouped row whose
 version cell says "see `Cargo.lock`") with the licence expression of the
 `cargo metadata` output, and that expression must be satisfiable with the
-licences of deny.toml plus the Slint exception. Exit 0 on pass, 1 on findings,
+licences of deny.toml. Exit 0 on pass, 1 on findings,
 2 on a usage or input error.
 """
 
@@ -21,8 +21,6 @@ import tomllib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent
 DEFAULT_ROOTS = ("reforgeon-cli", "reforgeon-app")
-SLINT_CRATE_RE = re.compile(r"^(slint|slint-.*|i-slint-.*)$")
-SLINT_ALLOWED = {"GPL-3.0-only"}
 GROUPED = "see `cargo.lock`"
 
 
@@ -204,8 +202,6 @@ def check(meta, roots, notices_text, deny_path, require_sections=False):
 			findings.append(f"{name} {version}: no licence expression in cargo metadata")
 			continue
 		ok = set(allowed) | exceptions.get(name, set())
-		if SLINT_CRATE_RE.match(name):
-			ok |= SLINT_ALLOWED
 		try:
 			# Normalised first: older crates write `MIT/Apache-2.0`, which is an OR.
 			if not satisfiable(norm_license(lic), ok):
@@ -214,8 +210,7 @@ def check(meta, roots, notices_text, deny_path, require_sections=False):
 			findings.append(f"{name} {version}: cannot parse licence '{lic}': {err}")
 		entries = by_name.get(name)
 		if not entries:
-			hint = " (Slint, GPL-3.0-only option, ADR-0001: add a row with the licence of cargo metadata)" if SLINT_CRATE_RE.match(name) else ""
-			findings.append(f"{name} {version}: missing from THIRD_PARTY_NOTICES.md{hint}")
+			findings.append(f"{name} {version}: missing from THIRD_PARTY_NOTICES.md")
 			continue
 		match = [e for e in entries if e[0] is None or base_version(e[0]) == base_version(version)]
 		if not match:

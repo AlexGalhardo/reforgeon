@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use reforgeon_engine::Engine;
-
 use crate::process::{ProcessOps, SystemProcessOps};
 use crate::recovery::{InterruptedJob, recover_jobs};
 
@@ -16,7 +14,7 @@ use crate::bus::{EventBus, Subscription};
 use crate::error::{CoreError, ErrorCode, HasErrorCode};
 use crate::layout::DataDirLayout;
 use crate::library::LibraryStore;
-use crate::locks::DEFAULT_LOCK_TIMEOUT;
+use crate::locks::{DEFAULT_LOCK_TIMEOUT, LockManager};
 use crate::recovery::RecoveryOutcome;
 use crate::scheduler::Scheduler;
 use crate::settings::SettingsStore;
@@ -51,58 +49,40 @@ pub(crate) struct Services {
 	pub(crate) layout: DataDirLayout,
 	pub(crate) library: LibraryStore,
 	pub(crate) settings: SettingsStore,
-	/// An engine supplied by the caller; without one the pinned engine is resolved on use.
-	pub(crate) engine: Option<Arc<dyn Engine>>,
 	/// How long a job waits for a lock another job or process holds.
 	pub(crate) lock_timeout: Duration,
 	/// The size rules for a memory card (D-7).
 	pub(crate) card_policy: crate::saves::CardPolicy,
-	#[cfg(feature = "test-support")]
-	pub(crate) chd_hook: Option<crate::build::ChdHook>,
 	/// Test seam of the saves operations.
 	#[cfg(feature = "test-support")]
 	pub(crate) saves_faults: Option<crate::saves::HookedOps>,
 }
 
+impl Services {
+	pub(crate) fn lock_manager(&self) -> LockManager {
+		LockManager::new(&self.layout).with_timeout(self.lock_timeout)
+	}
+}
+
 /// What a caller may replace when it opens a [`Core`]; the default is the real behaviour.
 #[derive(Default)]
 pub struct CoreDeps {
-	/// The engine to use instead of the one the release pins (tests, other front ends).
-	pub engine: Option<Arc<dyn Engine>>,
 	/// Lock wait of jobs; the default is [`crate::DEFAULT_LOCK_TIMEOUT`].
 	pub lock_timeout: Option<Duration>,
 	/// The memory-card size rules; the default checks only the structure and a 64 MiB cap.
 	pub card_policy: Option<crate::saves::CardPolicy>,
 	/// The operating-system process calls of crash recovery; the default is the real ones.
 	pub processes: Option<Arc<dyn ProcessOps>>,
-	/// Test seam: called while a CHD is staged, see [`crate::ChdStage`].
-	#[cfg(feature = "test-support")]
-	pub chd_hook: Option<crate::ChdHook>,
 	/// Test seam: faults injected into the saves operations, see [`crate::SavesFaults`].
 	#[cfg(feature = "test-support")]
 	pub saves_faults: Option<std::sync::Arc<dyn crate::SavesFaults>>,
 }
 
 impl CoreDeps {
-	/// Uses `engine` instead of the pinned engine.
-	#[must_use]
-	pub fn with_engine(mut self, engine: Arc<dyn Engine>) -> Self {
-		self.engine = Some(engine);
-		self
-	}
-
 	/// Uses `processes` for the start-up recovery of orphaned jobs.
 	#[must_use]
 	pub fn with_processes(mut self, processes: Arc<dyn ProcessOps>) -> Self {
 		self.processes = Some(processes);
-		self
-	}
-
-	/// Calls `hook` at the points of [`crate::ChdStage`] while a build stages a CHD.
-	#[cfg(feature = "test-support")]
-	#[must_use]
-	pub fn with_chd_hook(mut self, hook: crate::ChdHook) -> Self {
-		self.chd_hook = Some(hook);
 		self
 	}
 
@@ -229,7 +209,6 @@ impl Core {
 			Err(e) => return Err(e),
 		};
 		let interrupted_jobs = recover_jobs(&layout, processes.as_ref(), &library);
-		crate::runtime_settings::remove_orphans(&layout);
 		Ok(Self::assemble(
 			layout,
 			settings,
@@ -314,11 +293,8 @@ impl Core {
 				layout,
 				library,
 				settings,
-				engine: deps.engine,
 				lock_timeout,
 				card_policy: deps.card_policy.unwrap_or_default(),
-				#[cfg(feature = "test-support")]
-				chd_hook: deps.chd_hook,
 				#[cfg(feature = "test-support")]
 				saves_faults: deps.saves_faults.map(crate::saves::HookedOps),
 			}),

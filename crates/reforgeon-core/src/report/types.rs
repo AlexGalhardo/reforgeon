@@ -7,7 +7,7 @@ use crate::build::ManifestEngine;
 use crate::compat::CompatLevel;
 
 /// `schema_version` of `compat-report.json`.
-pub const REPORT_SCHEMA_VERSION: u32 = 1;
+pub const REPORT_SCHEMA_VERSION: u32 = 2;
 
 /// How a level was established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,9 +217,9 @@ pub(crate) fn sample_report() -> CompatReport {
 		},
 		build_id: "bld-20261128T120000Z-a1b2c3d4".into(),
 		engine: ManifestEngine {
-			kind: "native-recomp".into(),
-			commit: "a".repeat(40),
-			toolchain_manifest_sha256: "b".repeat(64),
+			kind: "reforgeon-ps2".into(),
+			version: "0.0.0".into(),
+			player_sha256: "b".repeat(64),
 		},
 		level: CompatLevel::new(3).unwrap(),
 		levels: vec![LevelRecord {
@@ -281,7 +281,7 @@ mod tests {
 		.to_vec();
 		expected.sort();
 		assert_eq!(keys(&value), expected);
-		assert_eq!(value["schema_version"], 1);
+		assert_eq!(value["schema_version"], 2);
 		assert_eq!(value["level"], "C3");
 		assert_eq!(value["levels"][0]["level"], "C3");
 		assert_eq!(
