@@ -7,8 +7,9 @@ use crate::dmac::{DmaTargets, DmacState};
 use crate::elf::ElfImage;
 use crate::events::{EventState, STATUS_EIE, STATUS_IE};
 use crate::gs::GsState;
+use crate::icache::DecodeCache;
 use crate::idle::MAX_BACK_EDGE;
-use crate::r5900::{Instr, decode};
+use crate::r5900::Instr;
 use crate::sif::SifState;
 use crate::vif::Vif1State;
 use crate::vu::Vu1State;
@@ -924,6 +925,8 @@ pub struct EeState {
 	pub gs: GsState,
 	pub sif: SifState,
 	pub events: EventState,
+	/// Decoded instructions of the code that runs; holds no guest state.
+	pub(crate) decoded: DecodeCache,
 }
 
 impl Default for EeState {
@@ -970,6 +973,7 @@ impl EeState {
 			gs: GsState::default(),
 			sif: SifState::new(),
 			events: EventState::default(),
+			decoded: DecodeCache::new(),
 		};
 		ee.set_gpr_u32(29, 0x01FF_FFF0); // default $sp near top of 32 MiB EE RAM
 		ee
@@ -1381,7 +1385,8 @@ impl EeState {
 	#[inline]
 	fn step_instruction(&mut self) -> StepOutcome {
 		let pc = self.pc;
-		let instr = decode(self.fetch(pc));
+		let word = self.fetch(pc);
+		let instr = self.decoded.decode(pc, word);
 		self.cycles = self.cycles.saturating_add(1);
 		self.executed_instructions += 1;
 		let next_pc = pc.wrapping_add(4);
@@ -2564,7 +2569,8 @@ impl EeState {
 	}
 
 	fn exec_delay_slot(&mut self, slot_pc: u32) {
-		let instr = decode(self.fetch(slot_pc));
+		let word = self.fetch(slot_pc);
+		let instr = self.decoded.decode(slot_pc, word);
 		self.cycles = self.cycles.saturating_add(1);
 		self.executed_instructions += 1;
 		let _ = self.execute_one(instr, slot_pc, slot_pc.wrapping_add(4));
