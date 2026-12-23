@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-21
+## [0.8.0] - 2026-12-22
 
 ### Added
 
@@ -40,6 +40,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **disc:** Expose ISO 9660 locate_file LSN and bounded read_sectors API ([3c1409f](https://github.com/AlexGalhardo/reforgeon/commit/3c1409f1c0ed648c54b1272544d1e9f15c2dd907))
 - **ps2:** Add full MMI0-MMI3/UCAB, EE timers, SetAlarm, DMAC5 SIF0 REND and CDVD LSN reads ([a83e7bc](https://github.com/AlexGalhardo/reforgeon/commit/a83e7bc67b6690524d67bf9ac7719d55ce31f474))
 - **ps2:** Cycle-timed events, priority scheduler, VU0 macro mode and IOP replies ([34949a7](https://github.com/AlexGalhardo/reforgeon/commit/34949a7ac78b2df77202c70e1eb83a45508f98c5))
+- **tools:** Group PS2 titles by where their boot stops ([578191a](https://github.com/AlexGalhardo/reforgeon/commit/578191a074c60469214b69636a2d8244e3552769))
+- **app:** Build a game by packaging the prebuilt player, with no compiler ([e95d252](https://github.com/AlexGalhardo/reforgeon/commit/e95d25235e8a391541a1451450cbefe95f53cf3f))
+- **ps2:** Print program messages and library versions in the boot tracer ([3e233f8](https://github.com/AlexGalhardo/reforgeon/commit/3e233f80b4752d0bdffa30e865d3bf34a2dfc718))
+- Remove the external engine and build games with the prebuilt player ([0c86a8e](https://github.com/AlexGalhardo/reforgeon/commit/0c86a8e6cddd8aa5da8f26301ef0c42ccb6cc430))
 
 ### Changed
 
@@ -128,6 +132,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **ps2:** Add SDD-060 clean-room PS2 engine architecture and AI agent guide ([ea7c3bc](https://github.com/AlexGalhardo/reforgeon/commit/ea7c3bc1eaf0eda9d7ba00c04098595b54618e01))
 - Add STATUS.md with the PS2 bring-up state and next steps ([c7eac9e](https://github.com/AlexGalhardo/reforgeon/commit/c7eac9e0aa9a8cf899e333f96b9ea19a9d6994d3))
 - **ps2:** Keep the syscall path out of the interpreter frame and add a boot benchmark ([bca40f6](https://github.com/AlexGalhardo/reforgeon/commit/bca40f69fb8b9dab56a4bc9708c7d4d7e0ff92a3))
+- **release:** Title release PRs vX.Y.Z and describe them with the linked-commit changelog ([d928c8d](https://github.com/AlexGalhardo/reforgeon/commit/d928c8d47a6f2a4850310cda24af44a2f962a439))
+- **agents:** Record the parallel PS2 bring-up workflow and agent models ([0c80abb](https://github.com/AlexGalhardo/reforgeon/commit/0c80abb0cf9d8a4446e15b2182ad8d997195f4c6))
+- Move the PS2 runtime to the Rust engine and the launcher UI to GPUI Kit ([18ceebc](https://github.com/AlexGalhardo/reforgeon/commit/18ceebcd651c91d9752433464c4a5869b2b5a5e5))
+- **license:** Relicense the project under AGPL-3.0-or-later ([3bec2ec](https://github.com/AlexGalhardo/reforgeon/commit/3bec2ec644029cb7bf95bbb5ec3ae74791a495d4))
+- **agents:** Allow C++ projects as reference only and point the UI agents at GPUI Kit ([1c34047](https://github.com/AlexGalhardo/reforgeon/commit/1c34047ccfb720065fe0a219e1de195e3b5f5205))
+- **app:** Let the game window be the second program that draws ([0d24e80](https://github.com/AlexGalhardo/reforgeon/commit/0d24e8038c816b90911fe05c9173ee65a5a611f0))
+- **ps2:** Measure what reaches the picture per title ([6658c4f](https://github.com/AlexGalhardo/reforgeon/commit/6658c4f323b793ea1a7dfb2011e2fedf3923ce78))
+- **release:** Ship reforgeon-player with the launcher ([32a6052](https://github.com/AlexGalhardo/reforgeon/commit/32a6052dad9f107b5e0b95045bad09a2de754954))
+- Replace the old UI toolkit with GPUI Kit, state AGPL-3.0 and record the prebuilt player ([c6452ea](https://github.com/AlexGalhardo/reforgeon/commit/c6452eab348bcf9033975e47882e4ad211d323d7))
+- **ps2:** State the reference rule and the prebuilt player in SDD-060 ([a38fb91](https://github.com/AlexGalhardo/reforgeon/commit/a38fb9167b8a2b57bb7019d8eb17906af11600c5))
+- Update STATUS.md for the end of the session ([d037d2b](https://github.com/AlexGalhardo/reforgeon/commit/d037d2b894ee820a8205f230c3f5d9cc8886c3af))
+- Record the licence check in STATUS.md ([62b5371](https://github.com/AlexGalhardo/reforgeon/commit/62b5371df477308816faa30af65caa8b87e88882))
+- **ps2:** Skip guest busy-wait loops up to the next event that can end them ([38338e9](https://github.com/AlexGalhardo/reforgeon/commit/38338e93fb2d5bc936ff31a30b2a6f3d1b7fa3e7))
+- **core:** Keep the migration marker tests that do not depend on an engine ([af01a9b](https://github.com/AlexGalhardo/reforgeon/commit/af01a9b707d9c75e1fbea9abeeb19a29b2f25346))
+- Confirm the prebuilt player and state that there are no patch releases ([eae07e7](https://github.com/AlexGalhardo/reforgeon/commit/eae07e76fc3fa3e88b23f3f5bbdbfada880a82f4))
+- **agents:** Point the compiler and runtime seniors at reforgeon-ps2 ([af11d41](https://github.com/AlexGalhardo/reforgeon/commit/af11d41b3af56ba66669d46b29269ec5f4bfdc06))
 
 ### Fixed
 
@@ -160,6 +180,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **design:** Use Reforgeon placeholder path in FigCraft script ([138b1b3](https://github.com/AlexGalhardo/reforgeon/commit/138b1b3f7a2e1f21777d91c45cfbca854d878580))
 - **ps2:** Report frame spikes only for long stalls or consecutive hitches ([2bcfc15](https://github.com/AlexGalhardo/reforgeon/commit/2bcfc156e1fe734262e24e8edcab77d49fdd4b4b))
 - **ps2:** Answer the library version check and FILEIO 3.x asynchronous results ([cca2894](https://github.com/AlexGalhardo/reforgeon/commit/cca2894250119e680561b4f974b79e67987bdaca))
+- **ps2:** Answer CDVD file search, error and ready calls and reuse low descriptors ([076a017](https://github.com/AlexGalhardo/reforgeon/commit/076a017ea44d179f1a7d3f2e14cb4970692350e2))
+- **ps2:** Start programs with interrupts enabled and report thread stacks ([55b4207](https://github.com/AlexGalhardo/reforgeon/commit/55b4207019f7e2ece42d6994bb76c4bedf90a971))
+- **tools:** Bound the PS2 triage by time instead of 600 guest frames ([1cd8f14](https://github.com/AlexGalhardo/reforgeon/commit/1cd8f14d5275e4d5719154ff9e5ca6911cbe2be9))
+- **ps2:** Send only the two DMA tag words to the VIFs under tag transfer ([bc4a67c](https://github.com/AlexGalhardo/reforgeon/commit/bc4a67cf4b98474d0d7997b6d8ba34d4d28d3313))
+- **ps2:** Load palettes from their CSM1 rectangle into a CLUT buffer ([63caee5](https://github.com/AlexGalhardo/reforgeon/commit/63caee5b8fa0d878963f95236f4d92f5c2d02e28))
+- **ps2:** Honour AFAIL when a pixel fails the alpha test ([0adfaf0](https://github.com/AlexGalhardo/reforgeon/commit/0adfaf07043c33383f6d169bb27585ced9615220))
+- **ps2:** Pass file results through the pointer of asynchronous FILEIO calls ([5a1d8af](https://github.com/AlexGalhardo/reforgeon/commit/5a1d8af8f80b944a293b8c4380001f8d91e8ef52))
+- **ps2:** Report the IOP module releases that libdbc, libpad and libmc require ([0ebc904](https://github.com/AlexGalhardo/reforgeon/commit/0ebc904951cf6557742212114aa42b5cec5d65ea))
+- **ps2:** Answer the second disk ready server with complete ([42d6534](https://github.com/AlexGalhardo/reforgeon/commit/42d6534c9b21e7c7af75d4e71fa51f2617c7e0a1))
 
 ## [0.7.0] - 2026-11-29
 
