@@ -343,7 +343,10 @@ impl EeState {
 		if channel == 5 {
 			// SIF0 carries the IOP's replies, one packet per interrupt.
 			let callbacks = std::mem::take(&mut self.sif.pending_callbacks);
-			while self.sif.deliver_sif0_reply(&mut self.ram) {
+			// A handler may send the next request. Its reply raises the channel again: serving it
+			// here would never return for a program that streams from its handlers.
+			for _ in 0..self.sif.sif0_replies() {
+				self.sif.deliver_sif0_reply(&mut self.ram);
 				self.run_dmac_handlers(channel, &handlers);
 			}
 			// Without a kernel handler, the client's `end_function` is called directly.
@@ -469,6 +472,60 @@ mod tests {
 		assert_eq!(ee.read_u32(0x0020_0010), 0x55);
 		assert_eq!(ee.kernel.dmac_irqs_fired, 1);
 		assert!((0x0010_1000..0x0010_1008).contains(&ee.pc));
+	}
+
+	#[test]
+	fn a_reply_requested_by_a_handler_waits_for_its_own_interrupt() {
+		const DESCRIPTOR: u32 = 0x0020_0100;
+		const PACKET: u32 = 0x0020_0200;
+		let mut ee = EeState::new();
+		// Counts its calls at 0x0020_0000 and, for the first 49, binds one more service.
+		let handler = [
+			0x3C08_0020, // lui t0, 0x20
+			0x8D09_0000, // lw t1, 0(t0)
+			0x2529_0001, // addiu t1, t1, 1
+			0xAD09_0000, // sw t1, 0(t0)
+			0x2D2A_0032, // sltiu t2, t1, 50
+			0x1140_0006, // beq t2, zero, end
+			0,
+			0x3C04_0020, // lui a0, 0x20
+			0x3484_0100, // ori a0, a0, 0x100
+			0x2405_0001, // addiu a1, zero, 1
+			0x2403_0077, // addiu v1, zero, 0x77 (SifSetDma)
+			0x0000_000C, // syscall
+			0x03E0_0008, // end: jr ra
+			0,
+		];
+		for (address, word) in (0x0010_0000..).step_by(4).zip(handler) {
+			ee.write_u32(address, word);
+		}
+		ee.write_u32(DESCRIPTOR, PACKET);
+		ee.write_u32(DESCRIPTOR + 8, 64);
+		ee.write_u32(PACKET + 8, 0x8000_0009); // SIF_CMD_BIND
+		ee.write_u32(PACKET + 28, 0x0020_0400); // client
+		ee.sif.sys_regs[1] = 0x0020_0300;
+		ee.kernel.dmac_handlers.push(DmacHandler {
+			id: 1,
+			channel: 5,
+			func: 0x0010_0000,
+			arg: 0,
+			gp: 0,
+		});
+		ee.kernel.dmac_enabled_mask = 1 << 5;
+		ee.write_u32(0x0010_1000, 0x1000_FFFF); // beq zero, zero, -1
+		ee.pc = 0x0010_1000;
+		ee.sif.execute_sif_set_dma(DESCRIPTOR, 1, &mut ee.ram);
+		ee.raise_dmac(5);
+
+		while ee.kernel.dmac_irqs_fired == 0 {
+			ee.step();
+		}
+		assert_eq!(ee.kernel.dmac_irqs_fired, 1, "one interrupt, one reply");
+		let first = ee.cycles;
+		while ee.read_u32(0x0020_0000) < 50 {
+			ee.step();
+		}
+		assert!(ee.cycles - first >= 49 * DMA_IRQ_LATENCY);
 	}
 
 	#[test]

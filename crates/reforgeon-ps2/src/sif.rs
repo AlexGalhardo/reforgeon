@@ -331,6 +331,11 @@ impl SifState {
 		!self.sif0_queue.is_empty()
 	}
 
+	/// Packets waiting to cross `SIF0`.
+	pub(crate) fn sif0_replies(&self) -> usize {
+		self.sif0_queue.len()
+	}
+
 	/// Copies the oldest waiting packet into the EE receive buffer (`SIF_SYSREG_MAINADDR`), ready
 	/// for the guest's `DMAC 5` handler. Returns `false` when nothing was waiting.
 	pub fn deliver_sif0_reply(&mut self, ram: &mut [u8]) -> bool {
