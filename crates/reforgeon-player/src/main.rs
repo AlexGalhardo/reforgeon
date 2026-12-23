@@ -7,7 +7,7 @@
 )]
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -25,7 +25,7 @@ use reforgeon_input::{
 };
 use reforgeon_ps2::{
 	AspectPreset, EeState, FrameRun, GameManifest, IssueCategory, IssueRecorder, IssueSeverity,
-	PerfMonitor, Ps2Machine, RuntimeIssue, compute_viewport, install_panic_hook,
+	PerfMonitor, Ps2Machine, RecompError, RuntimeIssue, compute_viewport, install_panic_hook,
 	open_disc_and_boot_elf, resolve_issues_dir,
 };
 
@@ -215,6 +215,22 @@ fn parse_launch_options(disc: PathBuf, args: &[OsString]) -> LaunchOptions {
 	opts
 }
 
+/// What the window says when the game cannot start. The usual cause is a disc image that was
+/// moved after the build, which only the user can put right.
+fn load_failure(disc: &Path, error: &RecompError) -> String {
+	if disc.as_os_str().is_empty() {
+		return "The settings file next to this program is missing or damaged. Build the game again."
+			.to_owned();
+	}
+	if disc.is_file() {
+		return format!("{} could not be loaded: {error}", disc.display());
+	}
+	format!(
+		"The disc image is no longer at {}. Put it back, or build the game again.",
+		disc.display()
+	)
+}
+
 struct GameWindow {
 	focus: FocusHandle,
 	runtime: Arc<Mutex<RuntimeSnapshot>>,
@@ -360,7 +376,7 @@ impl GameWindow {
 					if let Ok(mut g) = rt_worker.lock() {
 						g.error = Some(err.to_string());
 						g.loading_pct = 100;
-						g.phase = format!("{} (load error logged)", game_title());
+						g.phase = load_failure(&iso, &err);
 					}
 				}
 			}
@@ -638,6 +654,9 @@ impl Render for GameWindow {
 					)
 					.child(
 						div()
+							.w_full()
+							.px(px(24.0))
+							.text_center()
 							.text_size(px(14.0))
 							.text_color(rgb(0xFF9955))
 							.child(snap.phase.clone()),
@@ -920,6 +939,20 @@ mod tests {
 	fn the_frame_rate_shows_only_when_the_launcher_asks_for_it() {
 		assert!(!parse(&["--window", "--fps", "50"]).show_fps);
 		assert!(parse(&["--show-fps"]).show_fps);
+	}
+
+	#[test]
+	fn a_game_that_cannot_start_says_what_to_do() {
+		let error = |path: &str| {
+			let path = Path::new(path);
+			let Err(error) = open_disc_and_boot_elf(path) else {
+				panic!("{} is not a disc", path.display());
+			};
+			load_failure(path, &error)
+		};
+		assert!(error("").contains("Build the game again"));
+		assert!(error("moved.iso").contains("no longer at moved.iso"));
+		assert!(error("Cargo.toml").starts_with("Cargo.toml could not be loaded: "));
 	}
 
 	#[test]
