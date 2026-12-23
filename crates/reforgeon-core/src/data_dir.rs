@@ -1294,6 +1294,41 @@ mod tests {
 	}
 
 	#[test]
+	fn data_dir_a_marker_left_by_a_failed_attempt_is_replaced() {
+		let p = parent();
+		write(&p.old.join(MARKER_NAME), "left by an earlier attempt");
+		let resolved = migrate(&default_location(&p.new));
+		assert_eq!(resolved.migration, migrated(0, false));
+		assert!(!p.new.join(MARKER_NAME).exists());
+	}
+
+	#[test]
+	fn data_dir_a_marker_that_is_a_link_is_not_followed() {
+		let outside = tempfile::tempdir().expect("outside");
+		write(&outside.path().join("keep.txt"), "keep");
+		let p = parent();
+		write(&p.old.join("note.txt"), "kept");
+		let made = crate::test_links::try_dir_link(outside.path(), &p.old.join(MARKER_NAME));
+		if !crate::test_links::link_made_or_skip(made) {
+			return;
+		}
+		let resolved = migrate(&default_location(&p.new));
+		let names: Vec<_> = fs::read_dir(outside.path())
+			.expect("outside")
+			.map(|e| e.expect("entry").file_name())
+			.collect();
+		assert_eq!(names, ["keep.txt"]);
+		assert_eq!(
+			fs::read_to_string(outside.path().join("keep.txt")).expect("untouched"),
+			"keep"
+		);
+		// The link itself was replaced, or it could not be and nothing was renamed.
+		if !matches!(resolved.migration, Migration::Migrated { .. }) {
+			assert_eq!(resolved.migration, Migration::Kept(KeptReason::NotWritable));
+		}
+	}
+
+	#[test]
 	fn rebase_follows_components_not_text_prefixes() {
 		let old = Path::new("/base/ps2-reforge");
 		let new = Path::new("/base/reforgeon");
