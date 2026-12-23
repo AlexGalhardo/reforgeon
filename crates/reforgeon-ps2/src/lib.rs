@@ -28,6 +28,7 @@ pub mod spu2;
 pub mod telemetry;
 pub mod video;
 pub mod vif;
+mod vram;
 pub mod vu;
 
 pub use dmac::DmacState;

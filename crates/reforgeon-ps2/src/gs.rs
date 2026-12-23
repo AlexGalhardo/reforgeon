@@ -2,7 +2,7 @@
 //!
 //! Implemented strictly from public PlayStation 2 EE/GS hardware specifications in
 //! `#![forbid(unsafe_code)]` safe Rust:
-//! - 4 MiB GS local VRAM (`PSMCT32` / `PSMCT24` / `PSMCT16` / `PSMT8` / `PSMT4` CLUT)
+//! - 4 MiB GS local VRAM in the hardware page, block and column order of every format
 //! - Full `GIFtag` packet decoder (`PACKED`, `REGLIST`, `IMAGE`, `A+D` `0x0E` register dispatch)
 //! - Privileged GS registers (`PMODE`, `SMODE2`, `DISPFB1/2`, `DISPLAY1/2`, `BGCOLOR`, `CSR`)
 //! - Software rasterizer for `IMAGE` host->VRAM uploads, `SPRITE`, `TRIANGLE` / `TRI_STRIP` /
@@ -13,6 +13,8 @@
 //!   - 32-bit Z-buffer (`ZBUF_1/2`, `TEST_1/2` `ZTE`/`ZTST` NEVER/ALWAYS/GEQUAL/GREATER)
 //!   - Alpha test (`ATE`/`ATST`/`AREF`) and PS2 Alpha Blending (`ALPHA_1/2` `(A-B)*C>>7 + D`)
 //! - Zero-dependency 32-bit top-down BGRA BMP scanout for live presentation in the native window.
+
+use crate::vram::{Buffer, PixelFormat};
 
 /// Size of PlayStation 2 Graphics Synthesizer embedded local VRAM (4 MiB).
 pub const GS_VRAM_SIZE: usize = 4 * 1024 * 1024;
@@ -26,11 +28,11 @@ const CLUT_ENTRIES: usize = 512;
 /// `TEX2` rewrites only these `TEX0` fields: `PSM` and everything from `CBP` upwards.
 const TEX2_FIELDS: u64 = (0x3F << 20) | (u64::MAX << 37);
 
-/// Position of a palette entry in the `CSM1` rectangle of a 64-pixel-wide buffer: 16x16 pixels
-/// for 256 entries or 8x2 for 16, with bits 3 and 4 of the entry number exchanged.
-const fn csm1_position(entry: usize) -> usize {
+/// Column and row of a palette entry in the `CSM1` rectangle of a 64-pixel-wide buffer: 16x16
+/// pixels for 256 entries or 8x2 for 16, with bits 3 and 4 of the entry number exchanged.
+const fn csm1_position(entry: u32) -> (u32, u32) {
 	let swapped = (entry & 0xE7) | ((entry & 0x08) << 1) | ((entry & 0x10) >> 1);
-	(swapped >> 4) * 64 + (swapped & 0x0F)
+	(swapped & 0x0F, swapped >> 4)
 }
 
 /// Vertex pushed into the GS 3-slot vertex queue (`XYZ2` / `XYZ3` / `XYZF2` / `XYZF3`).
@@ -60,35 +62,10 @@ struct GifTagState {
 	reg_idx: u8,
 }
 
-/// GS pixel / texel storage format (`PSM*` codes).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum PixelFormat {
-	#[default]
-	Psmct32,
-	Psmct24,
-	Psmct16,
-	Psmt8,
-	Psmt4,
-}
-
-impl PixelFormat {
-	const fn from_code(code: u32) -> Self {
-		match code & 0x3F {
-			0x01 => Self::Psmct24,
-			0x02 | 0x0A => Self::Psmct16,
-			0x13 | 0x1B => Self::Psmt8,
-			0x14 | 0x24 | 0x2C => Self::Psmt4,
-			_ => Self::Psmct32,
-		}
-	}
-}
-
 /// Decoded per-primitive drawing attributes and render target parameters.
 #[derive(Debug, Clone, Copy)]
 struct DrawParams {
-	fbp: usize,
-	fbw: u32,
-	psm: PixelFormat,
+	frame: Buffer,
 	scissor: (i32, i32, i32, i32),
 	attrs: u64,
 	tex0: u64,
@@ -167,6 +144,8 @@ pub struct GsState {
 	pub alpha_2: u64,
 	pub test_1: u64,
 	pub test_2: u64,
+	/// Buffer width and offset of a `CSM2` palette.
+	pub texclut: u64,
 	// VRAM transfer registers (`BITBLTBUF`, `TRXPOS`, `TRXREG`, `TRXDIR`)
 	pub bitbltbuf: u64,
 	pub trxpos: u64,
@@ -240,6 +219,7 @@ impl GsState {
 			alpha_2: 0,
 			test_1: 0,
 			test_2: 0,
+			texclut: 0,
 			bitbltbuf: 0,
 			trxpos: 0,
 			trxreg: 0,
@@ -459,6 +439,7 @@ impl GsState {
 				self.load_clut(self.tex0_2);
 			}
 			0x18 => self.xyoffset_1 = val,
+			0x1C => self.texclut = val,
 			0x19 => self.xyoffset_2 = val,
 			0x1A => self.prmodecont = val,
 			0x1B => self.prmode = val,
@@ -670,10 +651,12 @@ impl GsState {
 				self.zbuf_2,
 			)
 		};
-		let fbp = ((frame_reg & 0x1FF) as usize) * 8192;
 		let raw_fbw = ((frame_reg >> 16) & 0x3F) as u32;
-		let fbw = (if raw_fbw == 0 { 1 } else { raw_fbw }) * 64;
-		let psm = PixelFormat::from_code(((frame_reg >> 24) & 0x3F) as u32);
+		let frame = Buffer {
+			block: (frame_reg & 0x1FF) as u32 * 32,
+			width: if raw_fbw == 0 { 1 } else { raw_fbw },
+			psm: PixelFormat::from_code(((frame_reg >> 24) & 0x3F) as u32),
+		};
 		let scissor = (
 			(scissor_reg & 0x7FF) as i32,
 			((scissor_reg >> 16) & 0x7FF) as i32,
@@ -681,9 +664,7 @@ impl GsState {
 			((scissor_reg >> 48) & 0x7FF) as i32,
 		);
 		DrawParams {
-			fbp,
-			fbw,
-			psm,
+			frame,
 			scissor,
 			attrs,
 			tex0,
@@ -694,51 +675,17 @@ impl GsState {
 		}
 	}
 
-	/// Reads a pixel `[r, g, b, a]` from GS VRAM at `(px_x, px_y)` for alpha blending.
+	/// Reads a colour pixel `[r, g, b, a]` of `buffer` at `(px_x, px_y)`.
 	#[allow(clippy::cast_sign_loss)]
-	fn read_vram_pixel(
-		&self,
-		base: usize,
-		stride: u32,
-		psm: PixelFormat,
-		px_x: i32,
-		px_y: i32,
-	) -> [u8; 4] {
+	fn read_vram_pixel(&self, buffer: Buffer, px_x: i32, px_y: i32) -> [u8; 4] {
 		if px_x < 0 || px_y < 0 {
 			return [0, 0, 0, 0];
 		}
-		let idx = (px_y as usize)
-			.saturating_mul(stride as usize)
-			.saturating_add(px_x as usize);
-		match psm {
-			PixelFormat::Psmct32 | PixelFormat::Psmct24 => {
-				let off = base.saturating_add(idx.saturating_mul(4));
-				if off + 4 <= self.vram.len() {
-					[
-						self.vram[off],
-						self.vram[off + 1],
-						self.vram[off + 2],
-						self.vram[off + 3],
-					]
-				} else {
-					[0, 0, 0, 0]
-				}
-			}
-			PixelFormat::Psmct16 => {
-				let off = base.saturating_add(idx.saturating_mul(2));
-				if off + 2 <= self.vram.len() {
-					let raw = u16::from_le_bytes([self.vram[off], self.vram[off + 1]]);
-					[
-						((raw & 0x1F) as u8) << 3,
-						(((raw >> 5) & 0x1F) as u8) << 3,
-						(((raw >> 10) & 0x1F) as u8) << 3,
-						if (raw & 0x8000) != 0 { 0x80 } else { 0x00 },
-					]
-				} else {
-					[0, 0, 0, 0]
-				}
-			}
-			PixelFormat::Psmt8 | PixelFormat::Psmt4 => [0, 0, 0, 0],
+		let raw = buffer.read(&self.vram, px_x as u32, px_y as u32);
+		match buffer.psm {
+			PixelFormat::Psmct32 | PixelFormat::Psmct24 => raw.to_le_bytes(),
+			PixelFormat::Psmct16 | PixelFormat::Psmct16s => expand_rgba16(raw),
+			_ => [0, 0, 0, 0],
 		}
 	}
 
@@ -751,9 +698,11 @@ impl GsState {
 		clippy::cast_possible_wrap
 	)]
 	fn sample_texture(&self, p: &DrawParams, u_in: f32, v_in: f32) -> [u8; 4] {
-		let tbp = ((p.tex0 & 0x3FFF) as usize) * 256;
-		let tbw = (((p.tex0 >> 14) & 0x3F) as u32).max(1) * 64;
-		let psm = PixelFormat::from_code(((p.tex0 >> 20) & 0x3F) as u32);
+		let texture = Buffer {
+			block: (p.tex0 & 0x3FFF) as u32,
+			width: (((p.tex0 >> 14) & 0x3F) as u32).max(1),
+			psm: PixelFormat::from_code(((p.tex0 >> 20) & 0x3F) as u32),
+		};
 		let tw = 1i32 << (((p.tex0 >> 26) & 0x0F).min(10));
 		let th = 1i32 << (((p.tex0 >> 30) & 0x0F).min(10));
 		let wms = (p.clamp & 0x03) as u8;
@@ -764,25 +713,14 @@ impl GsState {
 		let tx = wrap_texcoord(raw_u.floor() as i32, tw, wms);
 		let ty = wrap_texcoord(raw_v.floor() as i32, th, wmt);
 
-		match psm {
-			PixelFormat::Psmct32 | PixelFormat::Psmct24 | PixelFormat::Psmct16 => {
-				self.read_vram_pixel(tbp, tbw, psm, tx, ty)
-			}
-			PixelFormat::Psmt8 => {
-				let off = tbp.saturating_add((ty as usize) * (tbw as usize) + (tx as usize));
-				let idx = usize::from(self.vram.get(off).copied().unwrap_or(0));
-				self.clut_colour(p.tex0, idx)
-			}
-			PixelFormat::Psmt4 => {
-				let pixel_idx = (ty as usize) * (tbw as usize) + (tx as usize);
-				let off = tbp.saturating_add(pixel_idx / 2);
-				let byte = self.vram.get(off).copied().unwrap_or(0);
-				let idx = usize::from(if (pixel_idx & 1) == 0 {
-					byte & 0x0F
-				} else {
-					byte >> 4
-				});
-				self.clut_colour(p.tex0, idx)
+		match texture.psm {
+			PixelFormat::Psmct32
+			| PixelFormat::Psmct24
+			| PixelFormat::Psmct16
+			| PixelFormat::Psmct16s => self.read_vram_pixel(texture, tx, ty),
+			_ => {
+				let index = texture.read(&self.vram, tx.max(0) as u32, ty.max(0) as u32);
+				self.clut_colour(p.tex0, index as usize)
 			}
 		}
 	}
@@ -790,38 +728,44 @@ impl GsState {
 	/// Copies the palette named by a `TEX0` value from VRAM into the CLUT buffer, when the texture
 	/// is indexed and `CLD` asks for a load. `CSA` chooses where in the buffer it lands.
 	fn load_clut(&mut self, tex0: u64) {
-		let entries = match (tex0 >> 20) & 0x3F {
-			0x13 | 0x1B => 256,
-			0x14 | 0x24 | 0x2C => 16,
+		let entries: u32 = match PixelFormat::from_code(((tex0 >> 20) & 0x3F) as u32) {
+			PixelFormat::Psmt8 | PixelFormat::Psmt8h => 256,
+			PixelFormat::Psmt4 | PixelFormat::Psmt4hl | PixelFormat::Psmt4hh => 16,
 			_ => return,
 		};
 		if tex0 >> 61 == 0 {
 			return;
 		}
-		let cbp = (((tex0 >> 37) & 0x3FFF) as usize) * 256;
-		let narrow = PixelFormat::from_code(((tex0 >> 51) & 0x0F) as u32) == PixelFormat::Psmct16;
 		let csm2 = (tex0 >> 55) & 1 != 0;
+		// A `CSM1` palette sits in a 64-pixel buffer; a `CSM2` one is a line placed by `TEXCLUT`.
+		let (width, left, top) = if csm2 {
+			(
+				(self.texclut & 0x3F) as u32,
+				((self.texclut >> 6) & 0x3F) as u32 * 16,
+				((self.texclut >> 12) & 0x3FF) as u32,
+			)
+		} else {
+			(1, 0, 0)
+		};
+		let palette = Buffer {
+			block: ((tex0 >> 37) & 0x3FFF) as u32,
+			width,
+			psm: PixelFormat::from_code(((tex0 >> 51) & 0x0F) as u32),
+		};
 		let first = (((tex0 >> 56) & 0x1F) as usize) * 16;
 		for index in 0..entries {
-			let position = if csm2 { index } else { csm1_position(index) };
-			let colour = if narrow {
-				let off = cbp + position * 2;
-				self.vram.get(off..off + 2).map(|raw| {
-					let raw = u16::from_le_bytes([raw[0], raw[1]]);
-					[
-						((raw & 0x1F) as u8) << 3,
-						(((raw >> 5) & 0x1F) as u8) << 3,
-						(((raw >> 10) & 0x1F) as u8) << 3,
-						if (raw & 0x8000) != 0 { 0x80 } else { 0x00 },
-					]
-				})
+			let (x, y) = if csm2 {
+				(index, 0)
 			} else {
-				let off = cbp + position * 4;
-				self.vram
-					.get(off..off + 4)
-					.map(|raw| [raw[0], raw[1], raw[2], raw[3]])
+				csm1_position(index)
 			};
-			self.clut[(first + index) % CLUT_ENTRIES] = colour.unwrap_or([0, 0, 0, 0x80]);
+			let raw = palette.read(&self.vram, left + x, top + y);
+			let colour = if palette.psm == PixelFormat::Psmct32 {
+				raw.to_le_bytes()
+			} else {
+				expand_rgba16(raw)
+			};
+			self.clut[(first + index as usize) % CLUT_ENTRIES] = colour;
 		}
 	}
 
@@ -831,59 +775,22 @@ impl GsState {
 		self.clut[(first + index) % CLUT_ENTRIES]
 	}
 
-	#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-	fn write_vram_pixel(
-		&mut self,
-		base: usize,
-		stride: u32,
-		psm: PixelFormat,
-		px_x: i32,
-		px_y: i32,
-		rgba: [u8; 4],
-	) {
+	#[allow(clippy::cast_sign_loss)]
+	fn write_vram_pixel(&mut self, buffer: Buffer, px_x: i32, px_y: i32, rgba: [u8; 4]) {
 		if px_x < 0 || px_y < 0 {
 			return;
 		}
-		let idx = (px_y as usize)
-			.saturating_mul(stride as usize)
-			.saturating_add(px_x as usize);
-		match psm {
-			PixelFormat::Psmct32 | PixelFormat::Psmct24 => {
-				let off = base.saturating_add(idx.saturating_mul(4));
-				if off + 4 <= self.vram.len() {
-					self.vram[off..off + 4].copy_from_slice(&rgba);
-				}
+		let value = match buffer.psm {
+			PixelFormat::Psmct32 | PixelFormat::Psmct24 => u32::from_le_bytes(rgba),
+			PixelFormat::Psmct16 | PixelFormat::Psmct16s => {
+				u32::from(rgba[0] >> 3)
+					| (u32::from(rgba[1] >> 3) << 5)
+					| (u32::from(rgba[2] >> 3) << 10)
+					| (u32::from(rgba[3] >= 0x40) << 15)
 			}
-			PixelFormat::Psmct16 => {
-				let off = base.saturating_add(idx.saturating_mul(2));
-				if off + 2 <= self.vram.len() {
-					let px16 = (u16::from(rgba[0] >> 3))
-						| (u16::from(rgba[1] >> 3) << 5)
-						| (u16::from(rgba[2] >> 3) << 10)
-						| (u16::from(rgba[3] >= 0x40) << 15);
-					let bytes = px16.to_le_bytes();
-					self.vram[off] = bytes[0];
-					self.vram[off + 1] = bytes[1];
-				}
-			}
-			PixelFormat::Psmt8 => {
-				let off = base.saturating_add(idx);
-				if off < self.vram.len() {
-					self.vram[off] = rgba[0];
-				}
-			}
-			PixelFormat::Psmt4 => {
-				let off = base.saturating_add(idx / 2);
-				if off < self.vram.len() {
-					let nib = rgba[0] & 0x0F;
-					if (idx & 1) == 0 {
-						self.vram[off] = (self.vram[off] & 0xF0) | nib;
-					} else {
-						self.vram[off] = (self.vram[off] & 0x0F) | (nib << 4);
-					}
-				}
-			}
-		}
+			_ => u32::from(rgba[0]),
+		};
+		buffer.write(&mut self.vram, px_x as u32, px_y as u32, value);
 	}
 
 	/// Executes the GS per-fragment pipeline: Texture (`TFX`) -> Alpha Test -> Z-Buffer ->
@@ -911,7 +818,7 @@ impl GsState {
 					// RGB_ONLY keeps destination alpha in PSMCT32 and is FB_ONLY otherwise.
 					_ => {
 						write_depth = false;
-						keep_alpha = p.psm == PixelFormat::Psmct32;
+						keep_alpha = p.frame.psm == PixelFormat::Psmct32;
 					}
 				}
 			}
@@ -947,7 +854,7 @@ impl GsState {
 		// 4. Alpha blending (PRIM.ABE bit 6): ((A - B) * C) >> 7 + D, then the colour write
 		if write_colour {
 			if p.abe() || keep_alpha {
-				let dst = self.read_vram_pixel(p.fbp, p.fbw, p.psm, frag.px, frag.py);
+				let dst = self.read_vram_pixel(p.frame, frag.px, frag.py);
 				if p.abe() {
 					color = blend_ps2(color, dst, p.alpha);
 				}
@@ -955,7 +862,7 @@ impl GsState {
 					color[3] = dst[3];
 				}
 			}
-			self.write_vram_pixel(p.fbp, p.fbw, p.psm, frag.px, frag.py, color);
+			self.write_vram_pixel(p.frame, frag.px, frag.py, color);
 		}
 
 		// 5. Commit depth
@@ -1162,9 +1069,11 @@ impl GsState {
 		if self.trxdir != 0 {
 			return;
 		}
-		let dbp = (((self.bitbltbuf >> 32) & 0x3FFF) as usize) * 256;
-		let dbw = (((self.bitbltbuf >> 48) & 0x3F) as u32).max(1) * 64;
-		let dpsm = PixelFormat::from_code(((self.bitbltbuf >> 56) & 0x3F) as u32);
+		let target = Buffer {
+			block: ((self.bitbltbuf >> 32) & 0x3FFF) as u32,
+			width: (((self.bitbltbuf >> 48) & 0x3F) as u32).max(1),
+			psm: PixelFormat::from_code(((self.bitbltbuf >> 56) & 0x3F) as u32),
+		};
 		let dst_origin_x = ((self.trxpos >> 32) & 0x7FF) as u32;
 		let dst_origin_y = ((self.trxpos >> 48) & 0x7FF) as u32;
 		let rrw = (self.trxreg & 0xFFF) as u32;
@@ -1173,7 +1082,7 @@ impl GsState {
 			return;
 		}
 
-		match dpsm {
+		match target.psm {
 			PixelFormat::Psmct32 | PixelFormat::Psmct24 => {
 				for shift in [0u32, 32] {
 					if self.trx_y >= rrh {
@@ -1181,9 +1090,7 @@ impl GsState {
 					}
 					let px = (val >> shift) as u32;
 					self.commit_trx_pixel(
-						dbp,
-						dbw,
-						dpsm,
+						target,
 						dst_origin_x,
 						dst_origin_y,
 						rrw,
@@ -1196,16 +1103,14 @@ impl GsState {
 					);
 				}
 			}
-			PixelFormat::Psmct16 => {
+			PixelFormat::Psmct16 | PixelFormat::Psmct16s => {
 				for shift in [0u32, 16, 32, 48] {
 					if self.trx_y >= rrh {
 						break;
 					}
 					let px = ((val >> shift) & 0xFFFF) as u16;
 					self.commit_trx_pixel(
-						dbp,
-						dbw,
-						dpsm,
+						target,
 						dst_origin_x,
 						dst_origin_y,
 						rrw,
@@ -1218,32 +1123,22 @@ impl GsState {
 					);
 				}
 			}
-			PixelFormat::Psmt8 => {
+			PixelFormat::Psmt8 | PixelFormat::Psmt8h => {
 				for byte in val.to_le_bytes() {
 					if self.trx_y >= rrh {
 						break;
 					}
-					self.commit_trx_pixel(
-						dbp,
-						dbw,
-						dpsm,
-						dst_origin_x,
-						dst_origin_y,
-						rrw,
-						[byte, 0, 0, 0],
-					);
+					self.commit_trx_pixel(target, dst_origin_x, dst_origin_y, rrw, [byte, 0, 0, 0]);
 				}
 			}
-			PixelFormat::Psmt4 => {
+			PixelFormat::Psmt4 | PixelFormat::Psmt4hl | PixelFormat::Psmt4hh => {
 				for byte in val.to_le_bytes() {
 					for nib in [byte & 0x0F, byte >> 4] {
 						if self.trx_y >= rrh {
 							break;
 						}
 						self.commit_trx_pixel(
-							dbp,
-							dbw,
-							dpsm,
+							target,
 							dst_origin_x,
 							dst_origin_y,
 							rrw,
@@ -1257,12 +1152,10 @@ impl GsState {
 		self.dirty = true;
 	}
 
-	#[allow(clippy::too_many_arguments, clippy::cast_possible_wrap)]
+	#[allow(clippy::cast_possible_wrap)]
 	fn commit_trx_pixel(
 		&mut self,
-		dbp: usize,
-		dbw: u32,
-		dpsm: PixelFormat,
+		target: Buffer,
 		origin_x: u32,
 		origin_y: u32,
 		rrw: u32,
@@ -1270,7 +1163,7 @@ impl GsState {
 	) {
 		let dst_x = (origin_x + self.trx_x) as i32;
 		let dst_y = (origin_y + self.trx_y) as i32;
-		self.write_vram_pixel(dbp, dbw, dpsm, dst_x, dst_y, rgba);
+		self.write_vram_pixel(target, dst_x, dst_y, rgba);
 		self.trx_x += 1;
 		if self.trx_x >= rrw {
 			self.trx_x = 0;
@@ -1294,25 +1187,30 @@ impl GsState {
 
 	/// Scans out the active GS VRAM display circuit (`DISPFB1`/`DISPFB2` or `FRAME_1`) into
 	/// `self.framebuffer` (`0xAABBGGRR`).
-	#[allow(clippy::cast_possible_truncation)]
+	#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 	pub fn scanout_vram(&mut self) {
-		let (fbp, fbw, psm) = if (self.pmode & 1) != 0 || (self.pmode & 2) != 0 {
-			let disp = if (self.pmode & 1) != 0 {
+		let enabled = self.pmode & 3;
+		let (fbp, raw_fbw, psm) = if enabled == 0 {
+			let reg = self.frame_1;
+			(reg & 0x1FF, (reg >> 16) & 0x3F, (reg >> 24) & 0x3F)
+		} else {
+			let disp = if (enabled & 1) != 0 {
 				self.dispfb1
 			} else {
 				self.dispfb2
 			};
-			let fbp = ((disp & 0x1FF) as usize) * 8192;
-			let fbw = (((disp >> 9) & 0x3F) as u32).max(self.width.div_ceil(64)) * 64;
-			let psm = PixelFormat::from_code(((disp >> 15) & 0x1F) as u32);
-			(fbp, fbw, psm)
-		} else {
-			let reg = self.frame_1;
-			let fbp = ((reg & 0x1FF) as usize) * 8192;
-			let fbw = (((reg >> 16) & 0x3F) as u32).max(self.width.div_ceil(64)) * 64;
-			let psm = PixelFormat::from_code(((reg >> 24) & 0x3F) as u32);
-			(fbp, fbw, psm)
+			(disp & 0x1FF, (disp >> 9) & 0x3F, (disp >> 15) & 0x1F)
 		};
+		let shown = Buffer {
+			block: fbp as u32 * 32,
+			width: if raw_fbw == 0 {
+				self.width.div_ceil(64)
+			} else {
+				raw_fbw as u32
+			},
+			psm: PixelFormat::from_code(psm as u32),
+		};
+		let shown_width = shown.width as usize * 64;
 		let bg_r = (self.bgcolor & 0xFF) as u32;
 		let bg_g = ((self.bgcolor >> 8) & 0xFF) as u32;
 		let bg_b = ((self.bgcolor >> 16) & 0xFF) as u32;
@@ -1324,33 +1222,22 @@ impl GsState {
 			self.framebuffer.resize(disp_w * disp_h, bg_pixel);
 		}
 		for row in 0..disp_h {
-			let vram_row = row.saturating_mul(fbw as usize);
 			let fb_row = row * disp_w;
 			for col in 0..disp_w {
-				let px = if psm == PixelFormat::Psmct16 {
-					let off = fbp + (vram_row + col) * 2;
-					if off + 2 <= self.vram.len() {
-						let raw = u16::from_le_bytes([self.vram[off], self.vram[off + 1]]);
-						let red = u32::from((raw & 0x1F) << 3);
-						let green = u32::from(((raw >> 5) & 0x1F) << 3);
-						let blue = u32::from(((raw >> 10) & 0x1F) << 3);
-						0xFF00_0000 | (blue << 16) | (green << 8) | red
-					} else {
-						bg_pixel
-					}
+				let px = if col >= shown_width {
+					bg_pixel
 				} else {
-					let off = fbp + (vram_row + col) * 4;
-					if off + 4 <= self.vram.len() {
-						let red = u32::from(self.vram[off]);
-						let green = u32::from(self.vram[off + 1]);
-						let blue = u32::from(self.vram[off + 2]);
-						if red == 0 && green == 0 && blue == 0 && bg_pixel != 0xFF00_0000 {
-							bg_pixel
-						} else {
-							0xFF00_0000 | (blue << 16) | (green << 8) | red
-						}
-					} else {
+					let [red, green, blue, _] = self.read_vram_pixel(shown, col as i32, row as i32);
+					if (red, green, blue) == (0, 0, 0)
+						&& shown.psm != PixelFormat::Psmct16
+						&& bg_pixel != 0xFF00_0000
+					{
 						bg_pixel
+					} else {
+						0xFF00_0000
+							| (u32::from(blue) << 16)
+							| (u32::from(green) << 8)
+							| u32::from(red)
 					}
 				};
 				self.framebuffer[fb_row + col] = px;
@@ -1394,6 +1281,17 @@ impl GsState {
 		}
 		out
 	}
+}
+
+/// A 16-bit pixel as `[r, g, b, a]`, with the alpha bit read as 0 or 0x80.
+#[allow(clippy::cast_possible_truncation, reason = "five-bit channels")]
+const fn expand_rgba16(raw: u32) -> [u8; 4] {
+	[
+		((raw & 0x1F) << 3) as u8,
+		(((raw >> 5) & 0x1F) << 3) as u8,
+		(((raw >> 10) & 0x1F) << 3) as u8,
+		if (raw & 0x8000) != 0 { 0x80 } else { 0x00 },
+	]
 }
 
 fn wrap_texcoord(coord: i32, size: i32, mode: u8) -> i32 {
@@ -1642,8 +1540,9 @@ mod tests {
 		let cbp_block = 0x200usize;
 		gs.vram[tbp_block * 256] = 5;
 		// Put bright cyan (0, 240, 255, 0x80) at CLUT entry 5 (PSMCT32)
-		let clut_off = cbp_block * 256 + 5 * 4;
-		gs.vram[clut_off..clut_off + 4].copy_from_slice(&[0, 240, 255, 0x80]);
+		let mut palette = [0u32; 16];
+		palette[5] = u32::from_le_bytes([0, 240, 255, 0x80]);
+		upload_ct32(&mut gs, cbp_block as u64, 16, &palette);
 
 		// TEX0_1: TBP0=0x100, TBW=1, PSM=0x13 (PSMT8), TW=2 (4px), TH=2 (4px), TCC=1, TFX=1 (Decal),
 		// CBP=0x200, CPSM=0 (PSMCT32)
@@ -1683,6 +1582,29 @@ mod tests {
 		for pair in pixels.chunks(2) {
 			gs.write_internal_reg(0x54, u64::from(pair[0]) | (u64::from(pair[1]) << 32));
 		}
+	}
+
+	#[test]
+	fn a_texture_and_palette_uploaded_as_32_bit_are_read_in_their_own_layout() {
+		let mut gs = GsState::new(64, 64);
+		// One 64x32 page of words from block 0x100. The third nibble of word (0, 0) is texel
+		// (8, 0) of a `PSMT4` page. Block 10 of the page starts at pixel (0, 24) and holds the
+		// palette.
+		let mut page = vec![0u32; 64 * 32];
+		page[0] = 0x0000_0300;
+		page[24 * 64 + 3] = u32::from_le_bytes([0, 0, 255, 0x80]); // palette entry 3
+		upload_ct32(&mut gs, 0x100, 64, &page);
+		// PSMT4, TBW = 2, 16x16, decal; CBP = 0x10A, CLD = 1.
+		let tex0 = 0x100 | (2 << 14) | (0x14 << 20) | (4 << 26) | (4 << 30) | (1 << 34) | (1 << 35);
+		gs.write_internal_reg(0x06, tex0 | (0x10A << 37) | (1 << 61));
+		gs.write_internal_reg(0x00, 6 | (1 << 4) | (1 << 8));
+		gs.write_internal_reg(0x03, 8 << 4); // UV = (8, 0)
+		gs.write_internal_reg(0x05, xyz2(0, 40, 0));
+		gs.write_internal_reg(0x03, 9 << 4 | (1 << 4) << 16);
+		gs.write_internal_reg(0x05, xyz2(1, 41, 0));
+
+		gs.scanout_vram();
+		assert_eq!(gs.framebuffer[40 * 64] & 0x00FF_FFFF, 0x00FF_0000);
 	}
 
 	#[test]
