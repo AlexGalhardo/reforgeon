@@ -2,6 +2,7 @@
 //! under the game's name, next to a manifest that tells it which disc to run.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use reforgeon_disc::{DiscImage, DiscLimits};
@@ -12,6 +13,9 @@ use crate::r5900::{Instr, decode};
 use crate::recompiler::{NativeRecompReport, RecompError, RecompStageEvent};
 
 const MANIFEST_SUFFIX: &str = "reforgeon.json";
+const MANIFEST_VERSION: u32 = 1;
+/// The file holds a title, a serial and one path, and any program may have written it.
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 
 /// What the player reads at start, stored as `<executable stem>.reforgeon.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,11 +32,22 @@ impl GameManifest {
 		executable.with_extension(MANIFEST_SUFFIX)
 	}
 
-	/// The manifest next to `executable`, or `None` when it is absent or unreadable.
+	/// The manifest next to `executable`, or `None` when it is absent, larger than 256 KiB,
+	/// malformed or of another schema version.
 	#[must_use]
 	pub fn load(executable: &Path) -> Option<Self> {
-		let text = fs::read_to_string(Self::path_for(executable)).ok()?;
-		serde_json::from_str(&text).ok()
+		let file = fs::File::open(Self::path_for(executable)).ok()?;
+		let mut text = String::new();
+		let read = file
+			.take(MAX_MANIFEST_BYTES + 1)
+			.read_to_string(&mut text)
+			.ok()?;
+		if read as u64 > MAX_MANIFEST_BYTES {
+			return None;
+		}
+		serde_json::from_str(&text)
+			.ok()
+			.filter(|manifest: &Self| manifest.schema_version == MANIFEST_VERSION)
 	}
 }
 
@@ -142,7 +157,7 @@ where
 
 	stage(4, "[5/6] Writing the game manifest".to_owned());
 	let manifest = GameManifest {
-		schema_version: 1,
+		schema_version: MANIFEST_VERSION,
 		title: cfg.game_title.clone(),
 		game_id: game_id.clone(),
 		// The game is started from another folder than the build.

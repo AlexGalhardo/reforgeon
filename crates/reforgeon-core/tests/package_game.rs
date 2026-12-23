@@ -55,6 +55,22 @@ fn games_whose_titles_have_no_latin_letters_do_not_replace_each_other() {
 }
 
 #[test]
+fn the_player_refuses_a_manifest_that_is_too_large_or_of_another_version() {
+	let dir = workspace(&std::env::temp_dir(), "SLUS_216.72");
+	let executable = package(dir.path(), dir.path(), "Some Game");
+	let path = GameManifest::path_for(&executable);
+	let text = fs::read_to_string(&path).expect("text");
+	assert!(GameManifest::load(&executable).is_some());
+
+	let newer = text.replace("\"schema_version\": 1", "\"schema_version\": 2");
+	assert_ne!(newer, text);
+	for refused in [newer, format!("{text}{}", " ".repeat(1024 * 1024))] {
+		fs::write(&path, refused).expect("write");
+		assert!(GameManifest::load(&executable).is_none());
+	}
+}
+
+#[test]
 fn a_relative_disc_path_is_recorded_in_full() {
 	let here = std::env::current_dir().expect("working folder");
 	let dir = workspace(&here, "SLUS_216.72");
