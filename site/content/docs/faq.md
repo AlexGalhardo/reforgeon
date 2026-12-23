@@ -14,7 +14,7 @@ No, and it never will. You bring a disc image you made from a disc you own. See 
 
 ## How is this different from an emulator?
 
-An emulator translates the game while it runs. Static recompilation translates it once, ahead of time, into a program for your PC. The project does not count an emulator fallback as a success.
+In this release, not by much. An emulator translates the game while it runs, and the player that a build copies does the same: it interprets the game's code. Static recompilation, which translates the code once, ahead of time, is planned as an optional speed step. Until then the engine is the project's own, but a built game holds no code translated for it.
 
 ## Which games work?
 
@@ -22,7 +22,7 @@ A small set of test titles is measured. Results are shown as compatibility level
 
 ## Does it send data anywhere?
 
-No telemetry. The program uses the network only when you start or enable it (an online patch lookup, for example), and `--offline` forbids it. This website uses no analytics or cookies.
+No telemetry. The launcher does use the network by itself for two things: it asks GitHub for a newer release at start and every hour, which you can turn off in its settings, and it downloads the cover picture of a game that has none, which sends the game's serial to GitHub. The command line uses the network only for an online patch lookup that you allow. `--offline` forbids all of it. This website uses no analytics or cookies.
 
 ## Which systems are supported?
 

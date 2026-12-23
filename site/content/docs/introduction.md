@@ -4,7 +4,7 @@ description: What REFORGEON is, what it is not, and where the project stands tod
 updated: 2026-12-22
 ---
 
-REFORGEON turns a PlayStation 2 disc image that you own into a native program that runs on your own PC. It does this by static recompilation: the game's machine code is translated ahead of time, instead of being emulated while you play.
+REFORGEON turns a PlayStation 2 disc image that you own into a program that runs on your own PC. The goal is static recompilation: translating the game's machine code ahead of time, instead of emulating it while you play. This release does not do that yet. A built game is a copy of the project's own player, which interprets the game's code while it runs.
 
 > **Status.** The project is experimental. The launcher and the command line can identify a disc, analyse its main executable and build and start a game program on Windows, but **no game is playable yet**. Everything on this site that is not yet built is marked as planned.
 
@@ -19,7 +19,7 @@ REFORGEON turns a PlayStation 2 disc image that you own into a native program th
 
 - It is not a game store and it does not download games.
 - It does not include, and will never include, disc images, BIOS files, firmware, keys or game assets.
-- It is not an emulator. A run that falls back to an emulator is not counted as a successful recompilation.
+- It is not a front end for another emulator. A run that falls back to one is not counted as a success.
 - It is not affiliated with Sony Interactive Entertainment or any game publisher. See [Legal](../legal/).
 
 ## How it works

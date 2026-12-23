@@ -1,7 +1,7 @@
 ---
 title: Compatibility levels
 description: What the levels C0 to C9 mean, what evidence each one needs, and why a level is never a promise.
-updated: 2026-11-28
+updated: 2026-12-22
 ---
 
 Every game has a compatibility level from C0 to C9. A level is claimed only when its evidence exists, and each level includes the ones before it for the same engine version.
@@ -22,6 +22,8 @@ Every game has a compatibility level from C0 to C9. A level is claimed only when
 | C9 | Full compatibility | The criteria written on the game's own page are all met |
 
 Levels C0 to C3 are about the build. C4 and C5 are experimental. C6 and above are playable.
+
+In this release C3 says little: a build copies the prebuilt player, so almost any disc that can be read reaches it. No code of the game is translated, and the report says so with the fallback kind `interpreter`.
 
 ## Rules
 
