@@ -21,6 +21,7 @@ const VBLANK_DIVISOR: u64 = 12;
 const HBLANK_CYCLES: u64 = 18_743;
 /// Longest stretch of instructions between two event checks.
 const EVENT_QUANTUM: u64 = 256;
+const DMA_CHANNELS: usize = 10;
 /// Delay between a DMA kick and its completion interrupt.
 const DMA_IRQ_LATENCY: u64 = 512;
 /// Instruction budget of one interrupt handler; a handler that exceeds it is abandoned.
@@ -45,7 +46,8 @@ pub struct EventState {
 	hblank_seen: u64,
 	/// DMA channels whose completion interrupt is still to be delivered.
 	pending_dmac: u32,
-	dma_due: u64,
+	/// Cycle at which each pending channel completes.
+	dma_due: [u64; DMA_CHANNELS],
 	pub(crate) in_interrupt: bool,
 	/// Guest handlers called so far.
 	handlers_run: u64,
@@ -54,12 +56,33 @@ pub struct EventState {
 	pub(crate) idle_loop: IdleLoop,
 }
 
+impl EventState {
+	/// Cycle of the earliest DMA completion still to be delivered.
+	fn next_dma_due(&self) -> Option<u64> {
+		if self.pending_dmac == 0 {
+			return None;
+		}
+		(self.dma_due.iter().enumerate())
+			.filter(|(channel, _)| self.pending_dmac & (1 << channel) != 0)
+			.map(|(_, &due)| due)
+			.min()
+	}
+}
+
 impl EeState {
 	/// Schedules the completion interrupt of DMA channel `channel`.
 	pub(crate) fn raise_dmac(&mut self, channel: usize) {
-		self.events.pending_dmac |= 1u32 << (channel & 31);
-		self.events.dma_due = self.cycles.saturating_add(DMA_IRQ_LATENCY);
-		self.events.next_event = self.events.next_event.min(self.events.dma_due);
+		let due = self.cycles.saturating_add(DMA_IRQ_LATENCY);
+		let Some(slot) = self.events.dma_due.get_mut(channel) else {
+			return;
+		};
+		// A completion already on its way keeps its time: programs that start transfers more
+		// often than the latency would otherwise never see one.
+		if self.events.pending_dmac & (1 << channel) == 0 {
+			self.events.pending_dmac |= 1 << channel;
+			*slot = due;
+		}
+		self.events.next_event = self.events.next_event.min(*slot);
 	}
 
 	/// Forces a complete vertical blank now: start, handlers, end, handlers.
@@ -120,15 +143,15 @@ impl EeState {
 		let mut next = self
 			.vblank_boundary()
 			.min(cycle.saturating_add(EVENT_QUANTUM));
-		if self.events.pending_dmac != 0 {
-			next = next.min(self.events.dma_due);
+		if let Some(due) = self.events.next_dma_due() {
+			next = next.min(due);
 		}
 		next.max(cycle.saturating_add(1))
 	}
 
 	/// Whether a DMA completion is due at `cycle` and only waits for interrupts to be enabled.
 	pub(crate) fn dma_overdue(&self, cycle: u64) -> bool {
-		self.events.pending_dmac != 0 && self.events.dma_due <= cycle
+		self.events.next_dma_due().is_some_and(|due| due <= cycle)
 	}
 
 	/// First cycle at which an event check may change something, assuming the guest writes
@@ -164,8 +187,10 @@ impl EeState {
 		for alarm in &self.kernel.alarms {
 			horizon = horizon.min(alarm.due);
 		}
-		if self.events.pending_dmac != 0 && self.cop0[12] & STATUS_EIE != 0 {
-			horizon = horizon.min(self.events.dma_due);
+		if self.cop0[12] & STATUS_EIE != 0
+			&& let Some(due) = self.events.next_dma_due()
+		{
+			horizon = horizon.min(due);
 		}
 		horizon.max(self.cycles)
 	}
@@ -288,10 +313,15 @@ impl EeState {
 			return;
 		}
 
-		if self.events.pending_dmac != 0 && self.cycles >= self.events.dma_due {
-			let pending = std::mem::take(&mut self.events.pending_dmac);
-			for channel in 0..10u32 {
-				if pending & (1 << channel) != 0 {
+		if self.dma_overdue(self.cycles) {
+			let now = self.cycles;
+			let pending = self.events.pending_dmac;
+			let due = (self.events.dma_due.iter().zip(0u32..))
+				.filter(|&(&at, channel)| pending & (1 << channel) != 0 && at <= now)
+				.fold(0, |mask, (_, channel)| mask | (1 << channel));
+			self.events.pending_dmac &= !due;
+			for channel in (0u32..).take(DMA_CHANNELS) {
+				if due & (1 << channel) != 0 {
 					self.deliver_dmac(channel);
 				}
 			}
@@ -526,6 +556,31 @@ mod tests {
 			ee.step();
 		}
 		assert!(ee.cycles - first >= 49 * DMA_IRQ_LATENCY);
+	}
+
+	#[test]
+	fn a_later_transfer_does_not_postpone_a_completion_that_is_already_due() {
+		let mut ee = EeState::new();
+		store_handler(&mut ee, 0x0010_0000, 0x10, 0x55);
+		ee.kernel.dmac_handlers.push(DmacHandler {
+			id: 1,
+			channel: 2,
+			func: 0x0010_0000,
+			arg: 0,
+			gp: 0,
+		});
+		ee.kernel.dmac_enabled_mask = 1 << 2;
+		ee.write_u32(0x0010_1000, 0x1000_FFFF); // beq zero, zero, -1
+		ee.pc = 0x0010_1000;
+		ee.raise_dmac(2);
+		for _ in 0..3 {
+			let kick = ee.cycles + DMA_IRQ_LATENCY / 2;
+			while ee.cycles < kick {
+				ee.step();
+			}
+			ee.raise_dmac(9);
+		}
+		assert_eq!(ee.kernel.dmac_irqs_fired, 1);
 	}
 
 	#[test]
