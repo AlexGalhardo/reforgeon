@@ -162,6 +162,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **deny:** Allow the AGPL licence of the extension crate ([03b03e8](https://github.com/AlexGalhardo/reforgeon/commit/03b03e8632a21a644eddd19f9427278610bc31ce))
 - **status:** Record the state after the review ([3b5e70a](https://github.com/AlexGalhardo/reforgeon/commit/3b5e70adb5ac70e4b2c7bfc76b1e5e6151431a6a))
 - **changelog:** Add the review fixes to 0.8.0 ([5062ab5](https://github.com/AlexGalhardo/reforgeon/commit/5062ab5dde0d63a6e62fb856366212e4ae1101fd))
+- **changelog:** Add the launcher privacy fix to 0.8.0 ([1f83ecc](https://github.com/AlexGalhardo/reforgeon/commit/1f83ecca634fdd14294d4483af4fbdf186cb16cb))
+- **status:** Record the findings for the three target titles ([ce03ce9](https://github.com/AlexGalhardo/reforgeon/commit/ce03ce93b58f781c96d47db81aaddbe2737f6f70))
 
 ### Fixed
 
