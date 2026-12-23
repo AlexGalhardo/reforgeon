@@ -34,11 +34,13 @@ This workflow applies to **every** coding session that touches Rust code, `Cargo
 ## 3. Before Every Hand-Off or Commit (Apply `rust-review`)
 
 1. Run the mandatory workspace gates:
+
    ```bash
    cargo fmt --all --check
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
    ```
+
 2. Run a self-review pass over the diff using `.agents/skills/rust-review/SKILL.md` in priority order:
    - Correctness and soundness
    - Error handling

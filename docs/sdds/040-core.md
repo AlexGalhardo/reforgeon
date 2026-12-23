@@ -2,7 +2,6 @@
 
 > **Note of 2026-12-22:** the external engine and `reforgeon-engine` were removed (ADR-0021, ADR-0022). What this document says about engine preparation, its lock, its jobs and the private copy of the disc image no longer applies. A build packages the prebuilt player; see [SDD-000](000-shared-definitions.md), which is up to date.
 
-
 ## Summary
 
 - Status: Proposed. Nothing in this document is implemented; every interface is planned.

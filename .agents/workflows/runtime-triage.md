@@ -15,9 +15,11 @@ REFORGEON automatically captures runtime errors, panics, non-zero exits (native 
 
 1. Check whether `development/runtime-issues/LATEST_ISSUES.md` exists and has any `open` entries.
 2. Sync queued local gameplay telemetry to GitHub Issues (when online & authenticated) and list all open `runtime-issue` GitHub Issues:
+
    ```bash
    python -I tools/telemetry/sync_github_issues.py --sync --list-open
    ```
+
    - Offline-safe: if there is no internet connection, issues stay queued locally in `development/runtime-issues/issues.jsonl` until the next online session.
    - Deduplicated: identical defects (same fingerprint `category + normalized summary + PC + exit code`) add an occurrence comment instead of creating duplicate issues.
    - Metadata-only: host paths (`C:\Users\...`, `/home/...`) are scrubbed automatically; no disc data, BIOS, or assets are ever uploaded.
