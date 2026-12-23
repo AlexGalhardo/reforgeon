@@ -551,7 +551,8 @@ impl SifState {
 					let val = match rpc_number {
 						0x03 => 0x14, // sceCdGetDiskType: SCECdPS2DVD
 						0x04 => 0,    // sceCdGetError: SCECdErNO
-						0x0B => 0x0A, // sceCdStatus: SCECdStatPause
+						// sceCdStatus: SCECdStatPause, the drive at rest. 1 would mean the tray is open.
+						0x0B | 0x0C => 0x0A,
 						_ => 1,
 					};
 					write_ram_u32(ram, recv_ptr, val);
@@ -1237,6 +1238,13 @@ mod tests {
 			ram[0x0014_0000..0x0014_0004].fill(0);
 			assert_eq!(rpc(&mut sif, &mut ram, sid, 0, &[0])[0], 2, "0x{sid:08X}");
 		}
+	}
+
+	#[test]
+	fn drive_status_reports_a_closed_tray() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+		assert_eq!(rpc(&mut sif, &mut ram, SID_CDVD_SCMD, 0x0C, &[])[0], 0x0A);
 	}
 
 	#[test]
