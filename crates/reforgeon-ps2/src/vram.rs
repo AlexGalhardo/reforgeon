@@ -54,7 +54,83 @@ impl PixelFormat {
 			Self::Psmct32 | Self::Psmct24 | Self::Psmt8h | Self::Psmt4hl | Self::Psmt4hh => (6, 5),
 		}
 	}
+
+	fn page_offsets(self) -> &'static [u16] {
+		match self {
+			Self::Psmct16 => &CT16_PAGE,
+			Self::Psmct16s => &CT16S_PAGE,
+			Self::Psmt8 => &T8_PAGE,
+			Self::Psmt4 => &T4_PAGE,
+			Self::Psmct32 | Self::Psmct24 | Self::Psmt8h | Self::Psmt4hl | Self::Psmt4hh => {
+				&WIDE_PAGE
+			}
+		}
+	}
+
+	/// Position of pixel `(px, py)` of a page from the start of the page, in nibbles.
+	const fn offset_in_page(self, px: u32, py: u32) -> u16 {
+		let (block, within) = match self {
+			Self::Psmct32 | Self::Psmct24 | Self::Psmt8h | Self::Psmt4hl | Self::Psmt4hh => (
+				wide_page_block(px / 8, py / 8),
+				(py % 8 / 2) * NIBBLES_PER_COLUMN + column_word(px, py) * 8,
+			),
+			Self::Psmct16 | Self::Psmct16s => {
+				let block = if matches!(self, Self::Psmct16) {
+					tall_page_block(px / 16, py / 8)
+				} else {
+					ct16s_page_block(px / 16, py / 8)
+				};
+				let halfword = ((px >> 3) & 1)
+					| ((px & 1) << 1)
+					| ((py & 1) << 2)
+					| ((px & 2) << 2)
+					| ((px & 4) << 2);
+				(block, (py % 8 / 2) * NIBBLES_PER_COLUMN + halfword * 4)
+			}
+			Self::Psmt8 => {
+				let byte = ((py >> 1) & 1) | (((px >> 3) & 1) << 1);
+				(
+					wide_page_block(px / 16, py / 16),
+					(py % 16 / 4) * NIBBLES_PER_COLUMN + indexed_column_word(px, py) * 8 + byte * 2,
+				)
+			}
+			Self::Psmt4 => {
+				let nibble = ((py >> 1) & 1) | (((px >> 3) & 3) << 1);
+				(
+					tall_page_block(px / 32, py / 16),
+					(py % 16 / 4) * NIBBLES_PER_COLUMN + indexed_column_word(px, py) * 8 + nibble,
+				)
+			}
+		};
+		#[allow(clippy::cast_possible_truncation, reason = "a page has 16384 nibbles")]
+		{
+			(block * NIBBLES_PER_BLOCK + within) as u16
+		}
+	}
 }
+
+/// Nibble position of every pixel of a page, row by row, computed once at compile time.
+const fn page_table<const PIXELS: usize>(psm: PixelFormat) -> [u16; PIXELS] {
+	let (across, _) = psm.page_shift();
+	let mut table = [0; PIXELS];
+	let mut index = 0;
+	while index < PIXELS {
+		#[allow(
+			clippy::cast_possible_truncation,
+			reason = "a page has at most 16384 pixels"
+		)]
+		let at = index as u32;
+		table[index] = psm.offset_in_page(at & ((1 << across) - 1), at >> across);
+		index += 1;
+	}
+	table
+}
+
+static WIDE_PAGE: [u16; 64 * 32] = page_table(PixelFormat::Psmct32);
+static CT16_PAGE: [u16; 64 * 64] = page_table(PixelFormat::Psmct16);
+static CT16S_PAGE: [u16; 64 * 64] = page_table(PixelFormat::Psmct16s);
+static T8_PAGE: [u16; 128 * 64] = page_table(PixelFormat::Psmt8);
+static T4_PAGE: [u16; 128 * 128] = page_table(PixelFormat::Psmt4);
 
 /// Block number inside a page of 8x4 blocks (32-bit and 8-bit formats).
 const fn wide_page_block(column: u32, row: u32) -> u32 {
@@ -96,54 +172,14 @@ pub(crate) struct Buffer {
 impl Buffer {
 	/// Position of pixel `(x, y)` from the start of local memory, in nibbles. Addresses wrap at
 	/// the end of memory.
-	const fn nibble_address(self, x: u32, y: u32) -> usize {
+	fn nibble_address(self, x: u32, y: u32) -> usize {
 		let (across, down) = self.psm.page_shift();
-		let mut pages_per_row = (self.width * 64) >> across;
-		if pages_per_row == 0 {
-			pages_per_row = 1;
-		}
+		let pages_per_row = ((self.width * 64) >> across).max(1);
 		let page = (y >> down) * pages_per_row + (x >> across);
-		let (px, py) = (x & ((1 << across) - 1), y & ((1 << down) - 1));
-		let (block, within) = match self.psm {
-			PixelFormat::Psmct32
-			| PixelFormat::Psmct24
-			| PixelFormat::Psmt8h
-			| PixelFormat::Psmt4hl
-			| PixelFormat::Psmt4hh => (
-				wide_page_block(px / 8, py / 8),
-				(py % 8 / 2) * NIBBLES_PER_COLUMN + column_word(px, py) * 8,
-			),
-			PixelFormat::Psmct16 | PixelFormat::Psmct16s => {
-				let block = if matches!(self.psm, PixelFormat::Psmct16) {
-					tall_page_block(px / 16, py / 8)
-				} else {
-					ct16s_page_block(px / 16, py / 8)
-				};
-				let halfword = ((px >> 3) & 1)
-					| ((px & 1) << 1)
-					| ((py & 1) << 2)
-					| ((px & 2) << 2)
-					| ((px & 4) << 2);
-				(block, (py % 8 / 2) * NIBBLES_PER_COLUMN + halfword * 4)
-			}
-			PixelFormat::Psmt8 => {
-				let byte = ((py >> 1) & 1) | (((px >> 3) & 1) << 1);
-				(
-					wide_page_block(px / 16, py / 16),
-					(py % 16 / 4) * NIBBLES_PER_COLUMN + indexed_column_word(px, py) * 8 + byte * 2,
-				)
-			}
-			PixelFormat::Psmt4 => {
-				let nibble = ((py >> 1) & 1) | (((px >> 3) & 3) << 1);
-				(
-					tall_page_block(px / 32, py / 16),
-					(py % 16 / 4) * NIBBLES_PER_COLUMN + indexed_column_word(px, py) * 8 + nibble,
-				)
-			}
-		};
-		let address = (self.block + block) as usize * NIBBLES_PER_BLOCK as usize
+		let in_page = ((y & ((1 << down) - 1)) << across) | (x & ((1 << across) - 1));
+		let address = self.block as usize * NIBBLES_PER_BLOCK as usize
 			+ page as usize * NIBBLES_PER_PAGE
-			+ within as usize;
+			+ usize::from(self.psm.page_offsets()[in_page as usize]);
 		address % (GS_VRAM_SIZE * 2)
 	}
 
@@ -153,9 +189,15 @@ impl Buffer {
 		let nibble = self.nibble_address(x, y);
 		let at = nibble / 2;
 		let byte = |offset: usize| u32::from(memory.get(at + offset).copied().unwrap_or(0));
+		let word = || {
+			memory
+				.get(at..)
+				.and_then(<[u8]>::first_chunk)
+				.map_or(0, |&bytes| u32::from_le_bytes(bytes))
+		};
 		match self.psm {
-			PixelFormat::Psmct32 => byte(0) | (byte(1) << 8) | (byte(2) << 16) | (byte(3) << 24),
-			PixelFormat::Psmct24 => byte(0) | (byte(1) << 8) | (byte(2) << 16),
+			PixelFormat::Psmct32 => word(),
+			PixelFormat::Psmct24 => word() & 0x00FF_FFFF,
 			PixelFormat::Psmct16 | PixelFormat::Psmct16s => byte(0) | (byte(1) << 8),
 			PixelFormat::Psmt8 => byte(0),
 			PixelFormat::Psmt4 => (byte(0) >> ((nibble & 1) * 4)) & 0x0F,
@@ -172,15 +214,16 @@ impl Buffer {
 		let [low, second, ..] = value.to_le_bytes();
 		// Where the bits of a sub-byte format sit: byte offset and shift.
 		let (offset, shift) = match self.psm {
-			PixelFormat::Psmct32 | PixelFormat::Psmct24 => {
+			PixelFormat::Psmct32 => {
+				if let Some(word) = memory.get_mut(at..).and_then(<[u8]>::first_chunk_mut) {
+					*word = value.to_le_bytes();
+				}
+				return;
+			}
+			PixelFormat::Psmct24 => {
 				// A 24-bit pixel leaves the top byte to the `PSMT8H` / `PSMT4H*` formats.
-				let bytes = if self.psm == PixelFormat::Psmct32 {
-					4
-				} else {
-					3
-				};
-				if let Some(word) = memory.get_mut(at..at + bytes) {
-					word.copy_from_slice(&value.to_le_bytes()[..bytes]);
+				if let Some(rgb) = memory.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<3>) {
+					rgb.copy_from_slice(&value.to_le_bytes()[..3]);
 				}
 				return;
 			}
