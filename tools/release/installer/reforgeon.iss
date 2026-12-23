@@ -6,7 +6,7 @@
 ; Per user, no administrator rights, nothing outside {app}, a Start menu
 ; entry and the per-user uninstall entry. The data directory of the program
 ; is never created, changed or removed by install or uninstall. No code
-; section, no network, no toolchain, no engine. The installer is not signed.
+; section, no network, no download. The installer is not signed.
 
 #ifndef AppVersion
   #error Give the version with /DAppVersion=X.Y.Z

@@ -18,7 +18,7 @@
 | [`research/`](research/index.md) | Stage 1 research and spike results: feasibility, compiler architecture, hardware, licensing, testing, tooling. Inputs to decisions, not decisions | Present |
 | [`references.md`](references.md) | Index of external projects and sources used, with licences | Present |
 | [`adrs/`](adrs/README.md) | Architecture decision records, `ADR-0001` to `ADR-0021` (the number 0010 is not used), with their status | Present |
-| [`architecture/overview.md`](architecture/overview.md) | Context, components, deployment, sequence and data flow diagrams; layering rule; process isolation; the Rust runtime and the external engine adapter | Present |
+| [`architecture/overview.md`](architecture/overview.md) | Context, components, deployment, sequence and data flow diagrams; layering rule; process isolation; the Rust runtime; historical flows of the removed external engine | Present |
 | [`engine/ps2-bringup-lessons.md`](engine/ps2-bringup-lessons.md) | Bugs already found in the Rust engine and approaches set aside | Present |
 | [`sdds/000-shared-definitions.md`](sdds/000-shared-definitions.md) | Single source of truth for entities, identifiers, states, commands, events, error codes, configuration, file formats, versioning and crate interfaces | Present |
 | `sdds/010` to `050` | Software design documents for the main modules, building on the shared definitions | Present |

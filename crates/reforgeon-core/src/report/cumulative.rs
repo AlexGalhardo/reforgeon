@@ -273,7 +273,7 @@ mod tests {
 		#[test]
 		fn evidence_for_another_engine_or_build_is_ignored() {
 			let mut other_engine = first_frame();
-			other_engine.engine_ref.commit = "c".repeat(40);
+			other_engine.engine_ref.player_sha256 = "c".repeat(64);
 			let mut other_build = first_frame();
 			other_build.build_id = "bld-20250101T000000Z-deadbeef".into();
 			assert_ne!(other_build.build_id, BUILD);

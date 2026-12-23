@@ -39,7 +39,6 @@ fn help_lists_every_command() {
 		"identify",
 		"analyze",
 		"library",
-		"engine",
 		"build",
 		"run",
 		"report",
@@ -158,14 +157,14 @@ fn error_code(out: &Output) -> String {
 #[test]
 fn negative_value_reaches_validation_and_changes_nothing() {
 	let dir = tempfile::tempdir().unwrap();
-	let ok = reforgeon_in(dir.path(), &["config", "set", "engine.jobs", "4"]);
+	let ok = reforgeon_in(dir.path(), &["config", "set", "audio.latency_ms", "4"]);
 	assert_eq!(ok.status.code(), Some(0));
 	let file = dir.path().join("data").join("config.toml");
 	let before = std::fs::read(&file).unwrap();
 
 	for args in [
-		&["--json", "config", "set", "engine.jobs", "-1"][..],
-		&["--json", "config", "set", "--", "engine.jobs", "-1"],
+		&["--json", "config", "set", "audio.latency_ms", "-1"][..],
+		&["--json", "config", "set", "--", "audio.latency_ms", "-1"],
 		&[
 			"--json",
 			"config",
@@ -189,12 +188,12 @@ fn negative_value_reaches_validation_and_changes_nothing() {
 fn negative_value_rules_keep_flags_and_other_commands_strict() {
 	let dir = tempfile::tempdir().unwrap();
 	for args in [
-		&["--json", "config", "set", "engine.jobs", "--verbose"][..],
+		&["--json", "config", "set", "audio.latency_ms", "--verbose"][..],
 		&["--json", "config", "set", "--game", "-1", "run.scale", "2"],
 		&["--json", "config", "set", "-1", "5"],
 		&["--json", "identify", "-1"],
 		&["--json", "config", "get", "-1"],
-		&["--json", "config", "set", "engine.jobs", "-x"],
+		&["--json", "config", "set", "audio.latency_ms", "-x"],
 	] {
 		let out = reforgeon_in(dir.path(), args);
 		let code = error_code(&out);

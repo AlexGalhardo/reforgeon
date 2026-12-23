@@ -18,7 +18,6 @@ exceptions = [
   { crate = "reforgeon-cli", allow = ["AGPL-3.0-or-later"] },
   { crate = "reforgeon-core", allow = ["AGPL-3.0-or-later"] },
   { crate = "reforgeon-disc", allow = ["AGPL-3.0-or-later"] },
-  { crate = "reforgeon-engine", allow = ["AGPL-3.0-or-later"] },
   { crate = "reforgeon-input", allow = ["AGPL-3.0-or-later"] },
   { crate = "reforgeon-oracle", allow = ["AGPL-3.0-or-later"] },
   { crate = "reforgeon-player", allow = ["AGPL-3.0-or-later"] },

@@ -1,7 +1,7 @@
 ---
 title: Install
 description: How to install REFORGEON on Windows x64 via the Inno Setup installer, portable archive, or source build.
-updated: 2026-12-18
+updated: 2026-12-22
 ---
 
 You can install REFORGEON with the Windows x64 Inno Setup installer (`.exe`), unpack the portable archive (`.zip`), or build from source.
@@ -16,7 +16,7 @@ You can install REFORGEON with the Windows x64 Inno Setup installer (`.exe`), un
 
 1. Download `reforgeon-X.Y.Z-windows-x64-portable.zip` and `SHA256SUMS` from the [releases page](https://github.com/AlexGalhardo/reforgeon/releases).
 2. Compare the checksum in PowerShell: `Get-FileHash <file>.zip -Algorithm SHA256`.
-3. Extract the archive to a new folder. It holds `reforgeon-app.exe` (the GPUI Kit launcher), `reforgeon.exe` (the command line) and the licence texts.
+3. Extract the archive to a new folder. It holds `reforgeon-app.exe` (the GPUI Kit launcher), `reforgeon.exe` (the command line), `reforgeon-player.exe` (the game player that a build copies) and the licence texts.
 
 The files are **not signed**, so Windows may show a SmartScreen warning. No game, BIOS or keys are ever included.
 
@@ -29,9 +29,10 @@ git clone https://github.com/AlexGalhardo/reforgeon.git
 cd reforgeon
 cargo build --release -p reforgeon-cli
 cargo build --release -p reforgeon-app
+cargo build --release -p reforgeon-player
 ```
 
-The first command builds the command line, `target/release/reforgeon`. The second builds the launcher, `target/release/reforgeon-app` (on Windows both end in `.exe`). Check that the command line works:
+The first command builds the command line, `target/release/reforgeon`. The second builds the launcher, `target/release/reforgeon-app`, and the third the game player, which both look for in their own folder (on Windows all end in `.exe`). Check that the command line works:
 
 ```bash
 target/release/reforgeon --version

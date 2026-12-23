@@ -1,7 +1,0 @@
-$ reforgeon --json engine prepare
-exit: 0
---- stdout ---
-{"args":{},"event":"job.started","game_id":null,"job_id":"<JOB>","kind":"engine-prepare","schema_version":1,"ts":"<TS>"}
-{"artifact":"fork","bytes_done":10,"bytes_total":10,"count":1,"event":"engine.download.progress","game_id":null,"index":1,"job_id":"<JOB>","schema_version":1,"ts":"<TS>"}
-{"duration_ms":<MS>,"event":"job.finished","game_id":null,"job_id":"<JOB>","result":{"engine":{"commit":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","kind":"native-recomp","toolchain_manifest_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"state":"prepared","tools_ok":true},"schema_version":1,"state":"succeeded","ts":"<TS>"}
---- stderr ---

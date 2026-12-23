@@ -1,9 +1,9 @@
 //! Golden outputs of every command in human and JSON modes, and the privacy scan of those
 //! outputs.
 //!
-//! The scenario runs in process over a core with an injected fake engine (the real binary has
-//! no engine pin); `--help` and `--version` are goldens of the real binary. Timestamps, job and
-//! build ids, durations and the temporary directory are normalised before comparing.
+//! The scenario runs in process, and its build copies the fake player of the tests; `--help` and
+//! `--version` are goldens of the real binary. Timestamps, job and build ids, durations, process
+//! ids, the player's hash and name and the temporary directory are normalised before comparing.
 //! `REFORGEON_BLESS_GOLDEN=1` rewrites the files and then fails the test on purpose; it is
 //! refused when `CI` is set.
 
@@ -15,9 +15,6 @@
 
 #[path = "support/elf.rs"]
 mod elf;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared helpers; each test file uses some")]
-mod fake_engine;
 #[path = "support/harness.rs"]
 #[allow(dead_code, reason = "shared helpers; each test file uses some")]
 mod harness;
@@ -44,16 +41,13 @@ const STEPS: &[(&str, &[&str])] = &[
 	("config-set", &["config", "set", "run.scale", "2"]),
 	("config-get", &["config", "get", "run.scale"]),
 	("config-list", &["config", "list"]),
-	("engine-status-before", &["engine", "status"]),
-	("engine-prepare", &["engine", "prepare"]),
-	("engine-verify", &["engine", "verify"]),
-	("engine-status-after", &["engine", "status"]),
 	("build", &["build", GAME]),
 	("run", &["run", GAME]),
 	("report", &["report", GAME]),
 	("doctor", &["doctor"]),
 	("config-unset", &["config", "unset", "run.scale"]),
 	("library-remove", &["library", "remove", GAME, "--yes"]),
+	("!forget-starts", &[]),
 	(
 		"config-set-library-dirs",
 		&["config", "set", "paths.library_dirs", "@dir"],
@@ -147,6 +141,10 @@ fn saves_action(rig: &Rig, action: &str) {
 			fs::write(dir.join("card.ps2"), synthetic_card(seed)).expect("card");
 		}
 		"pause" => std::thread::sleep(std::time::Duration::from_millis(1100)),
+		// The fake player notes each start next to the image; the scan must not list that note.
+		"forget-starts" => {
+			fs::remove_file(rig.dir.path().join("game.iso.started")).expect("the start note");
+		}
 		other => panic!("unknown action {other}"),
 	}
 }
@@ -159,7 +157,7 @@ fn golden_dir() -> PathBuf {
 
 /// Runs the whole scenario in one mode over a fresh data directory.
 fn scenario(json: bool) -> (Rig, Vec<(String, Vec<String>, Run)>) {
-	let rig = Rig::new(false, false);
+	let rig = Rig::new(false);
 	let image = rig.game_image();
 	let mut runs = Vec::new();
 	let patch_dir = rig.dir.path().join("user-patches");
@@ -291,7 +289,7 @@ fn every_command_matches_its_golden_in_both_modes() {
 
 #[test]
 fn help_and_version_of_the_real_binary_match_their_goldens() {
-	let rig = Rig::new(false, false);
+	let rig = Rig::new(false);
 	let mut blessed = false;
 	for (name, args) in [
 		("help.human.txt", vec!["--help"]),
@@ -313,6 +311,13 @@ impl MapOwned for Vec<&str> {
 	fn map_owned(&self) -> Vec<String> {
 		self.iter().map(|s| (*s).to_owned()).collect()
 	}
+}
+
+/// `player_sha256` of the manifest a build prints.
+fn player_hash(run: &Run) -> String {
+	const KEY: &str = "\"player_sha256\":\"";
+	let at = run.stdout.find(KEY).expect("the player hash") + KEY.len();
+	run.stdout[at..at + 64].to_owned()
 }
 
 /// The hashes a patch command shows about the user's own patch (its file hash and the hash of
@@ -401,6 +406,10 @@ fn no_output_holds_a_host_path_a_foreign_hash_or_a_disc_file_name() {
 			let mut allowed = vec![image_hash.clone()];
 			if name.starts_with("patch-") || name.starts_with("saves-") {
 				allowed.extend(patch_hashes(run, json));
+			}
+			// The build names the player it copied, a program of the release, by its hash.
+			if name == "build" {
+				allowed.push(player_hash(run));
 			}
 			let found = privacy::violation(rig.dir.path(), &typed, &allowed, run);
 			assert_eq!(found, None, "{name} ({mode})");

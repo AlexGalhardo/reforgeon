@@ -11,19 +11,12 @@ use crate::saves::BackupId;
 /// Directories created when the data directory is opened.
 const FIXED_DIRS: &[&[&str]] = &[
 	&["games"],
-	&["engine"],
 	&["builds"],
 	&["cache"],
 	&["cache", "locks"],
 	&["logs"],
 	&["diagnostics"],
 ];
-
-/// Hexadecimal digits of the commit that name the engine directory.
-const ENGINE_DIR_DIGITS: usize = 12;
-
-/// Name of the record `reforgeon-engine` writes inside a prepared engine directory.
-pub(crate) const PREPARED_RECORD: &str = ".reforge-prepared.json";
 
 /// Paths inside one data directory.
 ///
@@ -117,40 +110,6 @@ impl DataDirLayout {
 		self.root.join("builds").join(id.as_str())
 	}
 
-	/// `engine/<first 12 digits of the commit>/`.
-	///
-	/// A directory named with a full commit by an earlier build is never looked at, moved or
-	/// deleted: it simply is not this path.
-	///
-	/// # Errors
-	/// `RF-IO-004` when `commit` is empty, is a dot-only name, or has anything but
-	/// ASCII letters, digits, `-`, `_` or `.`.
-	/// `RF-ENGINE-008` when the directory already holds a preparation record for a different
-	/// commit that shares the same 12 digits.
-	pub fn engine_dir(&self, commit: &str) -> Result<PathBuf, CoreError> {
-		let plain = !commit.is_empty()
-			&& commit
-				.bytes()
-				.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-			&& commit.bytes().any(|b| b != b'.');
-		if !plain {
-			return Err(escape_error("engine directory name is not a plain name"));
-		}
-		let short = commit.get(..ENGINE_DIR_DIGITS).unwrap_or(commit);
-		let dir = self.root.join("engine").join(short);
-		if let Some(recorded) = recorded_commit(&dir)
-			&& recorded != commit
-		{
-			// The registry has no dedicated code for this case; RF-ENGINE-008 is "engine commit
-			// does not match", which is what a shared prefix amounts to.
-			return Err(CoreError::lower(
-				ErrorCode::parse("RF-ENGINE-008").unwrap_or(ErrorCode::IO_ESCAPE),
-				"another engine commit with the same first 12 digits is already prepared here",
-			));
-		}
-		Ok(dir)
-	}
-
 	#[must_use]
 	pub fn cache_dir(&self) -> PathBuf {
 		self.root.join("cache")
@@ -233,17 +192,6 @@ impl DataDirLayout {
 	}
 }
 
-/// The full commit of the preparation record in `engine_root`, when there is a readable one.
-fn recorded_commit(engine_root: &Path) -> Option<String> {
-	let text = fs::read_to_string(engine_root.join(PREPARED_RECORD)).ok()?;
-	let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-	value
-		.get("engine_ref")?
-		.get("commit")?
-		.as_str()
-		.map(str::to_owned)
-}
-
 /// Refuses a symbolic link or Windows junction (`std` reports both as symlinks) at `path`.
 /// The data-directory root itself is not checked: a user may point `--data-dir` at a link.
 fn refuse_link(path: &Path) -> Result<(), CoreError> {
@@ -305,7 +253,6 @@ mod tests {
 			l.patches_dir(&g),
 			l.mods_dir(&g),
 			l.builds_dir(&g),
-			l.engine_dir("0123abcd").expect("plain name"),
 			l.cache_dir(),
 			l.locks_dir(),
 			l.logs_dir(),
@@ -319,15 +266,6 @@ mod tests {
 			l.identity_path(&g)
 				.ends_with(Path::new("games").join("SLUS-21672").join("identity.json"))
 		);
-	}
-
-	#[test]
-	fn engine_dir_rejects_non_plain_names() {
-		let (_dir, l) = layout();
-		for bad in ["", ".", "..", "../x", "a/b", "a\\b", "a b", "/abs", "c:"] {
-			let code = l.engine_dir(bad).err().and_then(|e| e.code());
-			assert_eq!(code, Some("RF-IO-004"), "{bad:?}");
-		}
 	}
 
 	#[test]
@@ -375,14 +313,7 @@ mod tests {
 		let nested = DataDirLayout::new(dir.path().join("a").join("b"));
 		nested.ensure_dirs().expect("create");
 		nested.ensure_dirs().expect("idempotent");
-		for sub in [
-			"games",
-			"engine",
-			"builds",
-			"cache/locks",
-			"logs",
-			"diagnostics",
-		] {
+		for sub in ["games", "builds", "cache/locks", "logs", "diagnostics"] {
 			assert!(nested.root().join(sub).is_dir(), "{sub}");
 		}
 	}

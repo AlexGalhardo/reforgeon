@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub use reforgeon_core::find_player;
 use reforgeon_core::ps2::{
 	IssueCategory, IssueRecorder, IssueSeverity, PackageConfig, RecompStageEvent, RuntimeIssue,
 	package_game, resolve_issues_dir,
@@ -196,16 +197,6 @@ pub const STAGE_LABELS: [&str; 6] = [
 	"5. Write the game settings",
 	"6. Ready to play",
 ];
-
-/// The prebuilt game player that ships next to the launcher.
-#[must_use]
-pub fn find_player() -> Option<PathBuf> {
-	let launcher = std::env::current_exe().ok()?;
-	let player = launcher
-		.parent()?
-		.join(format!("reforgeon-player{}", std::env::consts::EXE_SUFFIX));
-	player.is_file().then_some(player)
-}
 
 /// Handle to a running background native Rust forge job, polled cleanly by the UI thread.
 #[derive(Clone)]

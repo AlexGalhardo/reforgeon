@@ -88,13 +88,20 @@ impl Backend for Fake {
 	fn identify(&self, _: &str, sink: &mut dyn EventSink) -> Result<(), BackendError> {
 		self.emit(sink)
 	}
-	fn build(&self, _: &str, sink: &mut dyn EventSink) -> Result<(), BackendError> {
+	fn build(
+		&self,
+		game: &str,
+		player: Option<&std::path::Path>,
+		sink: &mut dyn EventSink,
+	) -> Result<(), BackendError> {
+		if let Some(player) = player {
+			self.calls
+				.borrow_mut()
+				.push(format!("build({game},{})", player.display()));
+		}
 		self.emit(sink)
 	}
 	fn library_show(&self, _: &str) -> Result<Value, BackendError> {
-		self.doc.clone()
-	}
-	fn engine_status(&self) -> Result<Value, BackendError> {
 		self.doc.clone()
 	}
 	fn patch_list(&self, _: &str) -> Result<Value, BackendError> {
@@ -152,12 +159,6 @@ impl Backend for Fake {
 		self.emit(sink)
 	}
 	fn library_add(&self, _: &str, sink: &mut dyn EventSink) -> Result<(), BackendError> {
-		self.emit(sink)
-	}
-	fn engine_prepare(&self, sink: &mut dyn EventSink) -> Result<(), BackendError> {
-		self.emit(sink)
-	}
-	fn engine_verify(&self, sink: &mut dyn EventSink) -> Result<(), BackendError> {
 		self.emit(sink)
 	}
 	fn run(&self, _: &str, _: Option<&str>, sink: &mut dyn EventSink) -> Result<(), BackendError> {
@@ -344,24 +345,31 @@ fn a_failed_job_renders_once_in_each_mode() {
 fn a_job_error_without_a_failed_event_becomes_a_document_or_text() {
 	let mut fake = Fake::new();
 	fake.job = Err(BackendError {
-		message: "engine not prepared".to_owned(),
-		hint: Some("run reforgeon engine prepare".to_owned()),
-		..failed(Some("RF-ENGINE-001"), 20)
+		message: "player missing".to_owned(),
+		hint: Some("pass --player".to_owned()),
+		..failed(Some("RF-ENGINE-010"), 20)
 	});
 	let r = exec(&["--json", "build", "SLUS-21672"], &fake);
-	assert_eq!(r.status, ExitStatus::EngineNotPrepared);
+	assert_eq!(r.status, ExitStatus::PlayerMissing);
 	let doc = &lines(&r.out)[0];
 	assert_eq!(doc["ok"], false);
-	assert_eq!(doc["error"]["code"], "RF-ENGINE-001");
+	assert_eq!(doc["error"]["code"], "RF-ENGINE-010");
 	assert_eq!(doc["error"]["exit_code"], 20);
-	assert_eq!(doc["error"]["hint"], "run reforgeon engine prepare");
+	assert_eq!(doc["error"]["hint"], "pass --player");
 	assert_eq!(r.err, "");
 	let r = exec(&["build", "SLUS-21672"], &fake);
 	assert_eq!(
 		r.err,
-		"error: engine not prepared [RF-ENGINE-001]\nhint: run reforgeon engine prepare\n"
+		"error: player missing [RF-ENGINE-010]\nhint: pass --player\n"
 	);
 	assert_eq!(r.out, "");
+}
+
+#[test]
+fn the_player_flag_reaches_the_backend() {
+	let fake = Fake::new();
+	exec(&["build", "SLUS-21672", "--player", "p.exe"], &fake);
+	assert_eq!(*fake.calls.borrow(), ["build(SLUS-21672,p.exe)"]);
 }
 
 #[test]

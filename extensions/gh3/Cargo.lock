@@ -180,16 +180,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs4"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e72ed92b67c146290f88e9c89d60ca163ea417a446f61ffd7b72df3e7f1dfd5"
-dependencies = [
- "rustix",
- "windows-sys",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -402,10 +392,8 @@ dependencies = [
 name = "reforgeon-core"
 version = "0.8.0"
 dependencies = [
- "fs4",
  "reforgeon-analysis",
  "reforgeon-disc",
- "reforgeon-engine",
  "reforgeon-input",
  "reforgeon-ps2",
  "serde",
@@ -421,17 +409,6 @@ version = "0.8.0"
 dependencies = [
  "chd",
  "sha2",
-]
-
-[[package]]
-name = "reforgeon-engine"
-version = "0.8.0"
-dependencies = [
- "reforgeon-disc",
- "serde",
- "serde_json",
- "sha2",
- "toml",
 ]
 
 [[package]]

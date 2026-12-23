@@ -9,15 +9,15 @@ use reforgeon_core::{RemoveScope, SaveKind};
 
 #[path = "support/bounded.rs"]
 mod bounded;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared with the other core tests")]
-mod fake_engine;
 #[path = "support/games.rs"]
 #[allow(dead_code, reason = "shared with the other core tests")]
 mod games;
 #[path = "support/links.rs"]
 #[allow(dead_code, reason = "shared with the other core tests")]
 mod links;
+#[path = "support/player.rs"]
+#[allow(dead_code, reason = "shared with the other core tests")]
+mod player;
 #[path = "support/saves_rig.rs"]
 #[allow(dead_code, reason = "shared with the other saves tests")]
 mod saves_rig;

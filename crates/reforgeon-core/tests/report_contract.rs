@@ -3,7 +3,6 @@
 //! Only the items of that section are named here, besides the types a job needs to exist.
 
 use std::fs;
-use std::sync::Arc;
 
 use reforgeon_analysis::test_support::ElfBuilder;
 use reforgeon_core::{
@@ -13,10 +12,9 @@ use reforgeon_core::{
 use reforgeon_disc::test_support::IsoBuilder;
 use serde_json::json;
 
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared with the build and run tests")]
-mod fake_engine;
-use fake_engine::FakeEngine;
+#[path = "support/player.rs"]
+#[allow(dead_code, reason = "shared with the other core tests")]
+mod player;
 
 #[path = "support/bounded.rs"]
 mod bounded;
@@ -39,7 +37,7 @@ fn the_contract_items_work_together_end_to_end() {
 			data_dir: dir.path().join("data"),
 			offline: false,
 		},
-		CoreDeps::default().with_engine(Arc::new(FakeEngine::new(true))),
+		CoreDeps::default(),
 	)
 	.expect("open");
 	core.library_add(&image)
@@ -51,7 +49,7 @@ fn the_contract_items_work_together_end_to_end() {
 		.expect("submit")
 		.wait_bounded()
 		.expect("analysis");
-	core.build(&GameRef::Id(id.clone()), None)
+	core.build(&GameRef::Id(id.clone()), player::options())
 		.expect("submit")
 		.wait_bounded()
 		.expect("build");
@@ -93,7 +91,7 @@ fn the_contract_items_work_together_end_to_end() {
 
 	let text = fs::read_to_string(dir.path().join("data").join(&paths.json)).expect("json file");
 	let report: CompatReport = serde_json::from_str(&text).expect("report parses");
-	assert_eq!(report.schema_version, 1);
+	assert_eq!(report.schema_version, 2);
 	assert_eq!(report.level.number(), 4);
 	let summary = ReportSummary {
 		level: report.level,

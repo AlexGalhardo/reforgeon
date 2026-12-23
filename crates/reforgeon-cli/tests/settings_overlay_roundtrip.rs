@@ -7,9 +7,6 @@ use serde_json::{Value, json};
 
 #[path = "support/elf.rs"]
 mod elf;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared helpers; each test file uses some")]
-mod fake_engine;
 #[path = "support/harness.rs"]
 #[allow(dead_code, reason = "shared helpers; each test file uses some")]
 mod harness;
@@ -126,7 +123,7 @@ fn cases() -> Vec<Case> {
 }
 
 fn rig_with_game() -> Rig {
-	let rig = Rig::new(false, false);
+	let rig = Rig::new(false);
 	let image = rig.game_image();
 	let add = rig.cli(&["library", "add", &image]);
 	assert_eq!(add.code, 0, "{}", add.stderr);
@@ -273,7 +270,7 @@ fn list_groups_the_menu_keys_in_registry_order_and_shows_each_source() {
 	let listed = rig.cli(&["--json", "config", "list", "--game", GAME]);
 	let rows = data(&listed);
 	let rows = rows.as_array().expect("rows");
-	assert_eq!(rows.len(), 43);
+	assert_eq!(rows.len(), 39);
 	let keys: Vec<&str> = rows
 		.iter()
 		.map(|r| r["key"].as_str().expect("key"))
@@ -284,7 +281,7 @@ fn list_groups_the_menu_keys_in_registry_order_and_shows_each_source() {
 	assert_eq!(
 		groups,
 		[
-			"paths", "engine", "network", "run", "ui", "saves", "overlay", "video", "audio"
+			"paths", "network", "run", "ui", "saves", "overlay", "video", "audio"
 		],
 		"each group is one contiguous block"
 	);

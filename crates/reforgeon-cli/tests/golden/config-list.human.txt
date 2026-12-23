@@ -1,48 +1,44 @@
 $ reforgeon config list
 exit: 0
 --- stdout ---
-KEY                               VALUE                                     SOURCE   NOTE
-paths.library_dirs                []                                        default
-paths.output_dir                                                            default
-engine.kind                       native-recomp                             default
-engine.commit                     955a125621343c5dfbb08d3e9724fea4d6bfb299  default
-engine.jobs                       0                                         default
-network.allow_toolchain_download  true                                      default
-network.allow_patch_lookup        false                                     default
-run.backend                       auto                                      default
-run.scale                         2                                         global
-run.fullscreen                    false                                     default
-ui.language                       en                                        default
-ui.theme                          system                                    default
-saves.backup_retention            5                                         default
-saves.auto_backup                 true                                      default
-overlay.enabled                   true                                      default  not yet applied
-overlay.hotkey                    F1                                        default  not yet applied
-overlay.gamepad_chord             select+start                              default  not yet applied
-overlay.pause_on_open             true                                      default  not yet applied
-overlay.hud                       off                                       default  not yet applied
-overlay.hud_position              top-left                                  default  not yet applied
-overlay.scale                     100                                       default  not yet applied
-overlay.opacity                   80                                        default  not yet applied
-overlay.reduced_motion            false                                     default  not yet applied
-overlay.high_contrast             false                                     default  not yet applied
-video.window_mode                 windowed                                  default  not yet applied
-video.resolution                  1280x720                                  default  not yet applied
-video.aspect                      auto                                      default  not yet applied
-video.vsync                       true                                      default  not yet applied
-video.fps_limit                   0                                         default  not yet applied
-video.frame_pacing                auto                                      default  not yet applied
-video.fps_floor                   0                                         default  not yet applied
-video.dynamic_resolution          false                                     default  not yet applied
-video.min_scale                   50                                        default  not yet applied
-video.upscale                     none                                      default  not yet applied
-video.sharpness                   50                                        default  not yet applied
-video.texture_filter              native                                    default  not yet applied
-video.anisotropy                  1                                         default  not yet applied
-video.msaa                        off                                       default  not yet applied
-video.fxaa                        false                                     default  not yet applied
-audio.volume                      100                                       default  not yet applied
-audio.mute_when_unfocused         true                                      default  not yet applied
-audio.latency_ms                  0                                         default  not yet applied
-audio.output_device                                                         default  not yet applied
+KEY                         VALUE         SOURCE   NOTE
+paths.library_dirs          []            default
+paths.output_dir                          default
+network.allow_patch_lookup  false         default
+run.backend                 auto          default  not yet applied
+run.scale                   2             global
+run.fullscreen              false         default
+ui.language                 en            default
+ui.theme                    system        default
+saves.backup_retention      5             default
+saves.auto_backup           true          default
+overlay.enabled             true          default  not yet applied
+overlay.hotkey              F1            default  not yet applied
+overlay.gamepad_chord       select+start  default  not yet applied
+overlay.pause_on_open       true          default  not yet applied
+overlay.hud                 off           default  not yet applied
+overlay.hud_position        top-left      default  not yet applied
+overlay.scale               100           default  not yet applied
+overlay.opacity             80            default  not yet applied
+overlay.reduced_motion      false         default  not yet applied
+overlay.high_contrast       false         default  not yet applied
+video.window_mode           windowed      default  not yet applied
+video.resolution            1280x720      default  not yet applied
+video.aspect                auto          default  not yet applied
+video.vsync                 true          default  not yet applied
+video.fps_limit             0             default  not yet applied
+video.frame_pacing          auto          default  not yet applied
+video.fps_floor             0             default  not yet applied
+video.dynamic_resolution    false         default  not yet applied
+video.min_scale             50            default  not yet applied
+video.upscale               none          default  not yet applied
+video.sharpness             50            default  not yet applied
+video.texture_filter        native        default  not yet applied
+video.anisotropy            1             default  not yet applied
+video.msaa                  off           default  not yet applied
+video.fxaa                  false         default  not yet applied
+audio.volume                100           default  not yet applied
+audio.mute_when_unfocused   true          default  not yet applied
+audio.latency_ms            0             default  not yet applied
+audio.output_device                       default  not yet applied
 --- stderr ---

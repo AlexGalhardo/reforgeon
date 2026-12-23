@@ -1,5 +1,8 @@
 # macOS test checklist (M1 Mac)
 
+> **Note of 2026-12-22:** the `engine` commands were removed (ADR-0021). Skip steps 3.4 and 3.5. The macOS archive does not include `reforgeon-player`, so no game can be built from it.
+
+
 For the owner's session after `v0.6.0` (`TASK-467` of `docs/plans/024-macos-support.md`). Record **pass or fail** and, where noted, an aggregate (a duration, an exit code, a count). Do not record or paste a disc hash, a disc file name, a serial, a file listing, a screenshot of a game or any path with your name in it. If a step fails, write the step number, what you did and the exact message of the program in your own words, and go on with the next step.
 
 Replace `X.Y.Z` with the version under test. Status of the build under test: experimental, untested on real hardware.

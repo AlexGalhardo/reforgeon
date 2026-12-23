@@ -1,6 +1,6 @@
 //! Test helper: takes one lock, reports it on stdout, and holds it until stdin closes.
 //!
-//! Usage: `lock_holder <data_dir> <settings|library|engine|game-AAAA-NNNNN> [timeout_ms]`.
+//! Usage: `lock_holder <data_dir> <settings|library|game-AAAA-NNNNN> [timeout_ms]`.
 //! Exit status 0 after a normal release, 3 when the lock could not be taken, 2 on bad usage.
 
 use std::io::{Read, Write};
@@ -13,7 +13,6 @@ fn parse_name(text: &str) -> Option<LockName> {
 	match text {
 		"settings" => Some(LockName::Settings),
 		"library" => Some(LockName::Library),
-		"engine" => Some(LockName::Engine),
 		other => other
 			.strip_prefix("game-")
 			.and_then(|id| GameId::new(id).ok())

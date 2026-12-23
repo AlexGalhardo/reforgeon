@@ -22,11 +22,10 @@ Data directory
   the data directory in place; delete that directory yourself if you want
   the data gone.
 
-Building games is not tested on ${cpu_text}
-  The recompilation engine compiles a game with the Rust toolchain from this
-  project's source code. Whether that works on ${cpu_text} is unknown and this
-  build promises nothing about it. A launcher that opens does not mean that games
-  can be built.
+Building games is not available in this archive
+  It does not include reforgeon-player, the program that holds the
+  recompilation engine, so no game can be built from it. A launcher that opens
+  does not mean that games can be built.
 
 No game data
   This archive contains no disc image, BIOS, firmware, key, game asset or

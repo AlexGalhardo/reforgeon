@@ -1,5 +1,8 @@
 # PRD 020: Recompilation workflow
 
+> **Note of 2026-12-22:** the requirements about preparing and driving an external engine are withdrawn with it (ADR-0021). A build packages the prebuilt player, with no download and no compiler (ADR-0022). The requirements below have not been rewritten yet.
+
+
 ## Summary
 
 - Covers identify, analyse, engine preparation, build, progress, cancellation and failure handling.

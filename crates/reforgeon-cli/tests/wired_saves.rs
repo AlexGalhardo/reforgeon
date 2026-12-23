@@ -9,9 +9,6 @@ use std::path::PathBuf;
 
 #[path = "support/elf.rs"]
 mod elf;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared helpers; each test file uses some")]
-mod fake_engine;
 #[path = "support/harness.rs"]
 #[allow(dead_code, reason = "shared helpers; each test file uses some")]
 mod harness;
@@ -30,7 +27,7 @@ use harness::{GAME, Rig};
 use held_lock::Held;
 
 fn rig_with_game() -> Rig {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	let image = rig.game_image();
 	let added = rig.binary(&["library", "add", &image]);
 	assert_eq!(added.code, 0, "{}", added.stderr);
@@ -437,7 +434,7 @@ fn no_saves_output_holds_the_data_directory_or_a_foreign_hash() {
 
 #[test]
 fn help_lists_the_saves_group_and_its_flags() {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	let help = rig.binary(&["--help"]);
 	assert_eq!(help.code, 0);
 	assert!(

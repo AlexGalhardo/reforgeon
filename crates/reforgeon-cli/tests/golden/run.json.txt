@@ -2,7 +2,7 @@ $ reforgeon --json run SLUS-21672
 exit: 0
 --- stdout ---
 {"args":{"build_id":"<BUILD>"},"event":"job.started","game_id":"SLUS-21672","job_id":"<JOB>","kind":"run","schema_version":1,"ts":"<TS>"}
-{"build_id":"<BUILD>","command_id":"scale2-auto-windowed","event":"run.started","game_id":"SLUS-21672","job_id":"<JOB>","pid":4242,"schema_version":1,"ts":"<TS>"}
+{"build_id":"<BUILD>","command_id":"scale2-windowed","event":"run.started","game_id":"SLUS-21672","job_id":"<JOB>","pid":<PID>,"schema_version":1,"ts":"<TS>"}
 {"build_id":"<BUILD>","duration_ms":<MS>,"event":"run.exited","exit_status":0,"game_id":"SLUS-21672","job_id":"<JOB>","schema_version":1,"signal":null,"ts":"<TS>"}
 {"duration_ms":<MS>,"event":"job.finished","game_id":"SLUS-21672","job_id":"<JOB>","result":{"build_id":"<BUILD>","duration_ms":<MS>,"exit_code":0},"schema_version":1,"state":"succeeded","ts":"<TS>"}
 --- stderr ---

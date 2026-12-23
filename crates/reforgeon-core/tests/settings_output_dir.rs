@@ -129,15 +129,15 @@ fn a_stored_folder_that_is_refused_now_is_dropped_and_the_rest_still_loads() {
 	for value in bad {
 		std::fs::write(
 			&config,
-			format!("[paths]\noutput_dir = \"{value}\"\n\n[engine]\njobs = 3\n"),
+			format!("[paths]\noutput_dir = \"{value}\"\n\n[run]\nscale = 3\n"),
 		)
 		.expect("write");
 		let core = open(dir.path());
 		let got = |key| core.settings().get(key, None).expect("readable").value;
 		assert_eq!(got("paths.output_dir"), json!(""));
-		assert_eq!(got("engine.jobs"), json!(3));
+		assert_eq!(got("run.scale"), json!(3));
 		core.settings()
-			.set("engine.jobs", "4", None)
+			.set("run.scale", "4", None)
 			.expect("the other settings can be changed");
 		let text = std::fs::read_to_string(&config).expect("read");
 		assert!(!text.contains("output_dir"), "{text}");
@@ -148,10 +148,10 @@ fn a_stored_folder_that_is_refused_now_is_dropped_and_the_rest_still_loads() {
 fn a_settings_file_without_the_key_still_loads() {
 	let dir = tempfile::tempdir().expect("temp dir");
 	let config = open(dir.path()).layout().config_path();
-	std::fs::write(&config, "[engine]\njobs = 3\n").expect("write");
+	std::fs::write(&config, "[run]\nscale = 3\n").expect("write");
 	let core = open(dir.path());
 	let got = |key| core.settings().get(key, None).expect("readable");
-	assert_eq!(got("engine.jobs").value, json!(3));
+	assert_eq!(got("run.scale").value, json!(3));
 	assert_eq!(got("paths.output_dir").source, Source::Default);
 }
 

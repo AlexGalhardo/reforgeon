@@ -2,7 +2,7 @@
 
 ## Summary
 
-- Status: not the PlayStation 2 path since 2026-12-22, which is [SDD-060](060-ps2-native-engine.md). The `reforgeon-engine` crate is still in the code; whether it stays is not decided, and this text has not been checked against it.
+- Status: historical. The `reforgeon-engine` crate was removed on 2026-12-22 ([ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md)). PlayStation 2 is served by [SDD-060](060-ps2-native-engine.md).
 - `reforgeon-engine` defines the `Engine` trait and one implementation, `NativeRecompEngine`, which drives the project's fork of the MIT-licensed native recompilation engine through its command-line scripts as child processes. The engine's graphical app, self-update and automatic patch lookup are never used.
 - Preparing the engine means placing a pinned source snapshot and a pinned toolchain under `engine/<commit>/` with every archive checked against a pinned SHA-256. Nothing is installed system-wide; no administrator rights are needed.
 - Building runs the engine's port script with the native-only option, turns its six `== [n/6]` stage lines into events, keeps the log and writes `build-manifest.json`.

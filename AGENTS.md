@@ -8,7 +8,7 @@ Primary instruction file for any coding agent working in this repository. Read i
 - Order of work, fixed by ADR-0015: PlayStation 2 on Windows (milestone M-A: one title playable through the launcher), then the in-game menu and the launcher update, then PlayStation 2 on Linux and macOS, then PlayStation 2 as an Android build target (ADR-0018), then PlayStation Portable (ADR-0016). No other console is planned, documented or tested. The active queue is `docs/plans/00-roadmap.md`.
 - Terms: the **guest** is the console a game comes from, the **host** is the machine REFORGEON runs on, the **target** is the system a game is built for. Android is only ever a target.
 - The maintainer chose REFORGEON as the official name on 2026-11-28; the project was called PS2-REFORGE before. Crate, binary, data-folder and file names use `reforgeon` since EPIC-028 (ADR-0019); published versions, the changelog history and the engine fork keep the names they had. The trademark and legal review of the name is still open.
-- Written in Rust; the launcher uses GPUI Kit (ADR-0020). Rust is the default for all new code; the exceptions are listed in ADR-0017. The PlayStation 2 recompiler and runtime are the own crate `reforgeon-ps2` (ADR-0015, amendment of 2026-12-22); the C++ engine import of EPIC-026 is not planned, and the external-engine adapter `reforgeon-engine` stays until the maintainer decides.
+- Written in Rust; the launcher uses GPUI Kit (ADR-0020). Rust is the default for all new code; the exceptions are listed in ADR-0017. The PlayStation 2 recompiler and runtime are the own crate `reforgeon-ps2` (ADR-0015, amendment of 2026-12-22); there is no external engine (ADR-0021), and a game is built by packaging the prebuilt `reforgeon-player` (ADR-0022).
 - The project never distributes disc images, BIOS, firmware, keys, game assets, generated game code or recompiled binaries. Decryption keys always come from the user (ADR-0016).
 - Nothing is implemented unless code and tests exist. Documents say "shall" for requirements and "planned" for the rest.
 - Canonical names, entities, commands and paths: `docs/sdds/000-shared-definitions.md`.
@@ -18,7 +18,7 @@ Primary instruction file for any coding agent working in this repository. Read i
 
 | Path | Content |
 | --- | --- |
-| `crates/` | Rust workspace members (`reforgeon-disc`, `reforgeon-analysis`, `reforgeon-engine`, `reforgeon-input`, `reforgeon-ps2`, `reforgeon-core`, `reforgeon-cli`, `reforgeon-app`, `reforgeon-oracle`); named `reforgeon-*` (ADR-0019) |
+| `crates/` | Rust workspace members (`reforgeon-disc`, `reforgeon-analysis`, `reforgeon-input`, `reforgeon-ps2`, `reforgeon-player`, `reforgeon-core`, `reforgeon-cli`, `reforgeon-app`, `reforgeon-oracle`); named `reforgeon-*` (ADR-0019) |
 | `extensions/` | Optional extensions with their own workspace (`gh3`) |
 | `docs/` | Public documentation: architecture, PRDs, ADRs, SDDs, plans (roadmap and epics), research, testing, security |
 | `.agents/rules/` | Short binding rules, one topic per file |
@@ -28,7 +28,7 @@ Primary instruction file for any coding agent working in this repository. Read i
 | `worktrees/` | One git worktree per senior (local, ignored) |
 | `games/`, `bios/`, `references/`, `development/` | Local-only, ignored; see non-negotiables |
 
-Layering: `reforgeon-app` and `reforgeon-cli` depend only on `reforgeon-core`; `reforgeon-core` depends on `reforgeon-disc`, `reforgeon-analysis`, `reforgeon-engine`, `reforgeon-input`, `reforgeon-ps2`; nothing depends upward. Per-game logic never lives in universal code.
+Layering: `reforgeon-app` and `reforgeon-cli` depend only on `reforgeon-core`; `reforgeon-core` depends on `reforgeon-disc`, `reforgeon-analysis`, `reforgeon-input`, `reforgeon-ps2`; `reforgeon-player` depends on `reforgeon-input` and `reforgeon-ps2`; nothing depends upward. Per-game logic never lives in universal code.
 
 ## Mandatory Session-Start & Continuous Rust Skills (BeautifulRust)
 

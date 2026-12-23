@@ -1,5 +1,8 @@
 # Check of the data directory migration (EPIC-028 TASK-567)
 
+> **Note of 2026-12-22:** this check was written for version 0.7.0. The `engine` commands it uses no longer exist (ADR-0021), and the migration no longer touches engine records. Do not run the engine steps with a later build.
+
+
 ## Summary
 
 - A manual check, done by the maintainer on a machine that already has a real data directory from a version before the rename. No test can stand in for it: the automated tests use temporary directories only and never touch the real one. An agent must not run any of it.

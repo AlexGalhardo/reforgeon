@@ -1,6 +1,6 @@
 """Release notes generator (EPIC-017 D-10, D-16).
 
-notes.py --version X.Y.Z --dist dist/ [--engine-status FILE] [--signing FILE]
+notes.py --version X.Y.Z --dist dist/ [--signing FILE]
          [--provenance none|verified] [--changelog CHANGELOG.md] [--records docs/release/test-records]
          [--tag-url-base URL] --out dist/RELEASE_NOTES.md
 
@@ -24,8 +24,6 @@ REPO_URL = "https://github.com/AlexGalhardo/reforgeon"
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\Z")
 BULLET_RE = re.compile(r"^- .+ \(\[[0-9a-f]{7,40}\]\(https://github\.com/[^)\s]+/commit/[0-9a-f]{7,40}\)\)$")
 GROUP_RE = re.compile(r"^### (Added|Changed|Fixed|Removed|Deprecated|Security)$")
-NOT_PINNED = "engine not pinned in this release"
-NOT_RECORDED = "engine reference not recorded in these notes"
 UNSIGNED_NOTE = "Unsigned artefacts may trigger a Windows SmartScreen or security software warning."
 NO_GAME_DATA = "No game, BIOS, firmware or generated code is included."
 
@@ -63,35 +61,6 @@ def check_section_shape(section):
 		raise NotesError(f"changelog section line {no} is not a linked-commit bullet or a group heading: {line[:60]!r}")
 	if bullets == 0:
 		raise NotesError("changelog section lists no linked commit")
-
-
-def engine_block(status_path):
-	if status_path is None:
-		# No status file says nothing about the pin, which may be built in (EPIC-016).
-		return [("Reference", NOT_RECORDED)]
-	try:
-		data = json.loads(pathlib.Path(status_path).read_text(encoding="utf-8"))
-	except (OSError, json.JSONDecodeError) as err:
-		raise NotesError(f"cannot read the engine status: {err}") from err
-	if not isinstance(data, dict):
-		raise NotesError("engine status is not a JSON object")
-	if data.get("ok") is False:
-		err = data.get("error", {})
-		if err.get("code") == "RF-ENGINE-008":
-			return [("Reference", NOT_PINNED)]
-		raise NotesError(f"engine status reports an error: {err.get('code', 'unknown')}")
-	payload = data.get("data", data)
-	ref = payload.get("engine") if isinstance(payload, dict) else None
-	if not isinstance(ref, dict):
-		raise NotesError("engine status has no 'engine' object")
-	kind, commit, manifest = ref.get("kind"), ref.get("commit"), ref.get("toolchain_manifest_sha256")
-	if not isinstance(kind, str) or not kind:
-		raise NotesError("engine status has no kind")
-	if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-		raise NotesError("engine status commit is not a 40-digit hash")
-	if not isinstance(manifest, str) or not re.fullmatch(r"[0-9a-f]{64}", manifest):
-		raise NotesError("engine status manifest hash is not a SHA-256")
-	return [("Kind", kind), ("Commit", commit), ("Toolchain manifest SHA-256", manifest)]
 
 
 def signing_word(name, signing):
@@ -156,7 +125,7 @@ PROVENANCE_TEXT = {
 }
 
 
-def build_notes(version, changelog_text, dist, engine_status=None, signing=None, records=None, allowlist=None, provenance="none", tag_url_base=None, run_check=True):
+def build_notes(version, changelog_text, dist, signing=None, records=None, allowlist=None, provenance="none", tag_url_base=None, run_check=True):
 	if provenance not in PROVENANCE_TEXT:
 		raise NotesError(f"provenance {provenance!r} is not one of {sorted(PROVENANCE_TEXT)}")
 	if not VERSION_RE.match(version):
@@ -171,7 +140,6 @@ def build_notes(version, changelog_text, dist, engine_status=None, signing=None,
 	allowlist = pathlib.Path(allowlist or HERE / "allowlist.toml")
 	tag_url_base = tag_url_base or f"{REPO_URL}/blob/v{version}"
 	parts = [section, ""]
-	parts += ["## Engine", "", table(["Field", "Value"], [(k, f"`{v}`" if k != "Reference" else v) for k, v in engine_block(engine_status)]), ""]
 	rows = [(f"`{f.name}`", str(f.stat().st_size), f"`{sha256_file(f)}`", signing_word(f.name, signing)) for f in files]
 	parts += ["## Artefacts", "", table(["File", "Size (bytes)", "SHA-256", "Signing"], rows)]
 	if any(r[3] == "unsigned" for r in rows):
@@ -187,7 +155,6 @@ def main(argv=None):
 	parser.add_argument("--version", required=True)
 	parser.add_argument("--dist", required=True, type=pathlib.Path)
 	parser.add_argument("--out", required=True, type=pathlib.Path)
-	parser.add_argument("--engine-status", type=pathlib.Path)
 	parser.add_argument("--signing", type=pathlib.Path, help="JSON of verified signing results per file name")
 	parser.add_argument("--changelog", type=pathlib.Path, default=REPO / "CHANGELOG.md")
 	parser.add_argument("--records", type=pathlib.Path, default=REPO / "docs" / "release" / "test-records")
@@ -200,7 +167,7 @@ def main(argv=None):
 	try:
 		signing = json.loads(args.signing.read_text(encoding="utf-8")) if args.signing else None
 		text = build_notes(
-			args.version, args.changelog.read_text(encoding="utf-8"), args.dist, args.engine_status, signing,
+			args.version, args.changelog.read_text(encoding="utf-8"), args.dist, signing,
 			args.records, provenance=args.provenance, tag_url_base=args.tag_url_base,
 		)
 		args.out.parent.mkdir(parents=True, exist_ok=True)

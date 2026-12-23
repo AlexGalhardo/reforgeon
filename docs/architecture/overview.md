@@ -4,15 +4,15 @@
 
 - REFORGEON is a Rust desktop platform (a GPUI Kit launcher and a CLI) that turns a console disc image the user owns into a native program on the user's own machine, and manages those programs. PlayStation 2 is the first console; PlayStation Portable is planned next ([ADR-0015](../adrs/0015-universal-platform-direction.md)).
 - The PlayStation 2 recompiler and runtime are the project's own Rust crate, `reforgeon-ps2` ([SDD-060](../sdds/060-ps2-native-engine.md)); the launcher builds games with it.
-- An adapter for an external engine process (`reforgeon-engine`) is still in the code; whether it stays is not decided.
-- The sequence and data flow sections after section 3 were written for that external engine and have not been redrawn.
+- There is no external engine: the adapter `reforgeon-engine` was removed on 2026-12-22 ([ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md)). A game is built by packaging the prebuilt `reforgeon-player` ([ADR-0022](../adrs/0022-prebuilt-player-no-compiler.md)).
+- The sequence and data flow sections after section 3 were written for that external engine and have not been redrawn. They are a historical record, not the current flow.
 - The project never distributes disc images, BIOS, game assets, generated game code or recompiled binaries.
 - This is a design document, not a claim about supported platforms. On 2026-12-22 no title is playable.
 - Names, states, commands, events and file formats are defined in [`../sdds/000-shared-definitions.md`](../sdds/000-shared-definitions.md). Research is in [`../research/index.md`](../research/index.md).
 
 ## 1. Context
 
-Who and what the system talks to. The user supplies a disc image; the system downloads a pinned toolchain only on first preparation; no telemetry leaves the machine.
+Who and what the system talks to. The user supplies a disc image; building a game downloads nothing; no telemetry leaves the machine.
 
 ```mermaid
 flowchart LR
@@ -20,11 +20,10 @@ flowchart LR
     subgraph host[User's machine]
         platform[REFORGEON<br/>CLI and GUI]
         engine[Rust recompiler<br/>reforgeon-ps2]
-        game[Built game<br/>native program]
+        game[Built game<br/>copy of reforgeon-player]
         data[(Data directory)]
         disc[(Disc image<br/>read-only)]
     end
-    pins[Pinned toolchain archives<br/>checked by SHA-256]
     oracle[Reference emulator<br/>test oracle, planned]
     patches[Third-party patch server<br/>opt-in per game]
 
@@ -32,14 +31,13 @@ flowchart LR
     platform -->|reads| disc
     platform -->|stores metadata| data
     platform -->|calls| engine
-    engine -->|generates| game
+    engine -->|packaged into| game
     platform -->|spawns| game
-    platform -.->|first preparation only| pins
     platform -.->|only if user opts in| patches
     oracle -.->|differential tests, not shipped| platform
 ```
 
-The solid arrows are the normal flow. Dashed arrows are optional or test-only: the toolchain download happens once and can be disabled (`--offline`), the patch lookup is off by default, and the oracle is used by the project's tests only.
+The solid arrows are the normal flow. Dashed arrows are optional or test-only: the patch lookup is off by default, and the oracle is used by the project's tests only.
 
 ## 2. Components
 
@@ -54,8 +52,7 @@ flowchart TB
     analysis[reforgeon-analysis<br/>ELF metadata, C2 evidence]
     input[reforgeon-input<br/>controllers]
     ps2[reforgeon-ps2<br/>PS2 recompiler and runtime]
-    eng[reforgeon-engine<br/>external engine adapter]
-    ext[[Engine process<br/>external, C++]]
+    player[reforgeon-player<br/>game window]
 
     app --> core
     cli --> core
@@ -63,18 +60,19 @@ flowchart TB
     core --> analysis
     core --> input
     core --> ps2
-    core --> eng
     ps2 --> disc
     ps2 --> input
-    eng -. child process .-> ext
+    player --> input
+    player --> ps2
+    core -. copies .-> player
 ```
 
 | Component | Responsibility |
 | --- | --- |
 | `reforgeon-disc` | Open ISO and CHD images, read ISO 9660, parse `SYSTEM.CNF`, identify the game, hash the image by streaming |
 | `reforgeon-analysis` | Metadata of the boot executable: ELF headers, sections, segments, instruction-class counts, IOP module list; evidence for level C2 |
-| `reforgeon-engine` | The `Engine` trait and the external-engine adapter: prepares the toolchain, builds and runs through child processes, parses engine output into events |
-| `reforgeon-ps2` | The PlayStation 2 recompiler and runtime in Rust: boot executable to native program |
+| `reforgeon-player` | The game window. A build copies it under the game's title and writes the manifest it reads at start |
+| `reforgeon-ps2` | The PlayStation 2 recompiler and runtime in Rust, and the packaging of a game |
 | `reforgeon-input` | Controller input mapped to the console's pads |
 | `reforgeon-core` | The only application logic: library, jobs and state machines, settings, saves, patches, mods, compatibility reports, storage layout |
 | `reforgeon-cli` | Command-line interface over `reforgeon-core` with JSON output |
@@ -131,14 +129,14 @@ Rules that come with the layers:
 1. A console's code lives behind the console registry and in that console's own crates. Scheduler, storage, settings mechanics and events stay console-neutral.
 2. Sharing happens inside one instruction-set family. There is no intermediate representation for every instruction set.
 3. Runtimes are not shared between consoles.
-4. On desktop targets an engine and a built game are child processes (section 6). On Android the runtime is a library inside the exported package.
+4. On desktop targets a built game is a child process (section 6). On Android the runtime is a library inside the exported package.
 5. New code is Rust. The register of exceptions is ADR-0017.
 
 ### Layering rule
 
 1. `reforgeon-app` and `reforgeon-cli` depend only on `reforgeon-core`.
-2. `reforgeon-core` depends on `reforgeon-disc`, `reforgeon-analysis`, `reforgeon-engine`, `reforgeon-input` and `reforgeon-ps2`. `reforgeon-ps2` depends on `reforgeon-disc` and `reforgeon-input`.
-3. `reforgeon-disc`, `reforgeon-analysis` and `reforgeon-engine` do not depend on each other or on `reforgeon-core`.
+2. `reforgeon-core` depends on `reforgeon-disc`, `reforgeon-analysis`, `reforgeon-input` and `reforgeon-ps2`. `reforgeon-ps2` depends on `reforgeon-disc` and `reforgeon-input`. `reforgeon-player` depends on `reforgeon-input` and `reforgeon-ps2`.
+3. `reforgeon-disc` and `reforgeon-analysis` do not depend on each other or on `reforgeon-core`.
 4. Nothing depends upward. A new dependency edge needs an ADR.
 5. The GUI and the CLI contain no business logic; anything both need goes to `reforgeon-core`, so a future MCP server is a thin wrapper over the same API.
 
@@ -279,7 +277,7 @@ Disc images, ELF files, CHD files, mods and patch files are all untrusted input:
 | --- | --- |
 | Disc, ISO 9660 and CHD reading, identification | The serial and metadata under `games/<GameId>/` |
 | ELF analysis and statistics | `analysis.json` of that game |
-| Engine adapter, job runner, state machines | Build manifests of that game |
+| Job runner, state machines | Build manifests of that game |
 | Settings mechanism and defaults | `settings.toml` of that game |
 | Save, patch and mod management | `saves/`, `patches/`, `mods/` of that game |
 | Compatibility reporting logic | Reports and the per-game criteria for C9 |
@@ -288,7 +286,7 @@ Rule: universal code never contains per-game logic. A special case for one title
 
 ## 8. Project code versus the engine fork
 
-Historical since 2026-12-22: the fork is no longer the PlayStation 2 runtime. The table and the provenance rules still apply while the adapter is in the code.
+Historical: the fork stopped being the PlayStation 2 runtime and its adapter was removed on 2026-12-22. The section records the rules that applied until then.
 
 | | Project's own crates | Engine fork |
 | --- | --- | --- |

@@ -28,10 +28,10 @@ body:
     validations:
       required: true
   - type: input
-    id: engine_commit
+    id: reforgeon_version
     attributes:
-      label: Engine commit
-      description: The pinned engine commit used for the build.
+      label: REFORGEON version
+      description: As printed by "reforgeon --version", or shown by the launcher.
     validations:
       required: true
   - type: dropdown

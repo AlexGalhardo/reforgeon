@@ -22,7 +22,7 @@ A small set of test titles is measured. Results are shown as compatibility level
 
 ## Does it send data anywhere?
 
-No telemetry. The program uses the network only when you start or enable it (downloading the engine, for example), and `--offline` forbids it. This website uses no analytics or cookies.
+No telemetry. The program uses the network only when you start or enable it (an online patch lookup, for example), and `--offline` forbids it. This website uses no analytics or cookies.
 
 ## Which systems are supported?
 

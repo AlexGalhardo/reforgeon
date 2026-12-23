@@ -43,7 +43,7 @@ extensions = [
 # Substrings of any path component.
 name_substrings = [
 	"bios", "scph", "rom0", "rom1", "erom",
-	# toolchain and engine pieces that are downloaded on the user's machine, never shipped
+	# build tools and engine pieces that a release never ships
 	"llvm-mingw", "mingit", "busybox", "cmake", "ninja", "python", "reforge-base",
 ]
 

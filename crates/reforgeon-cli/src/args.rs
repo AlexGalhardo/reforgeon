@@ -24,6 +24,8 @@ pub struct Invocation {
 	pub command: String,
 	pub args: Vec<String>,
 	pub build: Option<String>,
+	/// `--player`, accepted by `build` only.
+	pub player: Option<PathBuf>,
 	/// `--game`, accepted by `config` only.
 	pub game: Option<GameId>,
 	/// `--yes`, accepted by every command whose table row lists it: `library remove`,
@@ -41,6 +43,10 @@ pub struct Invocation {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[expect(
+	clippy::large_enum_variant,
+	reason = "one value per process, so boxing the invocation would save nothing"
+)]
 pub enum Action {
 	/// `--version`; `json` is true when `--json` appears anywhere.
 	Version {
@@ -94,6 +100,7 @@ struct Given {
 	everything: bool,
 	description: Option<String>,
 	author: Option<String>,
+	player: Option<PathBuf>,
 }
 
 /// Splits `--flag=value` into the flag and its inline value.
@@ -193,6 +200,13 @@ pub fn parse(argv: &[String]) -> Result<Action, UsageError> {
 				}
 				given.build = Some(v.to_owned());
 			}
+			"--player" => {
+				let v = take_value(flag, inline, &mut it)?;
+				if v.is_empty() {
+					return usage("--player requires a non-empty value");
+				}
+				given.player = Some(PathBuf::from(v));
+			}
 			"--game" => given.game = Some(take_value(flag, inline, &mut it)?.to_owned()),
 			"--description" => {
 				given.description = Some(take_value(flag, inline, &mut it)?.to_owned());
@@ -263,6 +277,7 @@ fn invocation(
 		command: path,
 		args: cmd_args.iter().map(|s| (*s).to_owned()).collect(),
 		build: given.build,
+		player: given.player,
 		game,
 		yes: given.yes,
 		overwrite: given.overwrite,
@@ -293,6 +308,7 @@ fn require_confirmation(leaf: &Leaf, given: &Given) -> Result<(), UsageError> {
 fn check_flags_allowed(path: &str, leaf: &Leaf, given: &Given) -> Result<(), UsageError> {
 	let used = [
 		(given.build.is_some(), "--build"),
+		(given.player.is_some(), "--player"),
 		(given.game.is_some(), "--game"),
 		(given.yes, "--yes"),
 		(given.overwrite, "--overwrite"),
@@ -405,9 +421,6 @@ mod tests {
 				"library remove",
 			),
 			(&["library", "scan"], "library scan"),
-			(&["engine", "status"], "engine status"),
-			(&["engine", "prepare"], "engine prepare"),
-			(&["engine", "verify"], "engine verify"),
 			(&["build", "SLUS-21672"], "build"),
 			(&["run", "SLUS-21672"], "run"),
 			(&["report", "SLUS-21672"], "report"),
@@ -483,7 +496,7 @@ mod tests {
 		for args in [
 			&["run", "SLUS-21672", "--yes"][..],
 			&["library", "list", "--yes"],
-			&["engine", "prepare", "--yes"],
+			&["build", "SLUS-21672", "--yes"],
 		] {
 			assert!(rejected(args).contains("--yes is not valid"), "{args:?}");
 		}
@@ -495,6 +508,18 @@ mod tests {
 		assert!(
 			rejected(&["build", "SLUS-21672", "--build", "x"]).contains("--build is not valid")
 		);
+	}
+
+	#[test]
+	fn player_flag_is_accepted_by_build_only() {
+		let i = command(&["build", "SLUS-21672", "--player", "some/player.exe"]);
+		assert_eq!(i.player, Some(PathBuf::from("some/player.exe")));
+		assert_eq!(command(&["build", "SLUS-21672"]).player, None);
+		assert!(
+			rejected(&["run", "SLUS-21672", "--player", "p"]).contains("--player is not valid")
+		);
+		assert!(rejected(&["build", "SLUS-21672", "--player="]).contains("non-empty"));
+		assert!(rejected(&["build", "SLUS-21672", "--player"]).contains("requires a value"));
 	}
 
 	#[test]
@@ -585,7 +610,7 @@ mod tests {
 			&["library", "nope"],
 			&["library", "scan", "extra"],
 			&["library", "add"],
-			&["engine", "status", "extra"],
+			&["engine", "status"],
 			&["config", "set", "only-key"],
 			&["config", "unset"],
 			&["config", "unset", "a", "b"],

@@ -1,5 +1,0 @@
-# Fixture: data lines copied verbatim from scripts/fetch_wgpu.sh of the engine fork, commit 955a125621343c5dfbb08d3e9724fea4d6bfb299.
-# The fork is MIT licensed: Copyright (c) 2026 Samir Nuri, Copyright (c) 2026 exoteric33.
-pinned=v29.0.1.1
-    windows-x86_64-gnu) sha256=d471e3614733c1d4ddd61bfd19868356477d0d37bf531bf8c6cb64a7f579bd2a ;;
-url="https://github.com/gfx-rs/wgpu-native/releases/download/$version/wgpu-$os-$arch-release.zip"

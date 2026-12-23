@@ -57,7 +57,6 @@ fn lock_names() -> Vec<(String, LockName)> {
 	vec![
 		("settings".into(), LockName::Settings),
 		("library".into(), LockName::Library),
-		("engine".into(), LockName::Engine),
 		(
 			format!("game-{GAME}"),
 			LockName::Game(GameId::new(GAME).expect("id")),
@@ -117,13 +116,13 @@ fn two_helper_processes_contend_and_the_loser_times_out() {
 }
 
 #[test]
-fn engine_before_game_returns_the_ordering_error() {
+fn library_after_a_game_returns_the_ordering_error() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let m = manager(dir.path());
-	let _engine = m.acquire(&LockName::Engine).expect("engine");
-	let err = m
+	let _game = m
 		.acquire(&LockName::Game(GameId::new(GAME).expect("id")))
-		.expect_err("out of order");
+		.expect("game");
+	let err = m.acquire(&LockName::Library).expect_err("out of order");
 	assert_eq!(err.code(), Some("RF-LIB-006"));
 	assert!(err.detail().is_some_and(|d| d.contains("order")));
 }

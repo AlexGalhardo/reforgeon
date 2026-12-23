@@ -33,7 +33,7 @@ PlayStation 2 is the first console and the only one with any code today. The pla
 
 <!-- markdownlint-disable MD028 -->
 > [!WARNING]
-> **Still experimental.** The launcher and the command line can identify a disc, analyse its main executable and drive the build and run steps, but **no game is playable yet**. Building a game needs the Rust toolchain and this project's source code. No platform is declared supported until a real test on it passes.
+> **Still experimental.** The launcher and the command line can identify a disc, analyse its main executable and drive the build and run steps, but **no game is playable yet**. Building a game copies the prebuilt game player that ships with the Windows x64 release, without a compiler or a download. No platform is declared supported until a real test on it passes.
 
 > [!IMPORTANT]
 > **No game data is included.** You need your own disc and must make the image yourself. The project does not distribute, and will never distribute, disc images, BIOS, firmware, keys, game assets or recompiled game binaries. REFORGEON is not affiliated with, endorsed by or sponsored by Sony Interactive Entertainment, any game publisher, or the owner of any console, game or emulator, and it uses no product name or mark as its own.

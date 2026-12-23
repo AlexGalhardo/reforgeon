@@ -1,12 +1,10 @@
 """A fake `reforgeon` program for the tests of run_test_set.py. It prints synthetic JSON only.
 
-The structure of every document comes from the real program at 155c839:
+The structure of every document comes from the real program:
 - job commands print JSON Lines: `job.started`, `job.progress`, `build.stage`, `run.started`,
   `run.exited`, and one terminal `job.finished` (`state`, `duration_ms`, `result`) or
   `job.failed` (`code`, `message`, `exit_code`, `duration_ms`, `detail`). Sources:
   crates/reforgeon-core/src/events.rs and the goldens crates/reforgeon-cli/tests/golden/*.json.txt.
-- `engine status` prints one document `{"schema_version", "ok", "data": {...}}`; a failure prints
-  `{"schema_version", "ok": false, "error": {code, message, hint, exit_code}}` (SDD-050 section 5.1).
 
 The scenario is a JSON file named by SMOKE_FAKE_SCENARIO: {"commands": {<key>: <behaviour>}},
 where <behaviour> is a dict, or a list indexed by the number of earlier calls of that command
@@ -25,11 +23,10 @@ import subprocess
 import sys
 import time
 
-KEYS = {"identify", "library-add", "build", "run", "report", "engine-status", "version"}
+KEYS = {"identify", "library-add", "build", "run", "report", "version"}
 GAME = "SLUS-21672"
 BUILD = "bld-20261128T120000Z-a1b2c3d4"
-COMMIT = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
-STAGES = ["disc", "executable", "translate", "explore", "vector-units", "build"]
+STAGES = ["disc", "executable", "check", "player", "manifest", "ready"]
 
 
 def emit(obj):
@@ -72,8 +69,6 @@ def command_key(argv):
 		return "version"
 	if rest[:2] == ["library", "add"]:
 		return "library-add"
-	if rest[:2] == ["engine", "status"]:
-		return "engine-status"
 	return rest[0] if rest and rest[0] in KEYS else "unknown"
 
 
@@ -99,15 +94,9 @@ def behaviour(key):
 
 
 def ok_output(key, fields):
-	if key == "engine-status":
-		data = {"engine": {"commit": COMMIT, "kind": "native-recomp", "toolchain_manifest_sha256": "b" * 64},
-			"state": "prepared", "tools_ok": True}
-		data.update(fields)
-		emit({"data": data, "ok": True, "schema_version": 1})
-		return
 	args = {"build_id": fields.get("started_build_id", BUILD)} if key in ("build", "report", "run") else {}
 	emit(common("job.started", key.replace("library-add", "identify"), {"args": args}))
-	if key in ("identify", "build"):
+	if key == "identify":
 		emit(common("job.progress", None, {"current": 1, "message": "working", "percent": 100.0, "total": 1}))
 	if key == "identify":
 		result = {"boot_executable": {"name": "SLUS_216.72", "size_bytes": 96}, "disc_version": "1.00",
@@ -122,11 +111,10 @@ def ok_output(key, fields):
 		for number, name in enumerate(STAGES, start=1):
 			for status in ("started", "ok"):
 				emit(common("build.stage", None, {"duration_ms": None if status == "started" else 3,
-					"engine_line": "== [%d/6] %s" % (number, name), "name": name, "stage": number, "status": status}))
-		result = {"build_id": BUILD, "cancelled": False, "engine": {"commit": COMMIT,
-			"kind": "native-recomp"}, "failed_stage": None, "outcome": "succeeded", "stages": []}
+					"name": name, "stage": number, "status": status}))
+		result = {"build_id": BUILD, "engine": {"kind": "reforgeon-ps2"}, "outcome": "succeeded", "stages": []}
 	elif key == "run":
-		emit(common("run.started", None, {"build_id": BUILD, "command_id": "scale2-auto-windowed", "pid": 4242}))
+		emit(common("run.started", None, {"build_id": BUILD, "command_id": "scale2-windowed", "pid": 4242}))
 		emit(common("run.exited", None, {"build_id": BUILD, "duration_ms": 3, "exit_status": 0, "signal": None}))
 		result = {"build_id": BUILD, "duration_ms": 3, "exit_code": 0}
 	elif key == "report":
@@ -142,22 +130,16 @@ def fail_output(key, spec):
 	code = spec.get("code", "RF-ENGINE-004")
 	message = spec.get("message", "synthetic failure")
 	exit_code = spec.get("exit", 1)
-	if key == "engine-status":
-		emit({"error": {"code": code, "exit_code": exit_code, "hint": "synthetic", "message": message},
-			"ok": False, "schema_version": 1})
-		return exit_code
 	emit(common("job.started", key, {"args": {}}))
 	if key == "build" and spec.get("stage"):
-		emit(common("build.stage", None, {"duration_ms": None, "engine_line": "== [x/6]", "name": spec["stage"],
-			"stage": 3, "status": "started"}))
-		emit(common("build.stage", None, {"duration_ms": 1, "engine_line": "== [x/6]", "name": spec["stage"],
-			"stage": 3, "status": "failed"}))
+		emit(common("build.stage", None, {"duration_ms": None, "name": spec["stage"], "stage": 3, "status": "started"}))
+		emit(common("build.stage", None, {"duration_ms": 1, "name": spec["stage"], "stage": 3, "status": "failed"}))
 	emit(failed(code, message, exit_code))
 	return exit_code
 
 
 def start_grandchild(pidfile, seconds, hold_stdout):
-	"""Starts a sleeping process the way the real engine starts the game: in a process group of its own,
+	"""Starts a sleeping process the way a game can be started: in a process group of its own,
 	so that ending the program's own group does not reach it. Its output is not the program's pipe."""
 	options = {"stdin": subprocess.DEVNULL, "stdout": None if hold_stdout else subprocess.DEVNULL,
 		"stderr": subprocess.DEVNULL, "close_fds": True}

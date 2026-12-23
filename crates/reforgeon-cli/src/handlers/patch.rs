@@ -254,9 +254,6 @@ mod tests {
 		fn library_remove(&self, _: &str, _: bool) -> Result<Value, BackendError> {
 			Err(BackendError::usage("unused", None))
 		}
-		fn engine_status(&self) -> Result<Value, BackendError> {
-			Err(BackendError::usage("unused", None))
-		}
 		fn patch_list(&self, _: &str) -> Result<Value, BackendError> {
 			Ok(self.doc.clone())
 		}

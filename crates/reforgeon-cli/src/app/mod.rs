@@ -139,8 +139,6 @@ impl ResultText {
 }
 
 enum Done {
-	/// A one-document command: the `data` value.
-	Document(Value),
 	/// A handler result with both renderings.
 	Rendered(Rendered),
 	/// A job command: its events went to the sink; the final result is shown with this text.
@@ -201,15 +199,8 @@ fn execute(
 				})
 			})
 		}
-		"engine status" => backend.engine_status().map(Done::Document),
-		"engine prepare" => backend
-			.engine_prepare(sink)
-			.map(|()| Done::Job(ResultText::Value)),
-		"engine verify" => backend
-			.engine_verify(sink)
-			.map(|()| Done::Job(ResultText::Value)),
 		"build" => backend
-			.build(arg(0)?, sink)
+			.build(arg(0)?, inv.player.as_deref(), sink)
 			.map(|()| Done::Job(ResultText::Value)),
 		"run" => backend
 			.run(arg(0)?, inv.build.as_deref(), sink)
@@ -421,14 +412,6 @@ pub fn run(inv: &Invocation, backend: &dyn Backend, streams: &mut Streams<'_>) -
 		return finish_failed_stream(report, json, streams);
 	}
 	match result {
-		Ok(Done::Document(data)) => {
-			let written = if json {
-				json::write_success(streams.out, &data)
-			} else {
-				streams.out.write_all(human::value_text(&data).as_bytes())
-			};
-			io_status(written)
-		}
 		Ok(Done::Rendered(rendered)) => {
 			let written = if json {
 				json::write_success(streams.out, &rendered.data)

@@ -30,7 +30,7 @@ pub fn hashes(text: &str) -> Vec<String> {
 ///
 /// `typed` are the paths the user typed on the command line: the output may repeat them, so
 /// they are removed before the scan. `host` is the temporary directory that holds them.
-/// `allowed` are the hashes the output may print besides the fake engine's repeated-digit ones.
+/// `allowed` are the only hashes the output may print.
 pub fn violation(host: &Path, typed: &[&str], allowed: &[String], run: &Run) -> Option<String> {
 	let mut text = format!("{}\n{}", run.stdout, run.stderr);
 	let mut typed: Vec<&str> = typed.to_vec();
@@ -53,8 +53,7 @@ pub fn violation(host: &Path, typed: &[&str], allowed: &[String], run: &Run) -> 
 		return Some("holds a drive path".to_owned());
 	}
 	for hash in hashes(&text) {
-		let constant = hash.chars().all(|c| hash.starts_with(c));
-		if !constant && !allowed.contains(&hash) {
+		if !allowed.contains(&hash) {
 			return Some(format!("holds the hash {hash}"));
 		}
 	}

@@ -145,8 +145,8 @@ pub(crate) fn check_extent(extent: Extent, total_sectors: u64) -> Result<(), Dis
 /// True for the Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`,
 /// `CLOCK$`, `COM0`-`COM9`, `LPT0`-`LPT9`, including the superscript digits Windows also
 /// treats as devices), which Windows resolves to a device whatever the extension and whatever
-/// trailing dots or spaces follow the stem. Mirrored by `is_windows_device_name` in
-/// reforgeon-engine; both are checked against one fixed table.
+/// trailing dots or spaces follow the stem. Mirrored by `is_device_name` in reforgeon-core;
+/// both are checked against one fixed table.
 fn is_reserved_device_name(name: &str) -> bool {
 	let stem = name.split('.').next().unwrap_or("");
 	let stem = stem.trim_end_matches([' ', '.']);
@@ -411,8 +411,8 @@ mod dir {
 		assert_eq!(entry_name(b"A.B.C").as_deref(), Some("A.B.C"));
 	}
 
-	/// Keep byte-identical with the same table in the other crate (reforgeon-engine
-	/// `prepare.rs` and reforgeon-disc `iso9660.rs`): the crates share no code, so this
+	/// Keep byte-identical with the same table in the other crate (reforgeon-core
+	/// `user_path.rs` and reforgeon-disc `iso9660.rs`): the crates share no code, so this
 	/// table is what keeps their device-name rules in step.
 	const DEVICE_NAME_TABLE: &[(&str, bool)] = &[
 		("CON", true),

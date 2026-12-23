@@ -19,8 +19,7 @@ const fn info(code: &'static str, meaning: &'static str, exit_code: i32) -> Erro
 	}
 }
 
-/// Every code of SDD-000 section 8.1. `RF-ENGINE-007` is listed with exit 21;
-/// the run path of the same code maps to 22 where the caller knows the context.
+/// Every code of SDD-000 section 8.1.
 pub const ERROR_TABLE: &[ErrorInfo] = &[
 	info("RF-DISC-001", "Image cannot be opened or read", 10),
 	info(
@@ -79,21 +78,10 @@ pub const ERROR_TABLE: &[ErrorInfo] = &[
 		"IOP module list could not be read (module directory missing or malformed)",
 		10,
 	),
-	info(
-		"RF-ENGINE-001",
-		"Engine is not prepared (snapshot or toolchain missing)",
-		20,
-	),
-	info(
-		"RF-ENGINE-002",
-		"A downloaded archive failed its SHA-256 check",
-		20,
-	),
-	info("RF-ENGINE-003", "Unpacking a toolchain archive failed", 20),
-	info("RF-ENGINE-004", "The engine build exited with an error", 21),
+	info("RF-ENGINE-004", "The game build failed", 21),
 	info(
 		"RF-ENGINE-005",
-		"Engine build output could not be parsed (unknown stage line or missing stage)",
+		"The build output could not be read (build manifest missing or malformed)",
 		21,
 	),
 	info(
@@ -102,19 +90,9 @@ pub const ERROR_TABLE: &[ErrorInfo] = &[
 		22,
 	),
 	info(
-		"RF-ENGINE-007",
-		"A child process exceeded a time, memory or disk limit and was terminated",
-		21,
-	),
-	info(
-		"RF-ENGINE-008",
-		"The pinned engine commit is missing from the snapshot or does not match engine.commit",
+		"RF-ENGINE-010",
+		"The game player (reforgeon-player) is missing",
 		20,
-	),
-	info(
-		"RF-ENGINE-009",
-		"The disc image could not be staged safely for the engine (copy failed; a hard link to the original is never allowed)",
-		30,
 	),
 	info("RF-LIB-001", "Game not found in the library", 1),
 	info(
@@ -195,21 +173,6 @@ pub const ERROR_TABLE: &[ErrorInfo] = &[
 		30,
 	),
 	info(
-		"RF-OUT-001",
-		"The output folder was refused or the output name could not be placed. The detail is one of a fixed list: missing, not a folder, not local, link, unsupported character, name taken, drive cannot hold the files",
-		30,
-	),
-	info(
-		"RF-OUT-002",
-		"The output path would be too long (more than 240 characters on Windows)",
-		30,
-	),
-	info(
-		"RF-OUT-003",
-		"The build output cannot be saved safely (a link, device or other entry in it, a missing listed file, a size or count over the cap, or a file that changed while it was copied)",
-		30,
-	),
-	info(
 		"RF-NET-001",
 		"The operation needs the network but it is disabled (--offline, REFORGEON_OFFLINE or configuration)",
 		50,
@@ -223,11 +186,6 @@ pub const ERROR_TABLE: &[ErrorInfo] = &[
 		"RF-NET-003",
 		"Server certificate or TLS validation failed",
 		1,
-	),
-	info(
-		"RF-NET-004",
-		"A download is needed and was not agreed (reforgeon make without --allow-download, or a job started without the user's consent); offline mode is RF-NET-001",
-		50,
 	),
 	info(
 		"RF-PATCH-001",

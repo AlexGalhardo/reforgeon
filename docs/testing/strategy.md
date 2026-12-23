@@ -1,5 +1,8 @@
 # Test strategy
 
+> **Note of 2026-12-22:** `reforgeon-engine`, its fake engine and its tests were removed with the external engine (ADR-0021). The rows about them are a historical record.
+
+
 ## Summary
 
 - The strategy is a pyramid: unit and property tests per crate on synthetic fixtures at the base, golden tests and fuzzing of the disc and ELF parsers above them, adapter tests against a fake engine process, then differential tests and the compatibility lab.

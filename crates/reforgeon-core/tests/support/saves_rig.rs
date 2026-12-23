@@ -1,7 +1,7 @@
 //! A game with a `saves/` folder, and builders for synthetic save files and backups.
 //!
 //! Everything here is synthetic: repeating patterns and a sentinel text, never a real memory
-//! card. Needs the `bounded`, `fake_engine` and `games` support modules in the including test.
+//! card. Needs the `bounded`, `games` and `player` support modules in the including test.
 
 #![expect(clippy::expect_used, reason = "test helpers fail loudly by design")]
 

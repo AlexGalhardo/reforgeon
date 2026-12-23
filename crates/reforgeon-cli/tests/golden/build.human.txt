@@ -1,27 +1,16 @@
 $ reforgeon build SLUS-21672
 exit: 0
 --- stdout ---
-artifacts                {"executable":"native/ps2run","executable_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","executable_size_bytes":1,"in_place":false}
-build_id                 <BUILD>
-cancelled                false
-duration_ms              <MS>
-engine                   {"commit":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","kind":"native-recomp","toolchain_manifest_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
-engine_contract_version  1
-error_code               -
-exploration              {"halt_reason":null,"new_entry_points":0,"round_results":[],"rounds":1}
-failed_stage             -
-fallback_kind            none
-finished_at              <TS>
-game_id                  SLUS-21672
-host                     {"arch":"test","os":"test"}
-image_sha256             af860047ef1a236ddc827a3decabe162b7411e52dcf3569808371072c99e461a
-log                      build.log
-options                  {"explore":true,"frames":null,"jobs":0,"native_only":true,"rounds":null}
-outcome                  succeeded
-schema_version           1
-stages                   [{"duration_ms":<MS>,"name":"disc","stage":1,"status":"ok"},{"duration_ms":<MS>,"name":"executable","stage":2,"status":"ok"},{"duration_ms":<MS>,"name":"translate","stage":3,"status":"ok"},{"duration_ms":<MS>,"name":"explore","stage":4,"status":"ok"},{"duration_ms":<MS>,"name":"vector-units","stage":5,"status":"ok"},{"duration_ms":<MS>,"name":"build","stage":6,"status":"ok"}]
-started_at               <TS>
-vu_programs_translated   -
-warnings                 []
+build_id        <BUILD>
+duration_ms     <MS>
+engine          {"kind":"reforgeon-ps2","player_sha256":"<SHA>","version":"<VERSION>"}
+executable      <EXE>
+fallback_kind   interpreter
+finished_at     <TS>
+game_id         SLUS-21672
+image_sha256    af860047ef1a236ddc827a3decabe162b7411e52dcf3569808371072c99e461a
+outcome         succeeded
+schema_version  2
+stages          [{"duration_ms":<MS>,"name":"disc","stage":1,"status":"ok"},{"duration_ms":<MS>,"name":"executable","stage":2,"status":"ok"},{"duration_ms":<MS>,"name":"check","stage":3,"status":"ok"},{"duration_ms":<MS>,"name":"player","stage":4,"status":"ok"},{"duration_ms":<MS>,"name":"manifest","stage":5,"status":"ok"},{"duration_ms":<MS>,"name":"ready","stage":6,"status":"ok"}]
+started_at      <TS>
 --- stderr ---
-copying the image (100%)

@@ -1,5 +1,8 @@
 # Engine redistribution review
 
+> **Note of 2026-12-22:** the external engine was removed (ADR-0021). `reforgeon engine prepare` no longer exists and nothing of the engine or its toolchain is downloaded. This is a record of the earlier design.
+
+
 Gate that stands in front of any packaging of the engine fork or of its toolchain. Today the repository ships none of these components: `reforgeon engine prepare` downloads each one, verified against the built-in pin, onto the user's own machine (ADR-0003, ADR-0005). This document records, per component, what would have to be true before the project could package, mirror or ship it. Nothing here is legal advice; the licence column is the maintainers' reading of the publisher's terms and is checked by counsel before any row moves to `allowed` (open question O-6 of EPIC-016).
 
 ## 1. Gate

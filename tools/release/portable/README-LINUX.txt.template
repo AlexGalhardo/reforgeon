@@ -26,8 +26,9 @@ Data directory
   leaves the data directory in place.
 
 Building games is not available on Linux
-  The recompilation engine builds games on Windows only for now. A launcher that
-  opens does not mean that games can be built.
+  This archive does not include reforgeon-player, the program that holds the
+  recompilation engine, so no game can be built from it. A launcher that opens
+  does not mean that games can be built.
 
 No game data
   This archive contains no disc image, BIOS, firmware, key, game asset or
