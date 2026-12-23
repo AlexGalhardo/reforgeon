@@ -140,7 +140,8 @@ where
 		schema_version: 1,
 		title: cfg.game_title.clone(),
 		game_id: game_id.clone(),
-		disc_path: cfg.iso_path.clone(),
+		// The game is started from another folder than the build.
+		disc_path: std::path::absolute(&cfg.iso_path).map_err(io("resolving the disc path"))?,
 	};
 	let text = serde_json::to_string_pretty(&manifest)
 		.map_err(|e| RecompError::Disc(format!("manifest: {e}")))?;

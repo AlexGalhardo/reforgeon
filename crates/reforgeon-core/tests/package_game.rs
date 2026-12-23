@@ -1,0 +1,51 @@
+//! What `package_game` writes and what the player accepts as its manifest. The tests live here
+//! because the disc and executable builders are test support of other crates.
+
+#![expect(clippy::expect_used, reason = "test helpers fail loudly by design")]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use reforgeon_analysis::test_support::ElfBuilder;
+use reforgeon_core::ps2::{GameManifest, PackageConfig, package_game};
+use reforgeon_disc::test_support::IsoBuilder;
+use tempfile::TempDir;
+
+/// A folder with a disc image and a stand-in for the player.
+fn workspace(parent: &Path, serial: &str) -> TempDir {
+	let dir = tempfile::tempdir_in(parent).expect("temp dir");
+	let boot = ElfBuilder::new().exec_segment(0x0010_0000, &[0; 8]).build();
+	let iso = IsoBuilder::new().serial(serial).boot_bytes(boot).build();
+	fs::write(dir.path().join("disc.iso"), iso).expect("image");
+	fs::write(dir.path().join("player"), b"player").expect("player");
+	dir
+}
+
+/// Packages the disc of `folder` and returns the game's executable.
+fn package(folder: &Path, output: &Path, title: &str) -> PathBuf {
+	let config = PackageConfig {
+		iso_path: folder.join("disc.iso"),
+		output_dir: output.to_path_buf(),
+		game_title: title.to_owned(),
+		player_exe: folder.join("player"),
+	};
+	package_game(&config, |_| {})
+		.expect("packaged")
+		.executable_path
+		.expect("executable")
+}
+
+#[test]
+fn a_relative_disc_path_is_recorded_in_full() {
+	let here = std::env::current_dir().expect("working folder");
+	let dir = workspace(&here, "SLUS_216.72");
+	let folder = dir.path().strip_prefix(&here).expect("inside");
+	assert!(folder.is_relative());
+
+	let executable = package(folder, &folder.join("out"), "Some Game");
+
+	// The player starts in another folder, so only a full path still names the disc.
+	let manifest = GameManifest::load(&executable).expect("manifest");
+	assert!(manifest.disc_path.is_absolute(), "{manifest:?}");
+	assert!(manifest.disc_path.is_file());
+}
