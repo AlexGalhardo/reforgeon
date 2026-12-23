@@ -45,12 +45,13 @@ pub struct PackageConfig {
 	pub player_exe: PathBuf,
 }
 
-/// Executable stem for a title: letters, digits, spaces, dashes and underscores only.
-fn file_stem_for(title: &str) -> String {
+/// Executable stem for a title: letters and digits of any script, spaces, dashes and underscores
+/// only. A title without any of them gives the serial, so that two games never share a file.
+fn file_stem_for(title: &str, serial: &str) -> String {
 	let cleaned: String = title
 		.chars()
 		.map(|c| {
-			if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+			if c.is_alphanumeric() || c == '-' || c == '_' {
 				c
 			} else {
 				' '
@@ -58,14 +59,18 @@ fn file_stem_for(title: &str) -> String {
 		})
 		.collect();
 	let stem = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+	if stem.is_empty() {
+		return serial.to_owned();
+	}
+	// Windows also reserves `COM` and `LPT` with a superscript digit, which counts as one here.
 	let reserved = ["CON", "PRN", "AUX", "NUL"]
 		.iter()
 		.any(|name| stem.eq_ignore_ascii_case(name))
-		|| (stem.len() == 4
+		|| (stem.chars().count() == 4
 			&& (stem.to_ascii_uppercase().starts_with("COM")
 				|| stem.to_ascii_uppercase().starts_with("LPT")));
-	if stem.is_empty() || reserved {
-		format!("Game {stem}").trim_end().to_owned()
+	if reserved {
+		format!("Game {stem}")
 	} else {
 		stem
 	}
@@ -126,7 +131,7 @@ where
 		});
 	}
 	fs::create_dir_all(&cfg.output_dir).map_err(io("creating the output folder"))?;
-	let stem = file_stem_for(&cfg.game_title);
+	let stem = file_stem_for(&cfg.game_title, &game_id);
 	let executable = cfg
 		.output_dir
 		.join(format!("{stem}.{}", std::env::consts::EXE_EXTENSION))
@@ -171,10 +176,16 @@ mod tests {
 
 	#[test]
 	fn a_title_becomes_a_safe_file_stem() {
-		assert_eq!(file_stem_for("God of War II: (USA)"), "God of War II USA");
-		assert_eq!(file_stem_for("..\\..\\evil"), "evil");
-		assert_eq!(file_stem_for("NUL"), "Game NUL");
-		assert_eq!(file_stem_for("***"), "Game");
+		for (title, stem) in [
+			("God of War II: (USA)", "God of War II USA"),
+			("..\\..\\evil", "evil"),
+			("a\u{202E}b\0c", "a b c"),
+			("NUL", "Game NUL"),
+			("com\u{00B9}", "Game com\u{00B9}"),
+			("***", "SLUS-21672"),
+		] {
+			assert_eq!(file_stem_for(title, "SLUS-21672"), stem);
+		}
 	}
 
 	#[test]

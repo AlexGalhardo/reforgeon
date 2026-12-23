@@ -36,6 +36,25 @@ fn package(folder: &Path, output: &Path, title: &str) -> PathBuf {
 }
 
 #[test]
+fn games_whose_titles_have_no_latin_letters_do_not_replace_each_other() {
+	let base = std::env::temp_dir();
+	let first = workspace(&base, "SLPM_123.45");
+	let second = workspace(&base, "SLPM_543.21");
+	let game_of = |exe: &Path| GameManifest::load(exe).expect("manifest").game_id;
+
+	for (title, other) in [("ゲーム 2", "遊戯 2"), ("***", "!!!")] {
+		let out = tempfile::tempdir().expect("out");
+		let one = package(first.path(), out.path(), title);
+		let two = package(second.path(), out.path(), other);
+		assert_ne!(one, two);
+		assert_eq!(
+			(game_of(&one), game_of(&two)),
+			("SLPM-12345".to_owned(), "SLPM-54321".to_owned())
+		);
+	}
+}
+
+#[test]
 fn a_relative_disc_path_is_recorded_in_full() {
 	let here = std::env::current_dir().expect("working folder");
 	let dir = workspace(&here, "SLUS_216.72");
