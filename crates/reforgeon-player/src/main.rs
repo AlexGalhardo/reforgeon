@@ -6,6 +6,7 @@
 	reason = "colours are written as RRGGBB, the way the design tokens give them"
 )]
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -142,27 +143,29 @@ struct LaunchOptions {
 	report_json: Option<PathBuf>,
 }
 
-fn parse_launch_options() -> LaunchOptions {
+/// Reads the arguments that follow the program name; `disc` is the image the manifest names.
+/// A path need not be Unicode, so the arguments stay in the form the system gives them.
+fn parse_launch_options(disc: PathBuf, args: &[OsString]) -> LaunchOptions {
 	let mut opts = LaunchOptions {
-		iso_path: GAME.get().map_or_default(|game| game.disc_path.clone()),
+		iso_path: disc,
 		aspect: AspectPreset::R16x9,
 		fps_target: 60,
 		scale: 1,
 		start_fullscreen: false,
-		show_fps: true,
+		show_fps: false,
 		smoke_seconds: None,
 		report_json: None,
 	};
-	let args: Vec<String> = std::env::args().skip(1).collect();
+	let text = |index: usize| args[index].to_str().unwrap_or_default();
 	let mut i = 0;
 	while i < args.len() {
-		match args[i].as_str() {
+		match text(i) {
 			"--disc" if i + 1 < args.len() => {
 				opts.iso_path = PathBuf::from(&args[i + 1]);
 				i += 2;
 			}
 			"--aspect" if i + 1 < args.len() => {
-				opts.aspect = match args[i + 1].as_str() {
+				opts.aspect = match text(i + 1) {
 					"auto" => AspectPreset::Auto,
 					"16:10" => AspectPreset::R16x10,
 					"21:9" => AspectPreset::R21x9,
@@ -178,7 +181,7 @@ fn parse_launch_options() -> LaunchOptions {
 				i += 2;
 			}
 			"--fps" if i + 1 < args.len() => {
-				if let Ok(v) = args[i + 1].parse::<u32>() {
+				if let Ok(v) = text(i + 1).parse::<u32>() {
 					opts.fps_target = v;
 				}
 				i += 2;
@@ -192,7 +195,7 @@ fn parse_launch_options() -> LaunchOptions {
 				i += 1;
 			}
 			"--smoke-seconds" if i + 1 < args.len() => {
-				if let Ok(v) = args[i + 1].parse::<f32>() {
+				if let Ok(v) = text(i + 1).parse::<f32>() {
 					opts.smoke_seconds = Some(v.clamp(0.5, 60.0));
 				}
 				i += 2;
@@ -881,7 +884,9 @@ fn main() {
 	let recorder = IssueRecorder::new(issues_dir);
 	install_panic_hook(recorder.clone(), game_title().to_owned());
 
-	let opts = parse_launch_options();
+	let disc = GAME.get().map_or_default(|game| game.disc_path.clone());
+	let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+	let opts = parse_launch_options(disc, &args);
 	let app = gpui_kit::application();
 	app.run(move |cx: &mut App| {
 		let bounds = Bounds::centered(None, size(px(1280.0), px(720.0)), cx);
@@ -900,4 +905,28 @@ fn main() {
 		)
 		.detach();
 	});
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn parse(args: &[&str]) -> LaunchOptions {
+		let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+		parse_launch_options(PathBuf::from("from-manifest.iso"), &args)
+	}
+
+	#[test]
+	fn the_frame_rate_shows_only_when_the_launcher_asks_for_it() {
+		assert!(!parse(&["--window", "--fps", "50"]).show_fps);
+		assert!(parse(&["--show-fps"]).show_fps);
+	}
+
+	#[test]
+	fn the_disc_of_the_manifest_is_used_unless_one_is_given() {
+		assert_eq!(parse(&[]).iso_path, PathBuf::from("from-manifest.iso"));
+		let given = parse(&["--disc", "other.iso", "--fullscreen"]);
+		assert_eq!(given.iso_path, PathBuf::from("other.iso"));
+		assert!(given.start_fullscreen);
+	}
 }
