@@ -209,7 +209,13 @@ impl DmacState {
 					gs,
 					..
 				} = targets;
-				self.walk_source(ch, ram, scratchpad, |unit| gs.write_gif_qword(unit.qword()));
+				// The GIF channel has no tag transfer: with `TTE` set the tag still stays out of
+				// the packet, which may continue across tags.
+				self.walk_source(ch, ram, scratchpad, |unit| {
+					if let SourceUnit::Data(qw) = unit {
+						gs.write_gif_qword(qw);
+					}
+				});
 			}
 			6 => {
 				self.sif_transfers = self.sif_transfers.saturating_add(1);
@@ -480,6 +486,46 @@ mod tests {
 		assert_eq!(dmac.gif_transfers, 1);
 		assert_eq!(gs.primitives_drawn, 1);
 		assert_eq!(dmac.read_u32(0x1000_A000) & 0x100, 0);
+	}
+
+	#[test]
+	fn gif_channel_ignores_tag_transfer_inside_a_packet() {
+		let mut ram = vec![0u8; 2 * 1024 * 1024];
+		let spr = [0u8; 16 * 1024];
+		let mut dmac = DmacState::new();
+		let mut vif1 = Vif1State::new();
+		let mut vu1 = Vu1State::new();
+		let mut gs = GsState::new(64, 64);
+		let mut sif = SifState::new();
+
+		// One A+D packet split over two tags: CNT carries the GIFtag, END carries the registers.
+		let gif_tag = 4u128 | (1u128 << 15) | (1u128 << 60) | (0x0Eu128 << 64);
+		let rgba = 0x8000_FF00u128 | (0x01u128 << 64);
+		let v0 = ((4u128 << 4) | ((4u128 << 4) << 16)) | (0x05u128 << 64);
+		let v1 = ((20u128 << 4) | ((20u128 << 4) << 16)) | (0x05u128 << 64);
+		let cnt = 1u128 | (1u128 << 28);
+		let end = 4u128 | (7u128 << 28);
+		let base = 0x0010_0000usize;
+		for (i, qw) in [cnt, gif_tag, end, 6u128, rgba, v0, v1].iter().enumerate() {
+			ram[base + i * 16..base + (i + 1) * 16].copy_from_slice(&qw.to_le_bytes());
+		}
+
+		dmac.write_u32(0x1000_A030, 0x0010_0000); // D2_TADR
+		assert_eq!(dmac.write_u32(0x1000_A000, 0x0000_0145), Some(2)); // chain + TTE
+		dmac.execute_channel(
+			2,
+			&mut DmaTargets {
+				ram: &mut ram,
+				scratchpad: &spr,
+				vif1: &mut vif1,
+				vu1: &mut vu1,
+				gs: &mut gs,
+				sif: &mut sif,
+			},
+		);
+
+		assert_eq!(gs.gif_qwords, 5);
+		assert_eq!(gs.primitives_drawn, 1);
 	}
 
 	#[test]
