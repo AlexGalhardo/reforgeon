@@ -14,7 +14,7 @@ Console hardware and runtime behaviour. PlayStation 2: EE, VU0/VU1, GS, IOP/IRX,
 
 ## Responsibilities
 
-Implement tasks in `reforgeon-engine` (run path, process limits, cancellation) and the planned `reforgeon-oracle` and runtime crates when their epics start, as named in the briefing. Triage failures with evidence and write reproducible cases.
+Implement tasks in `reforgeon-ps2` (hardware behaviour and runtime), the run path of `reforgeon-core`, and the planned `reforgeon-oracle` and runtime crates when their epics start, as named in the briefing. Triage failures with evidence and write reproducible cases.
 
 ## Tools
 
@@ -36,7 +36,7 @@ Input: briefing with a concrete question or task, scope and criteria. Output: co
 
 ## File scope
 
-Only the paths listed in the briefing, inside your worktree. Default domain: `crates/reforgeon-engine` run path and, later, oracle and runtime crates.
+Only the paths listed in the briefing, inside your worktree. Default domain: `crates/reforgeon-ps2` and, later, oracle and runtime crates.
 
 ## Protocol
 
