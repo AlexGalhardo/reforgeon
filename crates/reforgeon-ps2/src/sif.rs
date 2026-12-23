@@ -787,6 +787,26 @@ impl SifState {
 		}
 	}
 
+	/// `open`: returns the new descriptor, or `-1` when the file does not exist or the table is
+	/// full.
+	fn open_file(&mut self, path: &str) -> u32 {
+		let file = if path.starts_with("rom0:ROMVER") {
+			Some(OpenFile::memory(ROM_VERSION))
+		} else {
+			self.locate_disc_file(path)
+				.map(|(lsn, size)| OpenFile::disc(lsn, size))
+		};
+		let Some(file) = file else {
+			return u32::MAX;
+		};
+		// The IOP hands out the lowest free descriptor; libraries index small tables.
+		let Some(id) = (0..MAX_OPEN_FILES).find(|id| !self.open_files.contains_key(id)) else {
+			return u32::MAX;
+		};
+		self.open_files.insert(id, file);
+		id.cast_unsigned()
+	}
+
 	#[allow(clippy::cast_sign_loss, clippy::cast_possible_wrap)]
 	fn run_fileio(
 		&mut self,
@@ -799,26 +819,14 @@ impl SifState {
 		match rpc_number {
 			0 => {
 				let path = extract_cstr(args, path_offset);
+				let result = self.open_file(&path);
 				if self.open_trace.len() >= 12 {
 					self.open_trace.remove(0);
 				}
-				self.open_trace.push(path.chars().take(48).collect());
-				let file = if path.starts_with("rom0:ROMVER") {
-					Some(OpenFile::memory(ROM_VERSION))
-				} else {
-					self.locate_disc_file(&path)
-						.map(|(lsn, size)| OpenFile::disc(lsn, size))
-				};
-				let Some(file) = file else {
-					return u32::MAX;
-				};
-				// The IOP hands out the lowest free descriptor; libraries index small tables.
-				let Some(id) = (0..MAX_OPEN_FILES).find(|id| !self.open_files.contains_key(id))
-				else {
-					return u32::MAX;
-				};
-				self.open_files.insert(id, file);
-				id as u32
+				let name: String = path.chars().take(48).collect();
+				self.open_trace
+					.push(format!("{name} = {}", result.cast_signed()));
+				result
 			}
 			1 => {
 				self.open_files.remove(&fd);
@@ -927,14 +935,19 @@ impl SearchRequest {
 	}
 }
 
+/// Path on the disc as `reforgeon-disc` resolves it: `/`-separated, without the drive prefix or
+/// the ISO 9660 version.
 fn normalize_cdrom_path(raw: &str) -> String {
-	let stripped = raw
-		.trim()
-		.strip_prefix("cdrom0:")
-		.or_else(|| raw.trim().strip_prefix("CDROM0:"))
-		.unwrap_or(raw.trim());
+	let path = raw.trim();
+	let stripped = ["cdrom0:", "cdrom:"]
+		.iter()
+		.find_map(|drive| {
+			let (head, rest) = path.split_at_checked(drive.len())?;
+			head.eq_ignore_ascii_case(drive).then_some(rest)
+		})
+		.unwrap_or(path);
 	let no_ver = stripped.split(';').next().unwrap_or(stripped);
-	no_ver.trim_start_matches(['\\', '/']).replace('/', "\\")
+	no_ver.replace('\\', "/").trim_start_matches('/').to_owned()
 }
 
 fn extract_cstr(buf: &[u8], offset: usize) -> String {
@@ -996,9 +1009,63 @@ mod tests {
 	fn normalize_cdrom_path_strips_prefix_and_iso_version() {
 		assert_eq!(normalize_cdrom_path("cdrom0:\\SYSTEM.CNF;1"), "SYSTEM.CNF");
 		assert_eq!(
-			normalize_cdrom_path("CDROM0:/DATA/MENU.BIN;1"),
-			"DATA\\MENU.BIN"
+			normalize_cdrom_path("CDROM0:\\DATA\\MENU.BIN;1"),
+			"DATA/MENU.BIN"
 		);
+		assert_eq!(normalize_cdrom_path("cdrom:/DATA/A.B"), "DATA/A.B");
+	}
+
+	/// An ISO 9660 image holding `DATA/MENU.BIN` with the four bytes `MENU` at sector 20.
+	fn disc_with_a_subdirectory() -> Vec<u8> {
+		fn both(value: u32) -> [u8; 8] {
+			let mut out = [0; 8];
+			out[..4].copy_from_slice(&value.to_le_bytes());
+			out[4..].copy_from_slice(&value.to_be_bytes());
+			out
+		}
+		fn record(name: &[u8], lba: u32, size: u32, flags: u8) -> Vec<u8> {
+			let mut out = vec![0u8; (33 + name.len()).next_multiple_of(2)];
+			out[0] = u8::try_from(out.len()).unwrap();
+			out[2..10].copy_from_slice(&both(lba));
+			out[10..18].copy_from_slice(&both(size));
+			out[25] = flags;
+			out[32] = u8::try_from(name.len()).unwrap();
+			out[33..33 + name.len()].copy_from_slice(name);
+			out
+		}
+		let mut iso = vec![0u8; 21 * 2048];
+		let mut put = |sector: usize, at: usize, bytes: &[u8]| {
+			iso[sector * 2048 + at..][..bytes.len()].copy_from_slice(bytes);
+		};
+		put(16, 0, b"\x01CD001\x01");
+		put(16, 80, &both(21));
+		put(16, 128, &[0, 8, 8, 0]);
+		put(16, 156, &record(&[0], 18, 2048, 2));
+		put(17, 0, b"\xFFCD001\x01");
+		put(18, 0, &record(b"DATA", 19, 2048, 2));
+		put(19, 0, &record(b"MENU.BIN;1", 20, 4, 0));
+		put(20, 0, b"MENU");
+		iso
+	}
+
+	#[test]
+	fn files_in_subdirectories_open_and_read() {
+		let path = std::env::temp_dir().join(format!("reforgeon-sif-{}.iso", std::process::id()));
+		std::fs::write(&path, disc_with_a_subdirectory()).unwrap();
+		let mut sif = SifState::new();
+		sif.attach_disc(DiscImage::open(&path, &reforgeon_disc::DiscLimits::default()).unwrap());
+		let mut ram = vec![0u8; 4096];
+
+		let mut open = words(&[1]);
+		open.extend_from_slice(b"cdrom0:\\DATA\\MENU.BIN;1\0");
+		let fd = sif.run_fileio(0, &open, 4, &mut ram);
+		assert_eq!(fd, 0);
+		assert_eq!(sif.run_fileio(2, &words(&[fd, 0x100, 16]), 4, &mut ram), 4);
+		assert_eq!(&ram[0x100..0x104], b"MENU");
+		assert_eq!(sif.locate_disc_file("\\data\\menu.bin;1"), Some((20, 4)));
+
+		drop(sif);
+		std::fs::remove_file(&path).unwrap();
 	}
 
 	#[test]
