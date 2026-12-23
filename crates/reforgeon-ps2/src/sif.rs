@@ -789,8 +789,12 @@ impl SifState {
 	}
 
 	/// `open`: returns the new descriptor, or `-1` when the file does not exist or the table is
-	/// full.
+	/// full. A relative path fails, as there is no current directory to start from. One title
+	/// probes with such a path and builds wrong names from it when the probe succeeds.
 	fn open_file(&mut self, path: &str) -> u32 {
+		if !path.contains(':') && !path.starts_with(['\\', '/']) {
+			return u32::MAX;
+		}
 		let file = if path.starts_with("rom0:ROMVER") {
 			Some(OpenFile::memory(ROM_VERSION))
 		} else {
@@ -1064,6 +1068,15 @@ mod tests {
 		assert_eq!(sif.run_fileio(2, &words(&[fd, 0x100, 16]), 4, &mut ram), 4);
 		assert_eq!(&ram[0x100..0x104], b"MENU");
 		assert_eq!(sif.locate_disc_file("\\data\\menu.bin;1"), Some((20, 4)));
+		// `open` also takes a rooted path without a device, but not a relative one.
+		for (path, fd) in [
+			(&b"\\DATA\\MENU.BIN\0"[..], 1),
+			(b"DATA/MENU.BIN\0", u32::MAX),
+		] {
+			let mut open = words(&[1]);
+			open.extend_from_slice(path);
+			assert_eq!(sif.run_fileio(0, &open, 4, &mut ram), fd);
+		}
 
 		drop(sif);
 		std::fs::remove_file(&path).unwrap();
