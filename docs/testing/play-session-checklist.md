@@ -1,5 +1,7 @@
 # Play-session checklist
 
+> **Note of 2026-12-22: do not use this checklist as it is.** It describes the previous launcher and the runner of the external engine, which was removed ([ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md)). There is no Engine screen and nothing to prepare ([ADR-0022](../adrs/0022-prebuilt-player-no-compiler.md)). The player has no sound, reads only the keyboard and keeps no saves yet. The checklist has to be rewritten before `TASK-582` can be done.
+
 ## Summary
 
 - For the person who plays one PlayStation 2 game that REFORGEON built from a disc image they own (EPIC-029 `TASK-582`, used by `TASK-585`). Target: Windows 11 x64, one controller.

@@ -1,5 +1,7 @@
 # Clean Windows profile check
 
+> **Note of 2026-12-22: do not use this check as it is.** It describes the previous launcher and the external engine, which was removed ([ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md)). There is no Engine screen and no `reforgeon engine prepare`: a build copies the prebuilt player and needs no download ([ADR-0022](../adrs/0022-prebuilt-player-no-compiler.md)). Parts C.2 and C.3 no longer apply, and the steps after them name screens that changed. The check has to be rewritten before `TASK-584` can be done.
+
 ## Summary
 
 - A manual check for EPIC-029 `TASK-584` (it feeds `TASK-585`): a fresh Windows profile, the release archive, no settings, and no terminal. The goal is to reach a built game with the launcher alone.
