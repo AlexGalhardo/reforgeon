@@ -29,6 +29,13 @@ const CLUT_ENTRIES: usize = 512;
 /// `TEX2` rewrites only these `TEX0` fields: `PSM` and everything from `CBP` upwards.
 const TEX2_FIELDS: u64 = (0x3F << 20) | (u64::MAX << 37);
 
+/// Puts the identifier of a `SIGNAL` or `LABEL` value into the half of `SIGLBLID` at `shift`,
+/// under the mask that the value carries in its upper half.
+const fn merge_id(siglblid: u64, value: u64, shift: u32) -> u64 {
+	let mask = (value >> 32) << shift;
+	(siglblid & !mask) | ((value << shift) & mask)
+}
+
 /// Column and row of a palette entry in the `CSM1` rectangle of a 64-pixel-wide buffer: 16x16
 /// pixels for 256 entries or 8x2 for 16, with bits 3 and 4 of the entry number exchanged.
 const fn csm1_position(entry: u32) -> (u32, u32) {
@@ -102,6 +109,11 @@ pub struct GsState {
 	/// Bytes of a 24-bit pixel that a transfer has not completed yet.
 	trx_rest: [u8; 3],
 	trx_rest_len: usize,
+	/// Bytes of a local-to-host transfer already read, in a `Cell` because the FIFO is read
+	/// through a load.
+	download: std::cell::Cell<u64>,
+	/// `SIGLBLID`: the identifiers of `SIGNAL` (low half) and `LABEL`.
+	siglblid: u64,
 	// GIF state & vertex queue
 	gif: gif::Gif,
 	vtx_queue: [Vertex; 3],
@@ -189,6 +201,8 @@ impl GsState {
 			trx_y: 0,
 			trx_rest: [0; 3],
 			trx_rest_len: 0,
+			download: std::cell::Cell::new(0),
+			siglblid: 0,
 			gif: gif::Gif::default(),
 			vtx_queue: [Vertex::default(); 3],
 			vtx_count: 0,
@@ -236,6 +250,7 @@ impl GsState {
 				self.bgcolor = val;
 				self.dirty = true;
 			}
+			0x1080 => self.siglblid = val,
 			0x1000 => {
 				self.csr &= !(val & 0x0F);
 				if (val & (1 << 9)) != 0 {
@@ -244,6 +259,12 @@ impl GsState {
 			}
 			_ => {}
 		}
+	}
+
+	/// `SIGLBLID`, the only privileged register beside `CSR` that reads back.
+	#[must_use]
+	pub(crate) const fn signal_label_id(&self) -> u64 {
+		self.siglblid
 	}
 
 	/// Writes a 64-bit internal GS register (addressed via GIF `A+D` or `REGLIST`).
@@ -312,6 +333,7 @@ impl GsState {
 				self.trx_x = 0;
 				self.trx_y = 0;
 				self.trx_rest_len = 0;
+				self.download.set(0);
 				if self.trxdir == 2 {
 					self.copy_local();
 				}
@@ -319,6 +341,7 @@ impl GsState {
 			0x54 => self.transfer_hwreg(val),
 			0x60 => {
 				// SIGNAL
+				self.siglblid = merge_id(self.siglblid, val, 0);
 				self.csr |= 0x0001;
 				self.signal_irq = true;
 			}
@@ -327,6 +350,8 @@ impl GsState {
 				self.csr |= 0x0002;
 				self.finish_irq = true;
 			}
+			// LABEL
+			0x62 => self.siglblid = merge_id(self.siglblid, val, 32),
 			_ => {}
 		}
 	}

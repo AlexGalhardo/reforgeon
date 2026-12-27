@@ -1,4 +1,5 @@
-//! Image transfers: host to local memory through `HWREG`, and copies inside local memory.
+//! Image transfers: host to local memory through `HWREG`, local memory to host through the VIF1
+//! FIFO, and copies inside local memory.
 
 use crate::vram::{Buffer, PixelFormat};
 
@@ -38,6 +39,52 @@ impl GsState {
 			(self.trxreg & 0xFFF) as u32,
 			((self.trxreg >> 32) & 0xFFF) as u32,
 		)
+	}
+
+	/// Bytes of the whole local-to-host transfer that the registers describe.
+	fn download_bytes(&self) -> u64 {
+		let source = transfer_buffer(self.bitbltbuf);
+		let (width, height) = self.transfer_size();
+		(u64::from(width) * u64::from(height) * u64::from(transfer_bits(source.psm))).div_ceil(8)
+	}
+
+	/// Quadwords that a local-to-host transfer (`TRXDIR = 1`) still has to give.
+	pub(crate) fn download_quadwords(&self) -> u64 {
+		if self.trxdir != 1 {
+			return 0;
+		}
+		(self.download_bytes().saturating_sub(self.download.get())).div_ceil(16)
+	}
+
+	/// The next quadword of a local-to-host transfer, pixels packed as in a host-to-local one.
+	/// Zero past the end of the rectangle.
+	pub(crate) fn download_qword(&self) -> u128 {
+		if self.download_quadwords() == 0 {
+			return 0;
+		}
+		let source = transfer_buffer(self.bitbltbuf);
+		let (width, _) = self.transfer_size();
+		let bits = u64::from(transfer_bits(source.psm));
+		let left = self.trxpos as u32 & COORDINATE;
+		let top = (self.trxpos >> 16) as u32 & COORDINATE;
+		#[expect(clippy::cast_possible_truncation, reason = "below 4095 x 4095")]
+		let pixel = |index: u64| {
+			let column = (index % u64::from(width)) as u32;
+			let row = (index / u64::from(width)) as u32;
+			source.read(&self.vram, (left + column) & COORDINATE, top + row)
+		};
+		let start = self.download.get();
+		let end = self.download_bytes();
+		let mut out = [0u8; 16];
+		for (offset, byte) in (start..end).zip(out.iter_mut()) {
+			*byte = if bits == 4 {
+				(pixel(offset * 2) & 0x0F | (pixel(offset * 2 + 1) & 0x0F) << 4) as u8
+			} else {
+				(pixel(offset / (bits / 8)) >> (8 * (offset % (bits / 8)))) as u8
+			};
+		}
+		self.download.set(start + 16);
+		u128::from_le_bytes(out)
 	}
 
 	/// Processes a 64-bit host->VRAM transfer write (`HWREG`, `TRXDIR = 0`).
@@ -149,6 +196,51 @@ mod tests {
 		gs.write_internal_reg(0x52, width | (1 << 32));
 		gs.write_internal_reg(0x53, 2);
 		(0..8).map(|x| ROW.read(&gs.vram, x, 0)).collect()
+	}
+
+	/// Starts a local-to-host transfer of `width x height` pixels of `psm` from `(x, 0)`.
+	fn download(gs: &mut GsState, psm: u64, x: u64, width: u64, height: u64) {
+		gs.write_internal_reg(0x50, (1 << 16) | (psm << 24));
+		gs.write_internal_reg(0x51, x);
+		gs.write_internal_reg(0x52, width | (height << 32));
+		gs.write_internal_reg(0x53, 1);
+	}
+
+	#[test]
+	fn a_local_to_host_transfer_gives_the_pixels_in_order() {
+		let gs = &mut ramp();
+		download(gs, 0, 1, 6, 1);
+		assert_eq!(gs.download_quadwords(), 2);
+		assert_eq!(gs.download_qword(), 2 | (3 << 32) | (4 << 64) | (5 << 96));
+		assert_eq!(gs.download_qword(), 6 | (7 << 32), "nothing past the end");
+		assert_eq!((gs.download_quadwords(), gs.download_qword()), (0, 0));
+	}
+
+	#[test]
+	fn a_24_bit_local_to_host_transfer_packs_three_bytes_per_pixel() {
+		let gs = &mut GsState::new(64, 64);
+		for x in 0..6 {
+			ROW.write(
+				&mut gs.vram,
+				x,
+				0,
+				0xFF00_0000 | (x * 3 + 1) | ((x * 3 + 2) << 8) | ((x * 3 + 3) << 16),
+			);
+		}
+		download(gs, 1, 0, 6, 1);
+		let bytes: Vec<u8> = (0..2)
+			.flat_map(|_| gs.download_qword().to_le_bytes())
+			.collect();
+		assert_eq!(bytes[..18], (1..=18).collect::<Vec<u8>>()[..]);
+		assert_eq!(bytes[18..], [0; 14]);
+	}
+
+	#[test]
+	fn signal_and_label_keep_their_identifiers_under_the_mask() {
+		let mut gs = GsState::new(16, 16);
+		gs.write_internal_reg(0x60, 0x1234_5678 | (0x0000_FFFF << 32));
+		gs.write_internal_reg(0x62, 0xCAFE_F00D | (0xFFFF_0000 << 32));
+		assert_eq!(gs.signal_label_id(), 0xCAFE_0000_0000_5678);
 	}
 
 	#[test]
