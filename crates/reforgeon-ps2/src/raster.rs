@@ -586,6 +586,23 @@ pub(crate) fn fogged(rgba: u32, fog_colour: u32, fog: u8) -> u32 {
 	])
 }
 
+/// `ALPHA` selecting `(Cs - Cd) * As + Cd`, the usual transparency.
+const SOURCE_OVER: u64 = 0x44;
+
+/// [`blend`] with `ALPHA` [`SOURCE_OVER`] and `COLCLAMP`, without the selections.
+#[inline]
+pub(crate) fn blend_source_over(source: u32, destination: u32) -> u32 {
+	let factor = (source >> 24).cast_signed();
+	let channel = |shift: u32| {
+		let s = ((source >> shift) & 0xFF).cast_signed();
+		let d = ((destination >> shift) & 0xFF).cast_signed();
+		((((s - d) * factor) >> 7) + d)
+			.clamp(0, 255)
+			.cast_unsigned()
+	};
+	channel(0) | (channel(8) << 8) | (channel(16) << 16) | (source & 0xFF00_0000)
+}
+
 /// Bits of a chunk that each later stage applies to.
 #[derive(Debug, Clone, Copy)]
 struct Writes {
@@ -595,61 +612,87 @@ struct Writes {
 	keep_alpha: u64,
 }
 
+/// Calls `body` for each pixel of a chunk whose bit is set in `live`, one of `count`. A chunk with
+/// nothing dropped is a plain loop.
+#[inline]
+fn for_each_live(live: u64, count: usize, mut body: impl FnMut(usize)) {
+	if live == u64::MAX >> (CHUNK - count) {
+		for index in 0..count.min(CHUNK) {
+			body(index);
+		}
+	} else {
+		let mut remaining = live;
+		while remaining != 0 {
+			body(remaining.trailing_zeros() as usize & (CHUNK - 1));
+			remaining &= remaining - 1;
+		}
+	}
+}
+
+/// Where the pixels of one chunk sit in local memory.
+type Addresses = [u32; CHUNK];
+
 /// Runs the depth test on a chunk, leaving in `z` the depth of each pixel.
+#[allow(clippy::too_many_arguments, reason = "one stage of the inner loop")]
 fn depth_test(
 	memory: &Memory,
 	depth: &Depth,
-	row: Row,
+	at: &Addresses,
 	x: i32,
-	live: u64,
+	(count, live): (usize, u64),
 	z_of: Linear,
 	z: &mut [u32; CHUNK],
 ) -> u64 {
 	let max = depth_max(depth.buffer.psm);
-	let mut passed = 0;
-	let mut remaining = live;
-	while remaining != 0 {
-		let index = remaining.trailing_zeros() as usize & (CHUNK - 1);
-		remaining &= remaining - 1;
-		#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-		let column = x + index as i32;
-		#[allow(
-			clippy::cast_possible_truncation,
-			clippy::cast_sign_loss,
-			reason = "the cast saturates"
-		)]
-		let value = ((z_of.at(column) + BIAS) as u32).min(max);
-		z[index] = value;
-		let pass = depth.func == DepthFunc::Always || {
-			let nibble = row.nibble(column.cast_unsigned());
-			let old = match max {
-				0xFFFF => half(memory, nibble),
-				_ => word(memory, nibble) & max,
-			};
-			if depth.func == DepthFunc::Gequal {
-				value >= old
-			} else {
-				value > old
-			}
-		};
-		passed |= u64::from(pass) << index;
+	#[allow(
+		clippy::cast_possible_truncation,
+		clippy::cast_sign_loss,
+		reason = "the cast saturates"
+	)]
+	let value = |column: i32| ((z_of.at(column) + BIAS) as u32).min(max);
+	if z_of.step == 0.0 {
+		*z = [value(x); CHUNK];
+	} else {
+		for (column, slot) in (x..).zip(z.iter_mut().take(count)) {
+			*slot = value(column);
+		}
 	}
+	if depth.func == DepthFunc::Always {
+		return live;
+	}
+	// `GREATER` is `GEQUAL` against one more, computed without overflow.
+	let above = u64::from(depth.func == DepthFunc::Greater);
+	let mut passed = 0;
+	let halves = max == 0xFFFF;
+	for_each_live(live, count, |index| {
+		let nibble = at[index] as usize;
+		let old = if halves {
+			half(memory, nibble)
+		} else {
+			word(memory, nibble) & max
+		};
+		passed |= u64::from(u64::from(z[index]) >= u64::from(old) + above) << index;
+	});
 	passed
 }
 
-fn depth_write(memory: &mut Memory, depth: &Depth, row: Row, x: i32, mask: u64, z: &[u32; CHUNK]) {
-	let max = depth_max(depth.buffer.psm);
-	let mut remaining = mask;
-	while remaining != 0 {
-		let index = remaining.trailing_zeros() as usize & (CHUNK - 1);
-		remaining &= remaining - 1;
-		#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-		let nibble = row.nibble((x + index as i32).cast_unsigned());
-		match max {
-			0xFFFF => set_half(memory, nibble, z[index]),
-			0x00FF_FFFF => Frame24::store(memory, nibble, z[index], 0),
-			_ => set_word(memory, nibble, z[index]),
-		}
+fn depth_write(
+	memory: &mut Memory,
+	depth: &Depth,
+	at: &Addresses,
+	(count, mask): (usize, u64),
+	z: &[u32; CHUNK],
+) {
+	match depth_max(depth.buffer.psm) {
+		0xFFFF => for_each_live(mask, count, |index| {
+			set_half(memory, at[index] as usize, z[index]);
+		}),
+		0x00FF_FFFF => for_each_live(mask, count, |index| {
+			Frame24::store(memory, at[index] as usize, z[index], 0);
+		}),
+		_ => for_each_live(mask, count, |index| {
+			set_word(memory, at[index] as usize, z[index]);
+		}),
 	}
 }
 
@@ -657,48 +700,86 @@ fn depth_write(memory: &mut Memory, depth: &Depth, row: Row, x: i32, mask: u64, 
 fn store_colours<F: Frame>(
 	memory: &mut Memory,
 	state: &State,
-	row: Row,
+	at: &Addresses,
 	(x, y): (i32, i32),
+	count: usize,
 	writes: Writes,
-	colours: &[u32; CHUNK],
+	colours: &mut [u32; CHUNK],
 ) {
-	let mut remaining = writes.colour;
-	while remaining != 0 {
-		let index = remaining.trailing_zeros() as usize & (CHUNK - 1);
-		remaining &= remaining - 1;
-		#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-		let column = x + index as i32;
-		let nibble = row.nibble(column.cast_unsigned());
-		let mut colour = colours[index];
-		if let Some(alpha) = state.blend
-			&& !(state.per_pixel_blend && colour & 0x8000_0000 == 0)
-		{
-			colour = blend(colour, F::load(memory, nibble), alpha, state.clamp_colour);
+	let live = writes.colour;
+	if let Some(alpha) = state.blend {
+		let mut destinations = [0; CHUNK];
+		for_each_live(live, count, |index| {
+			destinations[index] = F::load(memory, at[index] as usize);
+		});
+		blend_chunk(colours, &destinations, count, alpha, state);
+	}
+	if let Some(matrix) = state.dither {
+		for (column, colour) in (x..).zip(colours.iter_mut().take(count)) {
+			*colour = dithered(*colour, matrix, column, y);
 		}
-		if let Some(matrix) = state.dither {
-			colour = dithered(colour, matrix, column, y);
+	}
+	if writes.keep_alpha == 0 {
+		let keep = state.mask;
+		for_each_live(live, count, |index| {
+			F::store(
+				memory,
+				at[index] as usize,
+				colours[index] | state.alpha_bit,
+				keep,
+			);
+		});
+	} else {
+		for_each_live(live, count, |index| {
+			let kept = ((writes.keep_alpha >> index) & 1) as u32 * 0xFF00_0000;
+			F::store(
+				memory,
+				at[index] as usize,
+				colours[index] | state.alpha_bit,
+				state.mask | kept,
+			);
+		});
+	}
+}
+
+/// Blends a chunk of source colours over their destinations.
+fn blend_chunk(
+	colours: &mut [u32; CHUNK],
+	destinations: &[u32; CHUNK],
+	count: usize,
+	alpha: u64,
+	state: &State,
+) {
+	let pairs = colours.iter_mut().zip(destinations).take(count);
+	if state.per_pixel_blend {
+		for (colour, &destination) in pairs {
+			if *colour & 0x8000_0000 != 0 {
+				*colour = blend(*colour, destination, alpha, state.clamp_colour);
+			}
 		}
-		let keep = if writes.keep_alpha >> index & 1 != 0 {
-			state.mask | 0xFF00_0000
-		} else {
-			state.mask
-		};
-		F::store(memory, nibble, colour | state.alpha_bit, keep);
+	} else if alpha & 0xFF == SOURCE_OVER && state.clamp_colour {
+		for (colour, &destination) in pairs {
+			*colour = blend_source_over(*colour, destination);
+		}
+	} else {
+		for (colour, &destination) in pairs {
+			*colour = blend(*colour, destination, alpha, state.clamp_colour);
+		}
 	}
 }
 
 /// Drops the pixels of a chunk whose destination alpha bit is not the wanted one.
-fn destination_test<F: Frame>(memory: &Memory, row: Row, x: i32, live: u64, wanted: u32) -> u64 {
+fn destination_test<F: Frame>(
+	memory: &Memory,
+	at: &Addresses,
+	(count, live): (usize, u64),
+	wanted: u32,
+) -> u64 {
 	let mut passed = 0;
-	let mut remaining = live;
-	while remaining != 0 {
-		let index = remaining.trailing_zeros() as usize & (CHUNK - 1);
-		remaining &= remaining - 1;
-		#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-		let nibble = row.nibble((x + index as i32).cast_unsigned());
-		let pass = F::load(memory, nibble) & 0x8000_0000 == wanted;
+	for_each_live(live, count, |index| {
+		let pass = F::load(memory, at[index] as usize) & 0x8000_0000 == wanted;
 		passed |= u64::from(pass) << index;
-	}
+	});
 	passed
 }
 
@@ -716,28 +797,40 @@ fn span(canvas: &mut Canvas<'_>, state: &State, y: i32, x0: i32, x1: i32, attrs:
 	let depth = state
 		.depth
 		.map(|depth| (depth, depth.buffer.row(y.cast_unsigned())));
+	let mut frame_at = [0; CHUNK];
+	let mut depth_at = [0; CHUNK];
+	let mut z = [0; CHUNK];
 	let mut x = x0;
 	while x < x1 {
 		#[allow(clippy::cast_sign_loss, reason = "x < x1")]
 		let count = ((x1 - x) as usize).min(CHUNK);
 		let mut live = u64::MAX >> (CHUNK - count);
-		let mut z = [0; CHUNK];
+		frame_row.nibbles(x.cast_unsigned(), &mut frame_at[..count]);
 		if let Some(wanted) = state.destination_alpha {
 			live = if is_16_bit(state.frame.psm) {
-				destination_test::<Frame16>(canvas.memory, frame_row, x, live, wanted)
+				destination_test::<Frame16>(canvas.memory, &frame_at, (count, live), wanted)
 			} else {
-				destination_test::<Frame32>(canvas.memory, frame_row, x, live, wanted)
+				destination_test::<Frame32>(canvas.memory, &frame_at, (count, live), wanted)
 			};
 		}
 		if let Some((depth, row)) = &depth {
-			live = depth_test(canvas.memory, depth, *row, x, live, attrs.z, &mut z);
+			row.nibbles(x.cast_unsigned(), &mut depth_at[..count]);
+			live = depth_test(
+				canvas.memory,
+				depth,
+				&depth_at,
+				x,
+				(count, live),
+				attrs.z,
+				&mut z,
+			);
 		}
 		if live != 0 {
-			let writes = shade(canvas, state, (x, y), count, live, attrs, frame_row);
-			if let Some((depth, row)) = &depth
+			let writes = shade(canvas, state, (x, y), count, live, attrs, &frame_at);
+			if let Some((depth, _)) = &depth
 				&& depth.write
 			{
-				depth_write(canvas.memory, depth, *row, x, writes.depth, &z);
+				depth_write(canvas.memory, depth, &depth_at, (count, writes.depth), &z);
 			}
 		}
 		#[allow(
@@ -779,7 +872,7 @@ fn shade(
 	count: usize,
 	live: u64,
 	attrs: &RowAttrs,
-	frame_row: Row,
+	frame_at: &Addresses,
 ) -> Writes {
 	let mut colours = [0; CHUNK];
 	match &attrs.colour {
@@ -810,8 +903,16 @@ fn shade(
 			sampler::<false>(texture.buffer.psm)
 		};
 		sampler(canvas, texture, &attrs.coords, x, live, &mut texels);
-		for (colour, texel) in colours.iter_mut().zip(texels).take(count) {
-			*colour = texture_function(texel, *colour, texture.function, texture.has_alpha);
+		// Modulating by 0x80 on every channel is the identity, the usual case of 2D drawing.
+		let neutral = texture.function == 0
+			&& matches!(attrs.colour, Colour::Flat(0x8080_8080))
+			&& texture.has_alpha;
+		if neutral {
+			colours = texels;
+		} else {
+			for (colour, texel) in colours.iter_mut().zip(texels).take(count) {
+				*colour = texture_function(texel, *colour, texture.function, texture.has_alpha);
+			}
 		}
 	}
 
@@ -856,15 +957,15 @@ fn shade(
 		}
 	}
 
-	let at = (x, y);
+	let (at, memory) = ((x, y), &mut *canvas.memory);
 	match state.frame.psm {
 		PixelFormat::Psmct24 | PixelFormat::Psmz24 => {
-			store_colours::<Frame24>(canvas.memory, state, frame_row, at, writes, &colours);
+			store_colours::<Frame24>(memory, state, frame_at, at, count, writes, &mut colours);
 		}
 		psm if is_16_bit(psm) => {
-			store_colours::<Frame16>(canvas.memory, state, frame_row, at, writes, &colours);
+			store_colours::<Frame16>(memory, state, frame_at, at, count, writes, &mut colours);
 		}
-		_ => store_colours::<Frame32>(canvas.memory, state, frame_row, at, writes, &colours),
+		_ => store_colours::<Frame32>(memory, state, frame_at, at, count, writes, &mut colours),
 	}
 	writes
 }
@@ -1043,7 +1144,8 @@ impl Triangle {
 			colour: [channel(0), channel(8), channel(16), channel(24)],
 			fog: plane(f64::from(v0.fog), f64::from(v1.fog), f64::from(v2.fog)),
 			flat: v2.rgba,
-			gouraud: state.gouraud,
+			// Equal vertex colours interpolate to themselves.
+			gouraud: state.gouraud && !(v0.rgba == v1.rgba && v1.rgba == v2.rgba),
 			perspective,
 			coords,
 		})

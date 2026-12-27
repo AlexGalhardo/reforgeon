@@ -223,6 +223,32 @@ pub(crate) struct Row {
 }
 
 impl Row {
+	/// The nibble positions of the pixels `x..x + out.len()`, one page segment at a time.
+	#[inline]
+	pub(crate) fn nibbles(&self, x: u32, out: &mut [u32]) {
+		let mut x = x as usize;
+		let mut out = out;
+		while !out.is_empty() {
+			let start = x & (self.offsets.len() - 1);
+			let take = (self.offsets.len() - start).min(out.len());
+			let page = x >> self.across;
+			let base = self.base.wrapping_add(page.wrapping_mul(NIBBLES_PER_PAGE));
+			let (now, rest) = out.split_at_mut(take);
+			for (nibble, &offset) in now.iter_mut().zip(&self.offsets[start..start + take]) {
+				#[allow(
+					clippy::cast_possible_truncation,
+					reason = "local memory has 2^23 nibbles"
+				)]
+				{
+					*nibble =
+						(base.wrapping_add(usize::from(offset)) & (NIBBLES_PER_VRAM - 1)) as u32;
+				}
+			}
+			out = rest;
+			x = x.wrapping_add(take);
+		}
+	}
+
 	/// Position of pixel `x` from the start of local memory, in nibbles.
 	#[inline]
 	pub(crate) fn nibble(&self, x: u32) -> usize {
