@@ -11,8 +11,12 @@ use crate::gs::GS_VRAM_SIZE;
 const NIBBLES_PER_BLOCK: u32 = 512;
 const NIBBLES_PER_COLUMN: u32 = 128;
 const NIBBLES_PER_PAGE: usize = 16_384;
+const NIBBLES_PER_VRAM: usize = GS_VRAM_SIZE * 2;
+/// The depth formats keep the column layout of their colour counterpart and exchange these bits of
+/// the block number inside a page.
+const DEPTH_BLOCK_SWAP: u32 = 0x18;
 
-/// `GS` pixel / texel storage format (`PSM*` codes). The depth formats read as `PSMCT32`.
+/// `GS` pixel / texel storage format (`PSM*` codes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PixelFormat {
 	#[default]
@@ -28,6 +32,12 @@ pub(crate) enum PixelFormat {
 	Psmt4hl,
 	/// 4-bit index in bits 28..32 of a `PSMCT32` word.
 	Psmt4hh,
+	/// 32-bit depth, also usable as a frame or texture format.
+	Psmz32,
+	/// 24-bit depth in the low bits of a word.
+	Psmz24,
+	Psmz16,
+	Psmz16s,
 }
 
 impl PixelFormat {
@@ -41,6 +51,10 @@ impl PixelFormat {
 			0x1B => Self::Psmt8h,
 			0x24 => Self::Psmt4hl,
 			0x2C => Self::Psmt4hh,
+			0x30 => Self::Psmz32,
+			0x31 => Self::Psmz24,
+			0x32 => Self::Psmz16,
+			0x3A => Self::Psmz16s,
 			_ => Self::Psmct32,
 		}
 	}
@@ -48,10 +62,16 @@ impl PixelFormat {
 	/// Width and height of one page in pixels, as powers of two.
 	const fn page_shift(self) -> (u32, u32) {
 		match self {
-			Self::Psmct16 | Self::Psmct16s => (6, 6),
+			Self::Psmct16 | Self::Psmct16s | Self::Psmz16 | Self::Psmz16s => (6, 6),
 			Self::Psmt8 => (7, 6),
 			Self::Psmt4 => (7, 7),
-			Self::Psmct32 | Self::Psmct24 | Self::Psmt8h | Self::Psmt4hl | Self::Psmt4hh => (6, 5),
+			Self::Psmct32
+			| Self::Psmct24
+			| Self::Psmt8h
+			| Self::Psmt4hl
+			| Self::Psmt4hh
+			| Self::Psmz32
+			| Self::Psmz24 => (6, 5),
 		}
 	}
 
@@ -64,21 +84,39 @@ impl PixelFormat {
 			Self::Psmct32 | Self::Psmct24 | Self::Psmt8h | Self::Psmt4hl | Self::Psmt4hh => {
 				&WIDE_PAGE
 			}
+			Self::Psmz32 | Self::Psmz24 => &Z_WIDE_PAGE,
+			Self::Psmz16 => &Z16_PAGE,
+			Self::Psmz16s => &Z16S_PAGE,
 		}
 	}
 
 	/// Position of pixel `(px, py)` of a page from the start of the page, in nibbles.
 	const fn offset_in_page(self, px: u32, py: u32) -> u16 {
 		let (block, within) = match self {
-			Self::Psmct32 | Self::Psmct24 | Self::Psmt8h | Self::Psmt4hl | Self::Psmt4hh => (
-				wide_page_block(px / 8, py / 8),
-				(py % 8 / 2) * NIBBLES_PER_COLUMN + column_word(px, py) * 8,
-			),
-			Self::Psmct16 | Self::Psmct16s => {
-				let block = if matches!(self, Self::Psmct16) {
-					tall_page_block(px / 16, py / 8)
+			Self::Psmct32
+			| Self::Psmct24
+			| Self::Psmt8h
+			| Self::Psmt4hl
+			| Self::Psmt4hh
+			| Self::Psmz32
+			| Self::Psmz24 => {
+				let block = wide_page_block(px / 8, py / 8);
+				let block = if matches!(self, Self::Psmz32 | Self::Psmz24) {
+					block ^ DEPTH_BLOCK_SWAP
 				} else {
-					ct16s_page_block(px / 16, py / 8)
+					block
+				};
+				(
+					block,
+					(py % 8 / 2) * NIBBLES_PER_COLUMN + column_word(px, py) * 8,
+				)
+			}
+			Self::Psmct16 | Self::Psmct16s | Self::Psmz16 | Self::Psmz16s => {
+				let block = match self {
+					Self::Psmct16 => tall_page_block(px / 16, py / 8),
+					Self::Psmct16s => ct16s_page_block(px / 16, py / 8),
+					Self::Psmz16 => tall_page_block(px / 16, py / 8) ^ DEPTH_BLOCK_SWAP,
+					_ => ct16s_page_block(px / 16, py / 8) ^ DEPTH_BLOCK_SWAP,
 				};
 				let halfword = ((px >> 3) & 1)
 					| ((px & 1) << 1)
@@ -131,6 +169,9 @@ static CT16_PAGE: [u16; 64 * 64] = page_table(PixelFormat::Psmct16);
 static CT16S_PAGE: [u16; 64 * 64] = page_table(PixelFormat::Psmct16s);
 static T8_PAGE: [u16; 128 * 64] = page_table(PixelFormat::Psmt8);
 static T4_PAGE: [u16; 128 * 128] = page_table(PixelFormat::Psmt4);
+static Z_WIDE_PAGE: [u16; 64 * 32] = page_table(PixelFormat::Psmz32);
+static Z16_PAGE: [u16; 64 * 64] = page_table(PixelFormat::Psmz16);
+static Z16S_PAGE: [u16; 64 * 64] = page_table(PixelFormat::Psmz16s);
 
 /// Block number inside a page of 8x4 blocks (32-bit and 8-bit formats).
 const fn wide_page_block(column: u32, row: u32) -> u32 {
@@ -169,18 +210,55 @@ pub(crate) struct Buffer {
 	pub(crate) psm: PixelFormat,
 }
 
+/// One row of a [`Buffer`] with the page and block arithmetic of the row already done, for loops
+/// that walk along it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Row {
+	/// Nibble address of the first page of the row.
+	base: usize,
+	/// Nibble offset inside a page of each pixel of this row.
+	offsets: &'static [u16],
+	/// Page width in pixels, as a power of two.
+	across: u32,
+}
+
+impl Row {
+	/// Position of pixel `x` from the start of local memory, in nibbles.
+	#[inline]
+	pub(crate) fn nibble(&self, x: u32) -> usize {
+		let in_page = x as usize & (self.offsets.len() - 1);
+		let page = (x >> self.across) as usize;
+		(self
+			.base
+			.wrapping_add(page.wrapping_mul(NIBBLES_PER_PAGE))
+			.wrapping_add(usize::from(self.offsets[in_page])))
+			& (NIBBLES_PER_VRAM - 1)
+	}
+}
+
 impl Buffer {
+	/// Row `y` of the buffer. Coordinates wrap at 2048, as the 11-bit registers do.
+	#[inline]
+	pub(crate) fn row(self, y: u32) -> Row {
+		let (across, down) = self.psm.page_shift();
+		let y = y & 0x7FF;
+		let pages_per_row = ((self.width * 64) >> across).max(1);
+		let page = (y >> down).wrapping_mul(pages_per_row);
+		let start = ((y & ((1 << down) - 1)) << across) as usize;
+		let offsets = &self.psm.page_offsets()[start..start + (1 << across)];
+		Row {
+			base: (self.block as usize)
+				.wrapping_mul(NIBBLES_PER_BLOCK as usize)
+				.wrapping_add((page as usize).wrapping_mul(NIBBLES_PER_PAGE)),
+			offsets,
+			across,
+		}
+	}
+
 	/// Position of pixel `(x, y)` from the start of local memory, in nibbles. Addresses wrap at
 	/// the end of memory.
 	fn nibble_address(self, x: u32, y: u32) -> usize {
-		let (across, down) = self.psm.page_shift();
-		let pages_per_row = ((self.width * 64) >> across).max(1);
-		let page = (y >> down) * pages_per_row + (x >> across);
-		let in_page = ((y & ((1 << down) - 1)) << across) | (x & ((1 << across) - 1));
-		let address = self.block as usize * NIBBLES_PER_BLOCK as usize
-			+ page as usize * NIBBLES_PER_PAGE
-			+ usize::from(self.psm.page_offsets()[in_page as usize]);
-		address % (GS_VRAM_SIZE * 2)
+		self.row(y).nibble(x)
 	}
 
 	/// The stored value of pixel `(x, y)`: 32, 16, 8 or 4 bits depending on the format.
@@ -196,9 +274,12 @@ impl Buffer {
 				.map_or(0, |&bytes| u32::from_le_bytes(bytes))
 		};
 		match self.psm {
-			PixelFormat::Psmct32 => word(),
-			PixelFormat::Psmct24 => word() & 0x00FF_FFFF,
-			PixelFormat::Psmct16 | PixelFormat::Psmct16s => byte(0) | (byte(1) << 8),
+			PixelFormat::Psmct32 | PixelFormat::Psmz32 => word(),
+			PixelFormat::Psmct24 | PixelFormat::Psmz24 => word() & 0x00FF_FFFF,
+			PixelFormat::Psmct16
+			| PixelFormat::Psmct16s
+			| PixelFormat::Psmz16
+			| PixelFormat::Psmz16s => byte(0) | (byte(1) << 8),
 			PixelFormat::Psmt8 => byte(0),
 			PixelFormat::Psmt4 => (byte(0) >> ((nibble & 1) * 4)) & 0x0F,
 			PixelFormat::Psmt8h => byte(3),
@@ -214,20 +295,23 @@ impl Buffer {
 		let [low, second, ..] = value.to_le_bytes();
 		// Where the bits of a sub-byte format sit: byte offset and shift.
 		let (offset, shift) = match self.psm {
-			PixelFormat::Psmct32 => {
+			PixelFormat::Psmct32 | PixelFormat::Psmz32 => {
 				if let Some(word) = memory.get_mut(at..).and_then(<[u8]>::first_chunk_mut) {
 					*word = value.to_le_bytes();
 				}
 				return;
 			}
-			PixelFormat::Psmct24 => {
+			PixelFormat::Psmct24 | PixelFormat::Psmz24 => {
 				// A 24-bit pixel leaves the top byte to the `PSMT8H` / `PSMT4H*` formats.
 				if let Some(rgb) = memory.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<3>) {
 					rgb.copy_from_slice(&value.to_le_bytes()[..3]);
 				}
 				return;
 			}
-			PixelFormat::Psmct16 | PixelFormat::Psmct16s => {
+			PixelFormat::Psmct16
+			| PixelFormat::Psmct16s
+			| PixelFormat::Psmz16
+			| PixelFormat::Psmz16s => {
 				if let Some(half) = memory.get_mut(at..at + 2) {
 					half.copy_from_slice(&[low, second]);
 				}
@@ -272,6 +356,9 @@ mod tests {
 			(PixelFormat::Psmct16s, 4),
 			(PixelFormat::Psmt8, 2),
 			(PixelFormat::Psmt4, 1),
+			(PixelFormat::Psmz32, 8),
+			(PixelFormat::Psmz16, 4),
+			(PixelFormat::Psmz16s, 4),
 		] {
 			let (across, down) = psm.page_shift();
 			let buffer = Buffer {
@@ -315,6 +402,21 @@ mod tests {
 		assert_eq!(byte_of(Psmt8, 0, 4), 64 + 32);
 		assert_eq!(byte_of(Psmt4, 0, 2), 32);
 		assert_eq!(byte_of(Psmt4, 32, 0), 2 * 256);
+	}
+
+	#[test]
+	fn depth_formats_exchange_the_block_halves_of_their_colour_format() {
+		use PixelFormat::{Psmz16, Psmz16s, Psmz32};
+		// Block 0 of a `PSMCT32` page is block 24 of a `PSMZ32` page: 6 KiB further.
+		assert_eq!(byte_of(Psmz32, 0, 0), 24 * 256);
+		assert_eq!(byte_of(Psmz32, 32, 0), 8 * 256);
+		assert_eq!(byte_of(Psmz32, 0, 16), 16 * 256);
+		assert_eq!(byte_of(Psmz32, 2, 0), 24 * 256 + 16);
+		assert_eq!(byte_of(Psmz16, 0, 0), 24 * 256);
+		assert_eq!(byte_of(Psmz16, 32, 0), 16 * 256);
+		assert_eq!(byte_of(Psmz16s, 0, 0), 24 * 256);
+		assert_eq!(byte_of(Psmz16s, 32, 0), 8 * 256);
+		assert_eq!(PixelFormat::from_code(0x31), PixelFormat::Psmz24);
 	}
 
 	#[test]

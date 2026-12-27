@@ -1105,7 +1105,7 @@ impl GsState {
 		}
 
 		match target.psm {
-			PixelFormat::Psmct24 => {
+			PixelFormat::Psmct24 | PixelFormat::Psmz24 => {
 				for byte in val.to_le_bytes() {
 					if self.trx_y >= rrh {
 						break;
@@ -1116,7 +1116,7 @@ impl GsState {
 					}
 				}
 			}
-			PixelFormat::Psmct32 => {
+			PixelFormat::Psmct32 | PixelFormat::Psmz32 => {
 				for shift in [0u32, 32] {
 					if self.trx_y >= rrh {
 						break;
@@ -1136,7 +1136,10 @@ impl GsState {
 					);
 				}
 			}
-			PixelFormat::Psmct16 | PixelFormat::Psmct16s => {
+			PixelFormat::Psmct16
+			| PixelFormat::Psmct16s
+			| PixelFormat::Psmz16
+			| PixelFormat::Psmz16s => {
 				for shift in [0u32, 16, 32, 48] {
 					if self.trx_y >= rrh {
 						break;
