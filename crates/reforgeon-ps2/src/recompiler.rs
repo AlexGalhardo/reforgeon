@@ -906,7 +906,6 @@ impl GameWindow {{
 					);
 					let _ = rec_worker.record(&issue);
 				}}
-				let _ = machine.spu2.mix_frames(800);
 				if machine.ee.gs.has_visual_output() && machine.ee.gs.dirty {{
 					machine.ee.gs.scanout_vram();
 					let bmp = machine.ee.gs.encode_display_bmp();
