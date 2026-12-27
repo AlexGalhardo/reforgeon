@@ -93,6 +93,7 @@ impl GsState {
 			mask: (frame_reg >> 32) as u32,
 			alpha_bit: (pick(self.fba_1, self.fba_2) as u32 & 1) << 31,
 			destination_alpha,
+			fog: ((attrs >> 5) & 1 != 0).then_some(self.fogcol as u32),
 			dither: (self.dthe & 1 != 0 && raster::is_16_bit(frame.psm)).then_some(self.dimx),
 			texture,
 			gouraud: (attrs >> 3) & 1 != 0,

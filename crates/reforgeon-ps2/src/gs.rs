@@ -33,6 +33,17 @@ const fn csm1_position(entry: u32) -> (u32, u32) {
 	(swapped & 0x0F, swapped >> 4)
 }
 
+/// The `XYZF` register value of a `PACKED` quadword: `X`, `Y`, a 24-bit `Z` and the fog.
+const fn packed_xyzf(lo: u64, hi: u64) -> u64 {
+	let position = (lo & 0xFFFF) | (((lo >> 32) & 0xFFFF) << 16);
+	position | (((hi >> 4) & 0x00FF_FFFF) << 32) | (((hi >> 36) & 0xFF) << 56)
+}
+
+/// The `XYZ` register value of a `PACKED` quadword.
+const fn packed_xyz(lo: u64, hi: u64) -> u64 {
+	(lo & 0xFFFF) | (((lo >> 32) & 0xFFFF) << 16) | ((hi & 0xFFFF_FFFF) << 32)
+}
+
 /// Active `GIFtag` transfer state parsed from a 128-bit quadword.
 #[derive(Debug, Clone, Copy, Default)]
 struct GifTagState {
@@ -84,6 +95,8 @@ pub struct GsState {
 	pub alpha_2: u64,
 	pub test_1: u64,
 	pub test_2: u64,
+	fog: u64,
+	fogcol: u64,
 	tex1_1: u64,
 	tex1_2: u64,
 	// Frame write options
@@ -174,6 +187,8 @@ impl GsState {
 			alpha_2: 0,
 			test_1: 0,
 			test_2: 0,
+			fog: 0,
+			fogcol: 0,
 			tex1_1: 0,
 			tex1_2: 0,
 			pabe: 0,
@@ -325,22 +340,21 @@ impl GsState {
 			}
 			0x04 => {
 				// PACKED XYZF2
-				let x = lo & 0xFFFF;
-				let y = (lo >> 32) & 0xFFFF;
-				let z = (hi >> 4) & 0x00FF_FFFF;
 				let adc = ((hi >> 47) & 1) != 0;
-				let val = x | (y << 16) | (z << 32);
-				self.write_internal_reg(if adc { 0x0C } else { 0x04 }, val);
+				self.write_internal_reg(if adc { 0x0C } else { 0x04 }, packed_xyzf(lo, hi));
 			}
 			0x05 => {
 				// PACKED XYZ2
-				let x = lo & 0xFFFF;
-				let y = (lo >> 32) & 0xFFFF;
-				let z = hi & 0xFFFF_FFFF;
 				let adc = ((hi >> 47) & 1) != 0;
-				let val = x | (y << 16) | (z << 32);
-				self.write_internal_reg(if adc { 0x0D } else { 0x05 }, val);
+				self.write_internal_reg(if adc { 0x0D } else { 0x05 }, packed_xyz(lo, hi));
 			}
+			// `TEX0_1/2` and `CLAMP_1/2` take the low 64 bits as they are.
+			0x06..=0x09 => self.write_internal_reg(reg_desc, lo),
+			// FOG: the coefficient sits in bits 100..108.
+			0x0A => self.write_internal_reg(0x0A, ((hi >> 36) & 0xFF) << 56),
+			// PACKED XYZF3 and XYZ3, which never draw.
+			0x0C => self.write_internal_reg(0x0C, packed_xyzf(lo, hi)),
+			0x0D => self.write_internal_reg(0x0D, packed_xyz(lo, hi)),
 			0x0E => {
 				let addr = (hi & 0xFF) as u8;
 				self.write_internal_reg(addr, lo);
@@ -382,6 +396,8 @@ impl GsState {
 			0x01 => self.rgbaq = val,
 			0x02 => self.st = val,
 			0x03 => self.uv = val,
+			0x0A => self.fog = val,
+			0x3D => self.fogcol = val,
 			0x04 => self.push_vertex(val, true, true),
 			0x05 => self.push_vertex(val, true, false),
 			0x06 => {
@@ -495,6 +511,12 @@ impl GsState {
 				1.0
 			},
 			rgba: self.rgbaq as u32,
+			// `XYZF` carries its own fog coefficient; `XYZ` takes the `FOG` register.
+			fog: if with_fog {
+				(xyz >> 56) as u8
+			} else {
+				(self.fog >> 56) as u8
+			},
 		}
 	}
 
@@ -1503,6 +1525,40 @@ mod tests {
 			crate::raster::texture_function(texel, colour, 3, true),
 			0x2010_1050
 		);
+	}
+
+	#[test]
+	fn fog_mixes_the_colour_with_fogcol_by_the_vertex_coefficient() {
+		let mut gs = GsState::new(64, 64);
+		gs.write_internal_reg(0x3D, 0x00C8);
+		gs.write_internal_reg(0x00, 6 | (1 << 5));
+		gs.write_internal_reg(0x01, 0x8000_0040);
+		// `F = 64`: (64 * 64 + 191 * 200) >> 8 = 165 in red, (64 * 0 + 191 * 0) >> 8 in green.
+		gs.write_internal_reg(0x0A, 64u64 << 56);
+		sprite(&mut gs, (0, 0), (1, 1), 0);
+		assert_eq!(frame_word(&gs, 0, 0), 0x8000_00A5);
+		// `XYZF2` carries the coefficient itself.
+		gs.write_internal_reg(0x04, xyz2(0, 0, 0) | (255u64 << 56));
+		gs.write_internal_reg(0x04, xyz2(1, 1, 0) | (255u64 << 56));
+		assert_eq!(frame_word(&gs, 0, 0), 0x8000_003F);
+	}
+
+	#[test]
+	fn packed_descriptors_reach_their_registers() {
+		let mut gs = GsState::new(64, 64);
+		// One loop of five registers: TEX0_1, CLAMP_2, FOG, XYZF3, XYZ3.
+		let tag = 1u64 | (1 << 15) | (5u64 << 60);
+		gs.write_gif_qword(u128::from(tag) | (0x000D_CA96u128 << 64));
+		gs.write_gif_qword(0x1234);
+		gs.write_gif_qword(0x5);
+		gs.write_gif_qword(u128::from(0x7Fu64 << 36) << 64);
+		let position = 0x10u128 | (0x20u128 << 32);
+		gs.write_gif_qword(position | ((0x30u128 << 4 | 0x40u128 << 36) << 64));
+		gs.write_gif_qword(position);
+		assert_eq!((gs.tex0_1, gs.clamp_2), (0x1234, 0x5));
+		assert_eq!(gs.fog >> 56, 0x7F);
+		assert_eq!(gs.vtx_queue[0].x, 0x10, "XYZF3 and XYZ3 queue the vertex");
+		assert_eq!(gs.primitives_drawn, 0);
 	}
 
 	#[test]

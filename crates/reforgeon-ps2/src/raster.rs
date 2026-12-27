@@ -36,6 +36,8 @@ pub(crate) struct Vertex {
 	pub(crate) q: f32,
 	/// Red, green, blue and alpha, red in the low byte.
 	pub(crate) rgba: u32,
+	/// Fog coefficient: how much of the pixel colour survives the fog.
+	pub(crate) fog: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +140,8 @@ pub(crate) struct State {
 	pub(crate) destination_alpha: Option<u32>,
 	/// `DIMX` when `DTHE` dithers a 16-bit frame buffer.
 	pub(crate) dither: Option<u64>,
+	/// `FOGCOL` when `PRIM.FGE` fogs the primitive.
+	pub(crate) fog: Option<u32>,
 	pub(crate) texture: Option<Texture>,
 	pub(crate) gouraud: bool,
 	/// `PRIM.FST` clear: texel positions are `S / Q` and `T / Q` of the texture size.
@@ -192,6 +196,7 @@ struct RowAttrs {
 	z: Linear,
 	colour: Colour,
 	coords: TexCoords,
+	fog: Linear,
 }
 
 /// Largest value the depth buffer format holds.
@@ -563,6 +568,24 @@ pub(crate) fn dithered(rgba: u32, matrix: u64, x: i32, y: i32) -> u32 {
 	u32::from_le_bytes([add(red), add(green), add(blue), alpha])
 }
 
+/// `(F * C + (0xFF - F) * FOGCOL) >> 8` on each colour channel.
+#[inline]
+pub(crate) fn fogged(rgba: u32, fog_colour: u32, fog: u8) -> u32 {
+	let [red, green, blue, alpha] = rgba.to_le_bytes();
+	let [fog_red, fog_green, fog_blue, _] = fog_colour.to_le_bytes();
+	let mix = |colour: u8, fog_channel: u8| {
+		let sum =
+			u32::from(fog) * u32::from(colour) + u32::from(255 - fog) * u32::from(fog_channel);
+		sum.to_le_bytes()[1]
+	};
+	u32::from_le_bytes([
+		mix(red, fog_red),
+		mix(green, fog_green),
+		mix(blue, fog_blue),
+		alpha,
+	])
+}
+
 /// Bits of a chunk that each later stage applies to.
 #[derive(Debug, Clone, Copy)]
 struct Writes {
@@ -792,6 +815,18 @@ fn shade(
 		}
 	}
 
+	if let Some(fog_colour) = state.fog {
+		for (column, colour) in (x..).zip(colours.iter_mut().take(count)) {
+			#[allow(
+				clippy::cast_possible_truncation,
+				clippy::cast_sign_loss,
+				reason = "the cast saturates"
+			)]
+			let fog = (attrs.fog.at(column) + BIAS) as u8;
+			*colour = fogged(*colour, fog_colour, fog);
+		}
+	}
+
 	let mut writes = Writes {
 		colour: live,
 		depth: live,
@@ -909,6 +944,7 @@ impl Sprite {
 				u,
 				v: Linear::constant(v),
 			},
+			fog: Linear::constant(f64::from(self.v1.fog)),
 		}
 	}
 }
@@ -943,6 +979,7 @@ struct Triangle {
 	corners: [(i64, i64); 3],
 	z: Plane,
 	colour: [Plane; 4],
+	fog: Plane,
 	flat: u32,
 	gouraud: bool,
 	perspective: bool,
@@ -1004,6 +1041,7 @@ impl Triangle {
 			corners: if area > 0 { [p0, p1, p2] } else { [p0, p2, p1] },
 			z: plane(f64::from(v0.z), f64::from(v1.z), f64::from(v2.z)),
 			colour: [channel(0), channel(8), channel(16), channel(24)],
+			fog: plane(f64::from(v0.fog), f64::from(v1.fog), f64::from(v2.fog)),
 			flat: v2.rgba,
 			gouraud: state.gouraud,
 			perspective,
@@ -1060,6 +1098,7 @@ impl Triangle {
 		};
 		let [c0, c1, c2] = self.coords;
 		RowAttrs {
+			fog: line(self.fog),
 			z: line(self.z),
 			colour: if self.gouraud {
 				Colour::Smooth(self.colour.map(line))
@@ -1121,6 +1160,7 @@ fn pixel(canvas: &mut Canvas<'_>, state: &State, x: i32, y: i32, vertex: &Vertex
 			u: Linear::constant(u),
 			v: Linear::constant(v),
 		},
+		fog: Linear::constant(f64::from(vertex.fog)),
 	};
 	span(canvas, state, y, x, x + 1, &attrs);
 }
@@ -1181,6 +1221,16 @@ pub(crate) fn line(canvas: &mut Canvas<'_>, state: &State, v0: Vertex, v1: Verte
 			t: mix(v0.t, v1.t),
 			q: mix(v0.q, v1.q),
 			rgba,
+			fog: {
+				let (a, b) = (f64::from(v0.fog), f64::from(v1.fog));
+				#[allow(
+					clippy::cast_possible_truncation,
+					clippy::cast_sign_loss,
+					reason = "between two bytes"
+				)]
+				let value = (a + (b - a) * part + 0.5) as u8;
+				value
+			},
 		};
 		let x = floor_i32((f64::from(v0.x) + dx * part + 8.0) / 16.0);
 		let y = floor_i32((f64::from(v0.y) + dy * part + 8.0) / 16.0);

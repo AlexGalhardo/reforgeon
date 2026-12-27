@@ -59,6 +59,7 @@ fn random_vertex(random: &mut Random) -> Vertex {
 		t: fraction(random, 3 * 16),
 		q: 0.5 + fraction(random, 3 * 16),
 		rgba: random.number(u64::from(u32::MAX)),
+		fog: random.number(256).to_le_bytes()[0],
 	}
 }
 
@@ -152,6 +153,7 @@ fn random_state(random: &mut Random) -> State {
 		alpha_bit: if random.below(4) == 0 { 0x8000_0000 } else { 0 },
 		destination_alpha: (random.below(4) == 0 && frame.psm != P::Psmct24)
 			.then(|| if random.flag() { 0x8000_0000 } else { 0 }),
+		fog: (random.below(4) == 0).then(|| random.number(1 << 24)),
 		dither: (random.flag() && is_16_bit(frame.psm)).then(|| random.next()),
 		texture,
 		gouraud: random.flag(),
@@ -240,6 +242,7 @@ fn reference_pixel(
 	z: f64,
 	colour: u32,
 	texel: (f64, f64),
+	fog: f64,
 ) {
 	let mut colour = colour;
 	let old = state.frame.read(memory, x, y);
@@ -256,6 +259,15 @@ fn reference_pixel(
 	if let Some(texture) = &state.texture {
 		let sampled = reference_texel(memory, palette, texture, texel.0, texel.1);
 		colour = texture_function(sampled, colour, texture.function, texture.has_alpha);
+	}
+	if let Some(fog_colour) = state.fog {
+		#[allow(
+			clippy::cast_possible_truncation,
+			clippy::cast_sign_loss,
+			reason = "the cast saturates"
+		)]
+		let coefficient = (fog + BIAS) as u8;
+		colour = fogged(colour, fog_colour, coefficient);
 	}
 	let (mut write_colour, mut keep_alpha, mut write_depth) = (true, false, true);
 	if let Some(test) = state.alpha_test
@@ -355,6 +367,7 @@ fn reference_sprite(
 				f64::from(v1.z),
 				v1.rgba,
 				(u, v),
+				f64::from(v1.fog),
 			);
 		}
 	}
@@ -420,6 +433,7 @@ fn reference_triangle(
 				mixed(&|v| f64::from(v.z)),
 				colour,
 				texel_of(state, &parts, None),
+				mixed(&|v| f64::from(v.fog)),
 			);
 		}
 	}
