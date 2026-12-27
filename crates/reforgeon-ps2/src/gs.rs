@@ -13,6 +13,7 @@ use crate::raster::{Vertex, expand16};
 use crate::vram::{Buffer, PixelFormat};
 
 mod draw;
+mod gif;
 mod scanout;
 mod transfer;
 
@@ -33,27 +34,6 @@ const TEX2_FIELDS: u64 = (0x3F << 20) | (u64::MAX << 37);
 const fn csm1_position(entry: u32) -> (u32, u32) {
 	let swapped = (entry & 0xE7) | ((entry & 0x08) << 1) | ((entry & 0x10) >> 1);
 	(swapped & 0x0F, swapped >> 4)
-}
-
-/// The `XYZF` register value of a `PACKED` quadword: `X`, `Y`, a 24-bit `Z` and the fog.
-const fn packed_xyzf(lo: u64, hi: u64) -> u64 {
-	let position = (lo & 0xFFFF) | (((lo >> 32) & 0xFFFF) << 16);
-	position | (((hi >> 4) & 0x00FF_FFFF) << 32) | (((hi >> 36) & 0xFF) << 56)
-}
-
-/// The `XYZ` register value of a `PACKED` quadword.
-const fn packed_xyz(lo: u64, hi: u64) -> u64 {
-	(lo & 0xFFFF) | (((lo >> 32) & 0xFFFF) << 16) | ((hi & 0xFFFF_FFFF) << 32)
-}
-
-/// Active `GIFtag` transfer state parsed from a 128-bit quadword.
-#[derive(Debug, Clone, Copy, Default)]
-struct GifTagState {
-	nloop: u32,
-	flg: u8, // 0 = PACKED, 1 = REGLIST, 2/3 = IMAGE
-	nreg: u8,
-	regs: u64,
-	reg_idx: u8,
 }
 
 /// Clean-room Graphics Synthesizer (`GS`) + `GIF` state with 4 MiB of local memory.
@@ -123,7 +103,7 @@ pub struct GsState {
 	trx_rest: [u8; 3],
 	trx_rest_len: usize,
 	// GIF state & vertex queue
-	gif_tag: GifTagState,
+	gif: gif::Gif,
 	vtx_queue: [Vertex; 3],
 	vtx_count: usize,
 	clut: [[u8; 4]; CLUT_ENTRIES],
@@ -209,7 +189,7 @@ impl GsState {
 			trx_y: 0,
 			trx_rest: [0; 3],
 			trx_rest_len: 0,
-			gif_tag: GifTagState::default(),
+			gif: gif::Gif::default(),
 			vtx_queue: [Vertex::default(); 3],
 			vtx_count: 0,
 			clut: [[0; 4]; CLUT_ENTRIES],
@@ -259,132 +239,10 @@ impl GsState {
 			0x1000 => {
 				self.csr &= !(val & 0x0F);
 				if (val & (1 << 9)) != 0 {
-					self.gif_tag = GifTagState::default();
-					self.vtx_count = 0;
+					self.reset_gif();
 				}
 			}
 			_ => {}
-		}
-	}
-
-	/// Feeds one 128-bit quadword into the Graphics Interface (`GIF`) FIFO.
-	#[allow(
-		clippy::cast_possible_truncation,
-		reason = "splitting 128-bit GIF quadword into 64-bit halves"
-	)]
-	pub fn write_gif_qword(&mut self, qw: u128) {
-		self.gif_qwords = self.gif_qwords.saturating_add(1);
-		let lo = qw as u64;
-		let hi = (qw >> 64) as u64;
-
-		if self.gif_tag.nloop == 0 {
-			self.parse_gif_tag(lo, hi);
-			return;
-		}
-
-		match self.gif_tag.flg {
-			0 => self.process_packed_qword(lo, hi),
-			1 => self.process_reglist_qword(lo, hi),
-			_ => {
-				self.transfer_hwreg(lo);
-				self.transfer_hwreg(hi);
-				self.gif_tag.nloop = self.gif_tag.nloop.saturating_sub(1);
-			}
-		}
-	}
-
-	#[allow(clippy::cast_possible_truncation)]
-	fn parse_gif_tag(&mut self, lo: u64, hi: u64) {
-		self.gif_packets = self.gif_packets.saturating_add(1);
-		let nloop = (lo & 0x7FFF) as u32;
-		let pre = ((lo >> 46) & 1) != 0;
-		let prim = (lo >> 47) & 0x07FF;
-		let flg = ((lo >> 58) & 0x03) as u8;
-		let raw_nreg = ((lo >> 60) & 0x0F) as u8;
-		let nreg = if raw_nreg == 0 { 16 } else { raw_nreg };
-
-		if flg == 0 && pre {
-			self.write_internal_reg(0x00, prim);
-		}
-		self.gif_tag = GifTagState {
-			nloop,
-			flg,
-			nreg,
-			regs: hi,
-			reg_idx: 0,
-		};
-	}
-
-	fn process_packed_qword(&mut self, lo: u64, hi: u64) {
-		let reg_desc = ((self.gif_tag.regs >> (u32::from(self.gif_tag.reg_idx) * 4)) & 0x0F) as u8;
-		match reg_desc {
-			0x00 => self.write_internal_reg(0x00, lo & 0x07FF),
-			0x01 => {
-				// PACKED RGBAQ
-				let r = lo & 0xFF;
-				let g = (lo >> 32) & 0xFF;
-				let b = hi & 0xFF;
-				let a = (hi >> 32) & 0xFF;
-				let packed =
-					r | (g << 8) | (b << 16) | (a << 24) | (self.rgbaq & 0xFFFF_FFFF_0000_0000);
-				self.write_internal_reg(0x01, packed);
-			}
-			0x02 => {
-				// PACKED STQ: S=lo[31:0], T=lo[63:32], Q=hi[31:0]
-				self.st = lo;
-				self.rgbaq = (self.rgbaq & 0x0000_0000_FFFF_FFFF) | ((hi & 0xFFFF_FFFF) << 32);
-			}
-			0x03 => {
-				// PACKED UV: U=lo[13:0], V=lo[45:32]
-				let u = lo & 0x3FFF;
-				let v = (lo >> 32) & 0x3FFF;
-				self.uv = u | (v << 16);
-			}
-			0x04 => {
-				// PACKED XYZF2
-				let adc = ((hi >> 47) & 1) != 0;
-				self.write_internal_reg(if adc { 0x0C } else { 0x04 }, packed_xyzf(lo, hi));
-			}
-			0x05 => {
-				// PACKED XYZ2
-				let adc = ((hi >> 47) & 1) != 0;
-				self.write_internal_reg(if adc { 0x0D } else { 0x05 }, packed_xyz(lo, hi));
-			}
-			// `TEX0_1/2` and `CLAMP_1/2` take the low 64 bits as they are.
-			0x06..=0x09 => self.write_internal_reg(reg_desc, lo),
-			// FOG: the coefficient sits in bits 100..108.
-			0x0A => self.write_internal_reg(0x0A, ((hi >> 36) & 0xFF) << 56),
-			// PACKED XYZF3 and XYZ3, which never draw.
-			0x0C => self.write_internal_reg(0x0C, packed_xyzf(lo, hi)),
-			0x0D => self.write_internal_reg(0x0D, packed_xyz(lo, hi)),
-			0x0E => {
-				let addr = (hi & 0xFF) as u8;
-				self.write_internal_reg(addr, lo);
-			}
-			_ => {}
-		}
-
-		self.gif_tag.reg_idx += 1;
-		if self.gif_tag.reg_idx >= self.gif_tag.nreg {
-			self.gif_tag.reg_idx = 0;
-			self.gif_tag.nloop = self.gif_tag.nloop.saturating_sub(1);
-		}
-	}
-
-	fn process_reglist_qword(&mut self, lo: u64, hi: u64) {
-		for word in [lo, hi] {
-			if self.gif_tag.nloop == 0 {
-				break;
-			}
-			let reg = ((self.gif_tag.regs >> (u32::from(self.gif_tag.reg_idx) * 4)) & 0x0F) as u8;
-			if reg != 0x0F {
-				self.write_internal_reg(reg, word);
-			}
-			self.gif_tag.reg_idx += 1;
-			if self.gif_tag.reg_idx >= self.gif_tag.nreg {
-				self.gif_tag.reg_idx = 0;
-				self.gif_tag.nloop = self.gif_tag.nloop.saturating_sub(1);
-			}
 		}
 	}
 

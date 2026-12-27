@@ -179,7 +179,7 @@ impl Vif1State {
 						| (u128::from(buf[1]) << 32)
 						| (u128::from(buf[2]) << 64)
 						| (u128::from(buf[3]) << 96);
-					gs.write_gif_qword(qw);
+					gs.write_gif_path2(qw);
 					self.direct_qwords = self.direct_qwords.saturating_add(1);
 					fill = 0;
 				}

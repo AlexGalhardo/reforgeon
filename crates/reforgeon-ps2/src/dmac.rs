@@ -213,7 +213,7 @@ impl DmacState {
 				// the packet, which may continue across tags.
 				self.walk_source(ch, ram, scratchpad, |unit| {
 					if let SourceUnit::Data(qw) = unit {
-						gs.write_gif_qword(qw);
+						gs.feed_path3(&qw.to_le_bytes());
 					}
 				});
 			}
