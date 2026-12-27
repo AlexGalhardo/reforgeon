@@ -189,14 +189,21 @@ pub fn map_stick_circle_to_square(nx: f64, ny: f64, deadzone: f64) -> (u8, u8) {
 	reason = "clamped strictly into 0.0..=255.0"
 )]
 fn to_ps2_axis(v: f64) -> u8 {
-	((v.clamp(-1.0, 1.0) * 127.5) + 128.0)
-		.round()
-		.clamp(0.0, 255.0) as u8
+	// The centre is 0x80, so there are 128 steps below it and 127 above.
+	let reach = if v < 0.0 { 128.0 } else { 127.0 };
+	(v.clamp(-1.0, 1.0) * reach + 128.0).round() as u8
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_stick_at_its_limit_reaches_both_ends_of_the_guest_range() {
+		assert_eq!(map_stick_circle_to_square(-1.0, -1.0, 0.0), (0x00, 0x00));
+		assert_eq!(map_stick_circle_to_square(1.0, 1.0, 0.0), (0xFF, 0xFF));
+		assert_eq!(map_stick_circle_to_square(0.0, 0.0, 0.0), (0x80, 0x80));
+	}
 
 	#[test]
 	fn deadzone_centers_stick_and_full_deflection_reaches_extremes() {
