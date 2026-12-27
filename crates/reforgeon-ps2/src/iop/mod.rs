@@ -738,9 +738,17 @@ impl Iop {
 		}
 	}
 
+	/// Whether the running thread has interrupts off. With every thread blocked nothing does,
+	/// whatever the registers the last one left behind say.
+	fn interrupts_masked(&self) -> bool {
+		self.threads.current().is_some() && self.cpu.status & cpu::STATUS_IEC == 0
+	}
+
 	/// Whether the processor has code to run at once.
 	fn runnable(&self) -> bool {
-		self.intr.in_handler() || self.intr.deliverable(&self.cpu) || self.threads.any_ready()
+		self.intr.in_handler()
+			|| self.intr.deliverable(self.interrupts_masked())
+			|| self.threads.any_ready()
 	}
 
 	/// Cycle at which the processor next does something of its own, or `None` when only the
@@ -888,7 +896,7 @@ impl Iop {
 				self.timed = self.next_timed_event().unwrap_or(u64::MAX);
 			}
 			if !self.intr.in_handler() {
-				if self.intr.deliverable(&self.cpu) {
+				if self.intr.deliverable(self.interrupts_masked()) {
 					self.enter_interrupt();
 				} else {
 					self.schedule();

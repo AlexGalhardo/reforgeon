@@ -431,6 +431,31 @@ fn delays_alarms_and_the_vertical_blank_wake_on_time() {
 }
 
 #[test]
+fn a_thread_that_blocks_with_interrupts_off_does_not_stop_the_handlers() {
+	let mut guest = Guest::new(&[("thbase", &[4, 6, 24]), ("vblank", &[8]), ("intrman", &[8])]);
+	let handler = guest.prologue();
+	guest.log(7);
+	guest.epilogue(1);
+	let thread = guest.prologue();
+	guest.call("intrman", 8, NOP);
+	guest.call("thbase", 24, NOP);
+	guest.epilogue(0);
+	let start = guest.prologue();
+	guest.address(A2, handler);
+	guest.emit(&[addiu(A0, 0, 0), addiu(A1, 0, 1)]);
+	guest.call("vblank", 8, addu(A3, 0, 0));
+	guest.spawn(thread, 30);
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	machine.load(&guest.build(start));
+	machine.run(5_000);
+	machine.sif.iop.vertical_blank(false);
+	machine.run(5_000);
+	assert_eq!(machine.log(), [7]);
+}
+
+#[test]
 fn a_command_of_the_ee_reaches_its_handler_which_answers() {
 	let mut guest = Guest::new(&[("sifcmd", &[10, 12])]);
 	// Echoes the word after the header, incremented, as command 0x21.

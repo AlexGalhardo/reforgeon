@@ -97,9 +97,10 @@ impl Interrupts {
 		self.active.is_some()
 	}
 
-	/// Whether a handler waits and the running context lets it in.
-	pub(super) fn deliverable(&self, cpu: &Cpu) -> bool {
-		!self.pending.is_empty() && (cpu.status & STATUS_IEC != 0 || cpu.pc == 0)
+	/// Whether a handler waits and can be let in: `masked` says the running thread turned
+	/// interrupts off.
+	pub(super) fn deliverable(&self, masked: bool) -> bool {
+		!self.pending.is_empty() && !masked
 	}
 
 	pub(super) fn queue(&mut self, handler: Handler) {
