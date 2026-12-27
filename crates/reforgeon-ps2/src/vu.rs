@@ -42,6 +42,8 @@ pub struct Vu1State {
 	pub status_flags: u16,
 	pub instructions_executed: u64,
 	pub xgkick_count: u64,
+	/// Micro subroutine address for `VCALLMSR`, written with `CTC2`.
+	pub cmsar: u16,
 	/// What the microprograms used that is not implemented.
 	pub gaps: Gaps,
 	/// `Q` value still travelling down the divide pipeline, with the cycles left.
@@ -77,6 +79,7 @@ impl Vu1State {
 			status_flags: 0,
 			instructions_executed: 0,
 			xgkick_count: 0,
+			cmsar: 0,
 			gaps: Gaps::default(),
 			q_pending: None,
 		}
@@ -147,7 +150,7 @@ impl Vu1State {
 				let start = if funct == 0x38 {
 					((word >> 6) & 0x7FFF) as u16
 				} else {
-					self.vi[1]
+					self.cmsar
 				};
 				self.run_microprogram(start, gs, 16_384);
 			}

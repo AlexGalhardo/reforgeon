@@ -2603,7 +2603,8 @@ impl EeState {
 					21 => self.vu0.i_reg.to_bits(),
 					22 => self.vu0.q.to_bits(),
 					26 => u32::from(self.vu0.pc),
-					// FBRST, VPU-STAT (both units idle) and the CMSAR registers
+					27 => u32::from(self.vu0.cmsar),
+					// FBRST, VPU-STAT (both units idle) and CMSAR1
 					_ => 0,
 				};
 				self.set_gpr_u32(rt, value);
@@ -2634,6 +2635,8 @@ impl EeState {
 					20 => self.vu0.r_reg = value & 0x007F_FFFF,
 					21 => self.vu0.i_reg = f32::from_bits(value),
 					22 => self.vu0.q = f32::from_bits(value),
+					// CMSAR0: where `VCALLMSR` starts.
+					27 => self.vu0.cmsar = value as u16,
 					// Writing CMSAR1 starts a VU1 microprogram.
 					31 => self
 						.vu1
@@ -2861,13 +2864,13 @@ mod tests {
 		ee.events.next_event = u64::MAX;
 		let base = 0x0010_0000;
 		let program = [
-			0x7400_0000, // opcode 0x1D does not exist
-			0x2403_005B, // addiu v1, zero, 0x5B
-			0x0000_000C, // syscall
-			0x4600_0008, // FPU single format, function 0x08
-			0x3C08_1000, // lui t0, 0x1000
-			0x8D09_3C00, // lw t1, 0x3C00(t0)
-			0xA109_3C00, // sb t1, 0x3C00(t0)
+			0x7400_0000,               // opcode 0x1D does not exist
+			0x2403_005B,               // addiu v1, zero, 0x5B
+			0x0000_000C,               // syscall
+			0x4600_0008,               // FPU single format, function 0x08
+			0x3C08_1000,               // lui t0, 0x1000
+			0x8D09_3C00,               // lw t1, 0x3C00(t0)
+			0xA109_3C00,               // sb t1, 0x3C00(t0)
 			0x7000_0028 | (0x0C << 6), // MMI1, sub-operation 0x0C
 		];
 		for (address, word) in (base..).step_by(4).zip(program) {
@@ -2884,6 +2887,33 @@ mod tests {
 		assert_eq!(gaps.count(Gap::Read, 0x1000_3C00), 1);
 		assert_eq!(gaps.count(Gap::Write, 0x1000_3C00), 1);
 		assert_eq!(gaps.count(Gap::Mmi, (0x28 << 8) | 0x0C), 1);
+	}
+
+	#[test]
+	fn vcallmsr_starts_at_the_address_in_cmsar0() {
+		let mut ee = EeState::new();
+		ee.events.next_event = u64::MAX;
+		// VU0 micro memory: at instruction 4, `IADDIU vi2, vi0, 5` ending the program.
+		ee.write_u32(0x1100_0020, (0x08 << 25) | (2 << 16) | 5);
+		ee.write_u32(0x1100_0024, 0x4000_02FF);
+		ee.write_u32(0x1100_0028, 0x8000_033C);
+		ee.write_u32(0x1100_002C, 0x0000_02FF);
+		let base = 0x0010_0000;
+		let program = [
+			0x2408_0004,                          // addiu t0, zero, 4
+			0x48C0_0000 | (8 << 16) | (27 << 11), // ctc2 t0, CMSAR0
+			0x4A00_0039,                          // vcallmsr
+			0x4840_0000 | (9 << 16) | (27 << 11), // cfc2 t1, CMSAR0
+		];
+		for (address, word) in (base..).step_by(4).zip(program) {
+			ee.write_u32(address, word);
+		}
+		ee.pc = base;
+		for _ in program {
+			ee.step();
+		}
+		assert_eq!(ee.vu0.vi[2], 5);
+		assert_eq!(ee.gpr_u32(9), 4);
 	}
 
 	#[test]
