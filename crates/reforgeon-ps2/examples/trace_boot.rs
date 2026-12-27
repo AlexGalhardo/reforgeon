@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::path::Path;
 
+use reforgeon_disc::{DiscImage, DiscLimits};
+use reforgeon_ps2::iop::irx::IrxImage;
 use reforgeon_ps2::{Instr, Ps2Machine, StepOutcome, decode, open_disc_and_boot_elf};
 
 const DECI2_CALL: u32 = 0x7C;
@@ -29,6 +31,76 @@ fn short_string(machine: &Ps2Machine, addr: u32) -> String {
 			}
 		})
 		.collect()
+}
+
+/// Name and imported ordinals of every module the program asked the IOP to load.
+fn report_modules(iso_path: &Path, machine: &Ps2Machine) {
+	let Ok(disc) = DiscImage::open(iso_path, &DiscLimits::default()) else {
+		return;
+	};
+	for path in &machine.ee.sif.module_loads {
+		let bytes = if let Some(address) = path.strip_prefix('@') {
+			let at = u32::from_str_radix(address, 16).unwrap_or(0) as usize;
+			machine
+				.ee
+				.sif
+				.iop_ram
+				.get(at & 0x001F_FFFF..)
+				.map(<[u8]>::to_vec)
+		} else {
+			let file = path.split_once(':').map_or(path.as_str(), |p| p.1);
+			let file = file.split(';').next().unwrap_or(file).replace('\\', "/");
+			disc.read_file(file.trim_start_matches('/'), 4 * 1024 * 1024)
+				.ok()
+		};
+		match bytes.as_deref().map(IrxImage::parse) {
+			Some(Ok(module)) => {
+				let imports: Vec<String> = module
+					.imports()
+					.iter()
+					.map(|t| {
+						let ordinals: Vec<String> =
+							t.stubs.iter().map(|s| s.1.to_string()).collect();
+						format!("{}:{}", t.library, ordinals.join("."))
+					})
+					.collect();
+				println!(
+					"  module {path} name={} size={} imports={}",
+					module.name,
+					module.size(),
+					imports.join(" ")
+				);
+			}
+			Some(Err(err)) => println!("  module {path} {err}"),
+			None => println!("  module {path} not on the disc"),
+		}
+	}
+}
+
+/// The emulated IOP: what runs on it and what it still lacks.
+fn report_iop(machine: &Ps2Machine) {
+	let iop = &machine.ee.sif.iop;
+	let modules = iop.module_names();
+	if modules.is_empty() && iop.messages().is_empty() {
+		return;
+	}
+	println!("  iop modules={modules:?}");
+	println!("  iop threads={:?}", iop.thread_states());
+	for (library, ordinal, module, count) in iop.unimplemented() {
+		println!("  iop missing {library}:{ordinal} from {module} ({count}x)");
+	}
+	for (text, count) in iop.messages() {
+		println!("  iop tty({count}x) {text:?}");
+	}
+	let registers = iop.unknown_registers();
+	if !registers.is_empty() {
+		println!("  iop unknown registers={registers:08X?}");
+	}
+	println!(
+		"  iop voices_active={} samples={}",
+		iop.spu2().voices_active,
+		iop.spu2().samples_mixed
+	);
 }
 
 #[allow(clippy::too_many_lines)]
@@ -64,6 +136,10 @@ fn trace_one(iso_path: &Path, budget: u64) {
 	let mut commands: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
 	// Last syscalls as `(number, a0, a1, ra)`.
 	let mut recent_syscalls: VecDeque<(u32, u32, u32, u32)> = VecDeque::new();
+	// Read once: the environment is too slow to consult on every instruction.
+	let watched = env::var("REFORGEON_TRACE_TARGET")
+		.ok()
+		.and_then(|a| u32::from_str_radix(&a, 16).ok());
 	for i in 0..budget {
 		let pc = machine.ee.pc;
 		if bad_pc_info.is_none() && (!(0x0001_0000..0x0200_0000).contains(&pc) || (pc & 3) != 0) {
@@ -140,9 +216,6 @@ fn trace_one(iso_path: &Path, budget: u64) {
 			_ => None,
 		};
 		// `sceSifAddCmdHandler(cid, handler, data)`-shaped calls.
-		let watched = env::var("REFORGEON_TRACE_TARGET")
-			.ok()
-			.and_then(|a| u32::from_str_radix(&a, 16).ok());
 		if let Some(target) = target
 			&& (watched == Some(target)
 				|| watched.is_none()
@@ -299,6 +372,10 @@ fn trace_one(iso_path: &Path, budget: u64) {
 	if !machine.ee.sif.open_trace.is_empty() {
 		println!("  opens={:?}", machine.ee.sif.open_trace);
 	}
+	if !machine.ee.sif.module_loads.is_empty() {
+		report_modules(iso_path, &machine);
+	}
+	report_iop(&machine);
 	// Locate a function pointer in RAM and dump the `{handler, data}` table around it.
 	if let Some(needle) = env::var("REFORGEON_TRACE_FINDWORD")
 		.ok()
