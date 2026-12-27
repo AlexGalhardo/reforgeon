@@ -2988,7 +2988,7 @@ mod tests {
 		// (opcode word, dividend, divisor) -> (lo, hi)
 		let cases: [(u32, u32, u32, u64, u64); 7] = [
 			(0x0085_001A, 7, 0, u64::MAX, 7),
-			(0x0085_001A, (-7i32) as u32, 0, 1, (-7i64) as u64),
+			(0x0085_001A, (-7i32).cast_unsigned(), 0, 1, (-7i64).cast_unsigned()),
 			(0x0085_001B, 7, 0, u64::MAX, 7),
 			(0x0085_001A, 0x8000_0000, u32::MAX, 0xFFFF_FFFF_8000_0000, 0),
 			(0x7085_001A, 7, 0, u64::MAX, 7), // div1
