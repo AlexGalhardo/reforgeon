@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, ErrorKind, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
@@ -173,14 +172,16 @@ fn write_frame<T: SizedSample + FromSample<f32>>(out: &mut [T], [left, right]: S
 }
 
 /// Counts the sound frames that belong to each video field without drifting.
+#[cfg(test)]
 #[derive(Default)]
-pub struct FieldClock {
+struct FieldClock {
 	remainder: u64,
 }
 
+#[cfg(test)]
 impl FieldClock {
 	/// Sound frames of the next field, which lasts `field`.
-	pub fn frames(&mut self, field: Duration) -> usize {
+	fn frames(&mut self, field: std::time::Duration) -> usize {
 		const NANOS: u64 = 1_000_000_000;
 		let nanos = u64::try_from(field.as_nanos()).unwrap_or(NANOS).min(NANOS);
 		let total = nanos * u64::from(SPU2_SAMPLE_RATE) + self.remainder;

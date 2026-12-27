@@ -88,6 +88,11 @@ impl Ps2Machine {
 		self.ee.sif.iop.spu2()
 	}
 
+	/// Takes the interleaved 48 kHz stereo frames mixed by the IOP since the last call.
+	pub fn take_audio_samples(&mut self) -> Vec<i16> {
+		std::mem::take(&mut self.ee.sif.iop.spu2_mut().pcm_stereo)
+	}
+
 	/// Borrows the Graphics Synthesizer (`GS`) state.
 	#[must_use]
 	pub const fn gs(&self) -> &GsState {

@@ -32,7 +32,7 @@ use reforgeon_ps2::{
 	open_disc_and_boot_elf, resolve_issues_dir,
 };
 
-use crate::audio::{AudioOutput, FieldClock};
+use crate::audio::AudioOutput;
 use crate::gamepad::{Controllers, with_keyboard};
 
 static GAME: OnceLock<GameManifest> = OnceLock::new();
@@ -410,7 +410,6 @@ impl GameWindow {
 			let mut controllers = Controllers::open();
 			let mut sound = AudioOutput::open();
 			let mut sound_opened = Instant::now();
-			let mut sound_clock = FieldClock::default();
 			let mut status = String::new();
 			let mut next_tick = Instant::now();
 			loop {
@@ -450,12 +449,11 @@ impl GameWindow {
 					);
 					let _ = rec_worker.record(&issue);
 				}
-				if frame == FrameRun::Presented {
-					let frames = sound_clock.frames(machine.ee.frame_duration());
-					let mixed = machine.spu2.mix_frames(frames);
-					if let Ok(output) = &sound {
-						output.push(&mixed);
-					}
+				let mixed = machine.take_audio_samples();
+				if !mixed.is_empty()
+					&& let Ok(output) = &sound
+				{
+					output.push(&mixed);
 				}
 				if machine.ee.gs.has_visual_output() && machine.ee.gs.dirty {
 					machine.ee.gs.scanout_vram();
