@@ -42,7 +42,7 @@ impl Circuit {
 
 impl GsState {
 	/// The display circuit described by a `DISPFB` and a `DISPLAY` register.
-	#[allow(clippy::cast_possible_truncation, reason = "register fields")]
+	#[expect(clippy::cast_possible_truncation, reason = "register fields")]
 	fn circuit(&self, dispfb: u64, display: u64) -> Circuit {
 		let field =
 			|value: u64, shift: u32, bits: u32| ((value >> shift) & ((1 << bits) - 1)) as u32;
@@ -130,7 +130,7 @@ impl GsState {
 		// Screen position of an output position: nearest sample over the displayed rectangle.
 		let scale = |at: u32, out: u32, from: u32, to: u32| {
 			let size = u64::from(to.saturating_sub(from));
-			#[allow(clippy::cast_possible_truncation, reason = "below `to`")]
+			#[expect(clippy::cast_possible_truncation, reason = "below `to`")]
 			let offset = (u64::from(at) * size / u64::from(out.max(1))) as u32;
 			from + offset
 		};
@@ -166,7 +166,11 @@ impl GsState {
 	/// Encodes `self.framebuffer` into an uncompressed top-down 32-bit BGRA Windows BMP
 	/// (54-byte header + raw pixels) for zero-dependency presentation in GPUI.
 	#[must_use]
-	#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+	#[expect(
+		clippy::cast_possible_truncation,
+		clippy::cast_possible_wrap,
+		reason = "bounded register and coordinate values"
+	)]
 	pub fn encode_display_bmp(&self) -> Vec<u8> {
 		let img_w = self.width;
 		let img_h = self.height;

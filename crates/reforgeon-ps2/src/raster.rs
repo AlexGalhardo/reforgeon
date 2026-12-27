@@ -227,7 +227,7 @@ fn half(memory: &Memory, nibble: usize) -> u32 {
 }
 
 #[inline]
-#[allow(clippy::cast_possible_truncation, reason = "one halfword of the value")]
+#[expect(clippy::cast_possible_truncation, reason = "one halfword of the value")]
 fn set_half(memory: &mut Memory, nibble: usize, value: u32) {
 	let at = (nibble >> 2) & 1;
 	let [low, high] = (value as u16).to_le_bytes();
@@ -259,7 +259,7 @@ pub(crate) const fn pack16(rgba: u32) -> u32 {
 /// Alpha that `TEXA` gives a 24-bit or 16-bit texel: `TA0`, or `TA1` for a 16-bit texel with its
 /// alpha bit set. With `AEM`, a black texel without that bit is transparent.
 #[inline]
-#[allow(clippy::cast_possible_truncation, reason = "8-bit fields")]
+#[expect(clippy::cast_possible_truncation, reason = "8-bit fields")]
 pub(crate) const fn expand_alpha(rgba: u32, texa: u64) -> u32 {
 	let alpha = if rgba & 0x8000_0000 != 0 {
 		(texa >> 32) as u8
@@ -369,7 +369,7 @@ texel!(Index4Hh, |c, n, _texa| c.palette
 
 /// `floor` as an integer. `f64::floor` is a library call on the baseline `x86-64` target.
 #[inline]
-#[allow(
+#[expect(
 	clippy::cast_possible_truncation,
 	reason = "the cast saturates, and every value of the result is handled by the wrap modes"
 )]
@@ -456,7 +456,11 @@ fn sample<T: Texel, const BILINEAR: bool>(
 	while remaining != 0 {
 		let index = remaining.trailing_zeros() as usize & (CHUNK - 1);
 		remaining &= remaining - 1;
-		#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+		#[expect(
+			clippy::cast_possible_truncation,
+			clippy::cast_possible_wrap,
+			reason = "bounded register and coordinate values"
+		)]
 		let (u, v) = texel_position(coords, texture, x + index as i32);
 		let (top, bottom, down) = match fixed_rows {
 			Some(rows) => rows,
@@ -525,7 +529,10 @@ pub(crate) const fn passes_alpha_test(alpha: u8, method: u8, reference: u8) -> b
 /// `((A - B) * C >> 7) + D` on each colour channel, as `ALPHA` selects, saturated with `clamp`
 /// and truncated to eight bits without it. The alpha of the result is the source alpha.
 #[inline]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(
+	clippy::cast_sign_loss,
+	reason = "bounded register and coordinate values"
+)]
 pub(crate) fn blend(source: u32, destination: u32, alpha: u64, clamp: bool) -> u32 {
 	let factor = match (alpha >> 4) & 3 {
 		0 => (source >> 24).cast_signed(),
@@ -556,14 +563,9 @@ pub(crate) fn blend(source: u32, destination: u32, alpha: u64, clamp: bool) -> u
 pub(crate) fn dithered(rgba: u32, matrix: u64, x: i32, y: i32) -> u32 {
 	let entry = (y & 3) * 4 + (x & 3);
 	let raw = (matrix >> (entry * 4)) & 7;
-	#[allow(clippy::cast_possible_truncation, reason = "three bits")]
 	let offset = if raw >= 4 { raw as i32 - 8 } else { raw as i32 };
 	let [red, green, blue, alpha] = rgba.to_le_bytes();
-	#[allow(
-		clippy::cast_possible_truncation,
-		clippy::cast_sign_loss,
-		reason = "clamped to a byte"
-	)]
+	#[expect(clippy::cast_sign_loss, reason = "clamped to a byte")]
 	let add = |channel: u8| (i32::from(channel) + offset).clamp(0, 255) as u8;
 	u32::from_le_bytes([add(red), add(green), add(blue), alpha])
 }
@@ -633,7 +635,6 @@ fn for_each_live(live: u64, count: usize, mut body: impl FnMut(usize)) {
 type Addresses = [u32; CHUNK];
 
 /// Runs the depth test on a chunk, leaving in `z` the depth of each pixel.
-#[allow(clippy::too_many_arguments, reason = "one stage of the inner loop")]
 fn depth_test(
 	memory: &Memory,
 	depth: &Depth,
@@ -644,7 +645,7 @@ fn depth_test(
 	z: &mut [u32; CHUNK],
 ) -> u64 {
 	let max = depth_max(depth.buffer.psm);
-	#[allow(
+	#[expect(
 		clippy::cast_possible_truncation,
 		clippy::cast_sign_loss,
 		reason = "the cast saturates"
@@ -802,7 +803,7 @@ fn span(canvas: &mut Canvas<'_>, state: &State, y: i32, x0: i32, x1: i32, attrs:
 	let mut z = [0; CHUNK];
 	let mut x = x0;
 	while x < x1 {
-		#[allow(clippy::cast_sign_loss, reason = "x < x1")]
+		#[expect(clippy::cast_sign_loss, reason = "x < x1")]
 		let count = ((x1 - x) as usize).min(CHUNK);
 		let mut live = u64::MAX >> (CHUNK - count);
 		frame_row.nibbles(x.cast_unsigned(), &mut frame_at[..count]);
@@ -833,7 +834,7 @@ fn span(canvas: &mut Canvas<'_>, state: &State, y: i32, x0: i32, x1: i32, attrs:
 				depth_write(canvas.memory, depth, &depth_at, (count, writes.depth), &z);
 			}
 		}
-		#[allow(
+		#[expect(
 			clippy::cast_possible_truncation,
 			clippy::cast_possible_wrap,
 			reason = "at most 64"
@@ -879,7 +880,7 @@ fn shade(
 		Colour::Flat(rgba) => colours = [*rgba; CHUNK],
 		Colour::Smooth(channels) => {
 			for (column, colour) in (x..).zip(colours.iter_mut().take(count)) {
-				#[allow(
+				#[expect(
 					clippy::cast_possible_truncation,
 					clippy::cast_sign_loss,
 					reason = "the cast saturates"
@@ -928,7 +929,7 @@ fn shade(
 
 	if let Some(fog_colour) = state.fog {
 		for (column, colour) in (x..).zip(colours.iter_mut().take(count)) {
-			#[allow(
+			#[expect(
 				clippy::cast_possible_truncation,
 				clippy::cast_sign_loss,
 				reason = "the cast saturates"
@@ -1107,7 +1108,7 @@ impl Triangle {
 		if area == 0 {
 			return None;
 		}
-		#[allow(
+		#[expect(
 			clippy::cast_precision_loss,
 			reason = "17-bit coordinate differences and their products are exact"
 		)]
@@ -1127,7 +1128,7 @@ impl Triangle {
 			plane(f64::from(of(&v0)), f64::from(of(&v1)), f64::from(of(&v2)))
 		};
 		// With one `Q` for all three vertices the division is the same everywhere.
-		#[allow(
+		#[expect(
 			clippy::float_cmp,
 			reason = "only identical values take the short path"
 		)]
@@ -1166,12 +1167,12 @@ impl Triangle {
 		let ys = self.corners.map(|(_, y)| y);
 		let low = ys.into_iter().min().unwrap_or(0);
 		let high = ys.into_iter().max().unwrap_or(0);
-		#[allow(clippy::cast_possible_truncation, reason = "17-bit window coordinates")]
+		#[expect(clippy::cast_possible_truncation, reason = "17-bit window coordinates")]
 		(ceil16(low as i32), (high >> 4) as i32)
 	}
 
 	/// Pixel columns of row `y` inside the triangle and inside `low..=high`.
-	#[allow(
+	#[expect(
 		clippy::cast_possible_truncation,
 		reason = "bounded by the scissor columns"
 	)]
@@ -1199,7 +1200,7 @@ impl Triangle {
 	fn row(&self, y: i32) -> RowAttrs {
 		let (x0, y0) = self.corners[0];
 		// Which vertex the planes start from: the first as submitted, which both windings keep.
-		#[allow(
+		#[expect(
 			clippy::cast_precision_loss,
 			reason = "17-bit window coordinates are exact"
 		)]
@@ -1292,7 +1293,7 @@ pub(crate) fn line(canvas: &mut Canvas<'_>, state: &State, v0: Vertex, v1: Verte
 		f64::from(v1.x.wrapping_sub(v0.x)),
 		f64::from(v1.y.wrapping_sub(v0.y)),
 	);
-	#[allow(
+	#[expect(
 		clippy::cast_possible_truncation,
 		clippy::cast_sign_loss,
 		reason = "clamped to 1..=2048"
@@ -1301,13 +1302,13 @@ pub(crate) fn line(canvas: &mut Canvas<'_>, state: &State, v0: Vertex, v1: Verte
 	for step in 0..=steps {
 		let part = f64::from(step) / f64::from(steps);
 		let mix = |a: f32, b: f32| {
-			#[allow(clippy::cast_possible_truncation, reason = "between two f32 values")]
+			#[expect(clippy::cast_possible_truncation, reason = "between two f32 values")]
 			let value = (f64::from(a) + (f64::from(b) - f64::from(a)) * part) as f32;
 			value
 		};
 		let channel = |shift: u32| {
 			let (a, b) = ((v0.rgba >> shift) & 0xFF, (v1.rgba >> shift) & 0xFF);
-			#[allow(
+			#[expect(
 				clippy::cast_possible_truncation,
 				clippy::cast_sign_loss,
 				reason = "between two bytes"
@@ -1315,7 +1316,11 @@ pub(crate) fn line(canvas: &mut Canvas<'_>, state: &State, v0: Vertex, v1: Verte
 			let value = (f64::from(a) + (f64::from(b) - f64::from(a)) * part + 0.5) as u8;
 			value
 		};
-		#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+		#[expect(
+			clippy::cast_possible_truncation,
+			clippy::cast_sign_loss,
+			reason = "bounded register and coordinate values"
+		)]
 		let z = (f64::from(v0.z) + (f64::from(v1.z) - f64::from(v0.z)) * part + 0.5) as u32;
 		// Flat shading takes the colour of the last vertex.
 		let rgba = if state.gouraud {
@@ -1335,7 +1340,7 @@ pub(crate) fn line(canvas: &mut Canvas<'_>, state: &State, v0: Vertex, v1: Verte
 			rgba,
 			fog: {
 				let (a, b) = (f64::from(v0.fog), f64::from(v1.fog));
-				#[allow(
+				#[expect(
 					clippy::cast_possible_truncation,
 					clippy::cast_sign_loss,
 					reason = "between two bytes"

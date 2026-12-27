@@ -11,9 +11,8 @@ use super::GsState;
 impl GsState {
 	/// Resolves the drawing registers of the active context into the state of the pixel pipeline.
 	/// `None` when nothing of the primitive can reach memory.
-	#[allow(
+	#[expect(
 		clippy::cast_possible_truncation,
-		clippy::cast_possible_wrap,
 		reason = "register fields of at most 14 bits"
 	)]
 	fn draw_state(&self, q: f32) -> Option<State> {
@@ -155,8 +154,7 @@ impl GsState {
 	}
 
 	/// The texture of a textured primitive in the given context.
-	#[allow(
-		clippy::cast_possible_truncation,
+	#[expect(
 		clippy::cast_possible_wrap,
 		reason = "register fields of at most 14 bits"
 	)]
@@ -204,12 +202,11 @@ fn bilinear_filter(tex1: u64, q: f32) -> bool {
 		return magnified;
 	}
 	// `K` is a signed 12-bit number with 4 fraction bits.
-	#[allow(clippy::cast_possible_truncation, reason = "12-bit field")]
+	#[expect(clippy::cast_possible_truncation, reason = "12-bit field")]
 	let k = f32::from(((((tex1 >> 32) & 0xFFF) << 4) as u16).cast_signed()) / 256.0;
 	let lod = if tex1 & 1 != 0 {
 		k
 	} else {
-		#[allow(clippy::cast_possible_truncation, reason = "2-bit field")]
 		let scale = f32::from(1u8 << ((tex1 >> 19) & 3) as u8);
 		-q.abs().log2() * scale + k
 	};

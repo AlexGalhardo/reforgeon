@@ -21,7 +21,7 @@ impl Random {
 		self.next() % limit
 	}
 
-	#[allow(clippy::cast_possible_truncation, reason = "small test values")]
+	#[expect(clippy::cast_possible_truncation, reason = "small test values")]
 	fn number(&mut self, limit: u64) -> u32 {
 		self.below(limit) as u32
 	}
@@ -31,7 +31,10 @@ impl Random {
 	}
 
 	fn pick<T: Copy>(&mut self, of: &[T]) -> T {
-		#[allow(clippy::cast_possible_truncation)]
+		#[expect(
+			clippy::cast_possible_truncation,
+			reason = "bounded register and coordinate values"
+		)]
 		let at = self.below(of.len() as u64) as usize;
 		of[at]
 	}
@@ -43,7 +46,7 @@ fn random_vertex(random: &mut Random) -> Vertex {
 		let value = random.number(80 * 16).cast_signed() - 8 * 16;
 		if random.flag() { value & !15 } else { value }
 	};
-	#[allow(clippy::cast_precision_loss, reason = "small test values")]
+	#[expect(clippy::cast_precision_loss, reason = "small test values")]
 	let fraction = |random: &mut Random, limit: u64| random.below(limit) as f32 / 16.0;
 	Vertex {
 		x: position(random),
@@ -210,7 +213,7 @@ fn reference_texel(memory: &[u8], palette: &[u32; 256], texture: &Texture, u: f6
 			_ => palette[raw as usize],
 		}
 	};
-	#[allow(clippy::cast_possible_truncation, reason = "small test values")]
+	#[expect(clippy::cast_possible_truncation, reason = "small test values")]
 	let floor = |position: f64| position.floor() as i32;
 	if !texture.bilinear {
 		return fetch(floor(u + BIAS), floor(v + BIAS));
@@ -237,7 +240,10 @@ fn reference_texel(memory: &[u8], palette: &[u32; 256], texture: &Texture, u: f6
 }
 
 /// One pixel through the tests and writes of the `GS`, in the order of the hardware manual.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+	clippy::too_many_arguments,
+	reason = "bounded register and coordinate values"
+)]
 fn reference_pixel(
 	memory: &mut [u8],
 	palette: &[u32; 256],
@@ -266,7 +272,7 @@ fn reference_pixel(
 		colour = texture_function(sampled, colour, texture.function, texture.has_alpha);
 	}
 	if let Some(fog_colour) = state.fog {
-		#[allow(
+		#[expect(
 			clippy::cast_possible_truncation,
 			clippy::cast_sign_loss,
 			reason = "the cast saturates"
@@ -288,7 +294,7 @@ fn reference_pixel(
 			}
 		}
 	}
-	#[allow(
+	#[expect(
 		clippy::cast_possible_truncation,
 		clippy::cast_sign_loss,
 		reason = "the cast saturates"
@@ -409,7 +415,7 @@ fn reference_triangle(
 			if !covered || !inside_scissor(state, x, y) {
 				continue;
 			}
-			#[allow(clippy::cast_precision_loss, reason = "small products")]
+			#[expect(clippy::cast_precision_loss, reason = "small products")]
 			let weight =
 				|from: Vertex, to: Vertex| edge(at(from), at(to), point) as f64 / area as f64;
 			let parts = [(a, weight(b, c)), (b, weight(c, a)), (c, weight(a, b))];
@@ -418,7 +424,7 @@ fn reference_triangle(
 			let colour = if state.gouraud {
 				u32::from_le_bytes([0, 8, 16, 24].map(|shift| {
 					let value = mixed(&|v| f64::from((v.rgba >> shift) & 0xFF));
-					#[allow(
+					#[expect(
 						clippy::cast_possible_truncation,
 						clippy::cast_sign_loss,
 						reason = "the cast saturates"

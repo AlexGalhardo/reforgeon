@@ -140,7 +140,7 @@ impl PixelFormat {
 				)
 			}
 		};
-		#[allow(clippy::cast_possible_truncation, reason = "a page has 16384 nibbles")]
+		#[expect(clippy::cast_possible_truncation, reason = "a page has 16384 nibbles")]
 		{
 			(block * NIBBLES_PER_BLOCK + within) as u16
 		}
@@ -153,7 +153,7 @@ const fn page_table<const PIXELS: usize>(psm: PixelFormat) -> [u16; PIXELS] {
 	let mut table = [0; PIXELS];
 	let mut index = 0;
 	while index < PIXELS {
-		#[allow(
+		#[expect(
 			clippy::cast_possible_truncation,
 			reason = "a page has at most 16384 pixels"
 		)]
@@ -235,7 +235,7 @@ impl Row {
 			let base = self.base.wrapping_add(page.wrapping_mul(NIBBLES_PER_PAGE));
 			let (now, rest) = out.split_at_mut(take);
 			for (nibble, &offset) in now.iter_mut().zip(&self.offsets[start..start + take]) {
-				#[allow(
+				#[expect(
 					clippy::cast_possible_truncation,
 					reason = "local memory has 2^23 nibbles"
 				)]

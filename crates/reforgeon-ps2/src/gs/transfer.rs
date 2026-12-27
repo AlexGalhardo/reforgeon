@@ -41,7 +41,7 @@ impl GsState {
 	}
 
 	/// Processes a 64-bit host->VRAM transfer write (`HWREG`, `TRXDIR = 0`).
-	#[allow(clippy::cast_possible_truncation, reason = "splitting the word")]
+	#[expect(clippy::cast_possible_truncation, reason = "splitting the word")]
 	pub(super) fn transfer_hwreg(&mut self, value: u64) {
 		if self.trxdir != 0 {
 			return;
@@ -91,7 +91,7 @@ impl GsState {
 
 	/// Runs a local-to-local copy (`TRXDIR = 2`), pixel by pixel in the order `TRXPOS.DIR` asks
 	/// for, which is what keeps overlapping rectangles intact.
-	#[allow(clippy::cast_possible_truncation, reason = "11-bit coordinates")]
+	#[expect(clippy::cast_possible_truncation, reason = "11-bit coordinates")]
 	pub(super) fn copy_local(&mut self) {
 		let source = transfer_buffer(self.bitbltbuf);
 		let target = transfer_buffer(self.bitbltbuf >> 32);
