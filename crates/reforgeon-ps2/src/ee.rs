@@ -782,9 +782,16 @@ impl KernelHle {
 				ee.set_gpr_u32(2, self.osd_config);
 				StepOutcome::Continue
 			}
-			0x64 => {
-				// FlushCache (no-op in safe software memory model)
+			0x61 | 0x62 | 0x64 | 0x66 | 0x68 | 0x6A => {
+				// EnableCache, DisableCache, FlushCache, CpuConfig and their `i*` forms: there
+				// are no caches to manage.
 				ee.set_gpr_u32(2, 0);
+				StepOutcome::Continue
+			}
+			0x63 | 0x67 => {
+				// GetCop0(register) / iGetCop0
+				let value = ee.cop0_register((ee.gpr_u32(4) & 31) as u8);
+				ee.set_gpr_u32(2, value);
 				StepOutcome::Continue
 			}
 			0x70 => {
@@ -1014,6 +1021,20 @@ impl EeState {
 		ee
 	}
 
+	/// A `COP0` register as `MFC0` reads it: `Count` follows the guest clock.
+	#[inline]
+	#[allow(
+		clippy::cast_possible_truncation,
+		reason = "Count is the low word of the clock"
+	)]
+	const fn cop0_register(&self, index: u8) -> u32 {
+		if index == 9 {
+			self.cycles as u32
+		} else {
+			self.cop0[(index & 31) as usize]
+		}
+	}
+
 	/// Whether an interrupt may be taken: `IE` and `EIE` set, no exception or error level.
 	pub(crate) const fn interrupts_enabled(&self) -> bool {
 		let wanted = STATUS_IE | STATUS_EIE;
@@ -1228,6 +1249,9 @@ impl EeState {
 				let status = self.gs.csr as u32;
 				status | 0x551B_4000
 			}
+			// The upper half of a doubleword read of GS_CSR, and the FIFO status of the GIF and
+			// VIF units, which are idle: a transfer completes when it is started.
+			0x1200_1004 | 0x1000_3020 | 0x1000_3800 | 0x1000_3C00 => 0,
 			_ => {
 				self.note_unmapped(Gap::Read, addr);
 				0
@@ -1951,12 +1975,7 @@ impl EeState {
 				StepOutcome::Continue
 			}
 			Instr::Mfc0 { rt, rd, .. } => {
-				let val = if rd == 9 {
-					self.cycles as u32
-				} else {
-					self.cop0[usize::from(rd & 31)]
-				};
-				self.set_gpr_u32(rt, val);
+				self.set_gpr_u32(rt, self.cop0_register(rd));
 				self.pc = next_pc;
 				StepOutcome::Continue
 			}
@@ -2908,8 +2927,8 @@ mod tests {
 			0x0000_000C,               // syscall
 			0x4600_0008,               // FPU single format, function 0x08
 			0x3C08_1000,               // lui t0, 0x1000
-			0x8D09_3C00,               // lw t1, 0x3C00(t0)
-			0xA109_3C00,               // sb t1, 0x3C00(t0)
+			0x8D09_3C20,               // lw t1, 0x3C20(t0)
+			0xA109_3C20,               // sb t1, 0x3C20(t0)
 			0x7000_0028 | (0x0C << 6), // MMI1, sub-operation 0x0C
 		];
 		for (address, word) in (base..).step_by(4).zip(program) {
@@ -2923,8 +2942,8 @@ mod tests {
 		assert_eq!(gaps.count(Gap::Instruction, 0x1D << 6), 1);
 		assert_eq!(gaps.count(Gap::Syscall, 0x5B), 1);
 		assert_eq!(gaps.count(Gap::Fpu, (16 << 8) | 0x08), 1);
-		assert_eq!(gaps.count(Gap::Read, 0x1000_3C00), 1);
-		assert_eq!(gaps.count(Gap::Write, 0x1000_3C00), 1);
+		assert_eq!(gaps.count(Gap::Read, 0x1000_3C20), 1);
+		assert_eq!(gaps.count(Gap::Write, 0x1000_3C20), 1);
 		assert_eq!(gaps.count(Gap::Mmi, (0x28 << 8) | 0x0C), 1);
 	}
 
@@ -3140,6 +3159,22 @@ mod tests {
 		ee.fpr[2] = f32::from_bits(MAX);
 		ee.execute_fpu(16, 0x32, 0, 1, 2);
 		assert_ne!(ee.fcr31 & (1 << 23), 0, "both are the largest value");
+	}
+
+	#[test]
+	fn get_cop0_reads_what_mfc0_reads_and_cache_calls_are_answered() {
+		let mut ee = EeState::new();
+		ee.cop0[14] = 0x0010_0040; // EPC
+		ee.cycles = 1234;
+		assert_eq!(kernel_call(&mut ee, 0x63, [14, 0]), 0x0010_0040);
+		let count = kernel_call(&mut ee, 0x67, [9, 0]);
+		assert!((1234..1240).contains(&count), "{count}");
+		for number in [0x61, 0x62, 0x64, 0x66, 0x68, 0x6A] {
+			assert_eq!(kernel_call(&mut ee, number, [0, 0]), 0);
+		}
+		assert_eq!(ee.read_u64(0x1200_1000) >> 32, 0);
+		assert_eq!(ee.read_u32(0x1000_3C00), 0);
+		assert!(ee.gaps().is_empty(), "{}", ee.gaps());
 	}
 
 	#[test]
