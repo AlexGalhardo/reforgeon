@@ -7,12 +7,13 @@
 //! - Privileged GS registers (`PMODE`, `SMODE2`, `DISPFB1/2`, `DISPLAY1/2`, `BGCOLOR`, `CSR`)
 //! - `IMAGE` host->VRAM uploads, the vertex queue of every primitive and the resolution of the
 //!   drawing registers into the state of the [`crate::raster`] pixel pipeline
-//! - Zero-dependency 32-bit top-down BGRA BMP scanout for live presentation in the native window.
+//! - Scanout of the display circuits (`gs/scanout.rs`) and its BMP encoding for the player
 
 use crate::raster::{Vertex, expand16};
 use crate::vram::{Buffer, PixelFormat};
 
 mod draw;
+mod scanout;
 mod transfer;
 
 /// Size of PlayStation 2 Graphics Synthesizer embedded local VRAM (4 MiB).
@@ -610,28 +611,6 @@ impl GsState {
 		((self.active_attrs() >> 9) & 1) as u8
 	}
 
-	/// Reads a colour pixel `[r, g, b, a]` of `buffer` at `(px_x, px_y)`. A 24-bit pixel reads
-	/// with the alpha 0x80 that blending uses as its destination alpha.
-	#[allow(clippy::cast_sign_loss)]
-	fn read_vram_pixel(&self, buffer: Buffer, px_x: i32, px_y: i32) -> [u8; 4] {
-		if px_x < 0 || px_y < 0 {
-			return [0, 0, 0, 0];
-		}
-		let raw = buffer.read(&self.vram, px_x as u32, px_y as u32);
-		match buffer.psm {
-			PixelFormat::Psmct32 | PixelFormat::Psmz32 => raw.to_le_bytes(),
-			PixelFormat::Psmct24 | PixelFormat::Psmz24 => {
-				let [r, g, b, _] = raw.to_le_bytes();
-				[r, g, b, 0x80]
-			}
-			PixelFormat::Psmct16
-			| PixelFormat::Psmct16s
-			| PixelFormat::Psmz16
-			| PixelFormat::Psmz16s => expand16(raw).to_le_bytes(),
-			_ => [0, 0, 0, 0],
-		}
-	}
-
 	/// Copies the palette named by a `TEX0` value from VRAM into the CLUT buffer, when the texture
 	/// is indexed and `CLD` asks for a load. `CSA` chooses where in the buffer it lands.
 	fn load_clut(&mut self, tex0: u64) {
@@ -694,103 +673,6 @@ impl GsState {
 		}
 		self.primitives_drawn = self.primitives_drawn.saturating_add(1);
 		self.dirty = true;
-	}
-
-	/// Scans out the active GS VRAM display circuit (`DISPFB1`/`DISPFB2` or `FRAME_1`) into
-	/// `self.framebuffer` (`0xAABBGGRR`).
-	#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-	pub fn scanout_vram(&mut self) {
-		let enabled = self.pmode & 3;
-		let (fbp, raw_fbw, psm) = if enabled == 0 {
-			let reg = self.frame_1;
-			(reg & 0x1FF, (reg >> 16) & 0x3F, (reg >> 24) & 0x3F)
-		} else {
-			let disp = if (enabled & 1) != 0 {
-				self.dispfb1
-			} else {
-				self.dispfb2
-			};
-			(disp & 0x1FF, (disp >> 9) & 0x3F, (disp >> 15) & 0x1F)
-		};
-		let shown = Buffer {
-			block: fbp as u32 * 32,
-			width: if raw_fbw == 0 {
-				self.width.div_ceil(64)
-			} else {
-				raw_fbw as u32
-			},
-			psm: PixelFormat::from_code(psm as u32),
-		};
-		let shown_width = shown.width as usize * 64;
-		let bg_r = (self.bgcolor & 0xFF) as u32;
-		let bg_g = ((self.bgcolor >> 8) & 0xFF) as u32;
-		let bg_b = ((self.bgcolor >> 16) & 0xFF) as u32;
-		let bg_pixel = 0xFF00_0000 | (bg_b << 16) | (bg_g << 8) | bg_r;
-
-		let disp_w = self.width as usize;
-		let disp_h = self.height as usize;
-		if self.framebuffer.len() != disp_w * disp_h {
-			self.framebuffer.resize(disp_w * disp_h, bg_pixel);
-		}
-		for row in 0..disp_h {
-			let fb_row = row * disp_w;
-			for col in 0..disp_w {
-				let px = if col >= shown_width {
-					bg_pixel
-				} else {
-					let [red, green, blue, _] = self.read_vram_pixel(shown, col as i32, row as i32);
-					if (red, green, blue) == (0, 0, 0)
-						&& shown.psm != PixelFormat::Psmct16
-						&& bg_pixel != 0xFF00_0000
-					{
-						bg_pixel
-					} else {
-						0xFF00_0000
-							| (u32::from(blue) << 16)
-							| (u32::from(green) << 8)
-							| u32::from(red)
-					}
-				};
-				self.framebuffer[fb_row + col] = px;
-			}
-		}
-		self.dirty = false;
-	}
-
-	/// Encodes `self.framebuffer` into an uncompressed top-down 32-bit BGRA Windows BMP
-	/// (54-byte header + raw pixels) for zero-dependency presentation in GPUI.
-	#[must_use]
-	#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-	pub fn encode_display_bmp(&self) -> Vec<u8> {
-		let img_w = self.width;
-		let img_h = self.height;
-		let pixel_bytes = (img_w as usize) * (img_h as usize) * 4;
-		let file_size = (54 + pixel_bytes) as u32;
-		let mut out = Vec::with_capacity(54 + pixel_bytes);
-		out.extend_from_slice(b"BM");
-		out.extend_from_slice(&file_size.to_le_bytes());
-		out.extend_from_slice(&0u32.to_le_bytes());
-		out.extend_from_slice(&54u32.to_le_bytes());
-		out.extend_from_slice(&40u32.to_le_bytes());
-		out.extend_from_slice(&(img_w as i32).to_le_bytes());
-		out.extend_from_slice(&(-(img_h as i32)).to_le_bytes());
-		out.extend_from_slice(&1u16.to_le_bytes());
-		out.extend_from_slice(&32u16.to_le_bytes());
-		out.extend_from_slice(&0u32.to_le_bytes());
-		out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
-		out.extend_from_slice(&2835u32.to_le_bytes());
-		out.extend_from_slice(&2835u32.to_le_bytes());
-		out.extend_from_slice(&0u32.to_le_bytes());
-		out.extend_from_slice(&0u32.to_le_bytes());
-
-		for &px in &self.framebuffer {
-			let red = (px & 0xFF) as u8;
-			let green = ((px >> 8) & 0xFF) as u8;
-			let blue = ((px >> 16) & 0xFF) as u8;
-			let alpha = ((px >> 24) & 0xFF) as u8;
-			out.extend_from_slice(&[blue, green, red, alpha]);
-		}
-		out
 	}
 }
 
