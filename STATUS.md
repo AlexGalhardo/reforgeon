@@ -1,66 +1,87 @@
 # Status
 
-Last updated: 2026-12-22.
+Last updated: 2026-12-27.
 
 ## Where things stand
 
-- Branch `release/v0.8.0-polish` (PR #19). The console, picture and speed work of this round is integrated, and an independent Opus review ran over it and fixed what it found.
-- The biggest goal (maintainer): download the launcher, three clicks, a ready game executable.
+- The work is **paused** by the maintainer until the next session. No agent is running.
+- Branch `release/v0.8.0-polish` (PR #19) is ahead of the remote: the commits of 2026-12-27 are **local only, not pushed**. `CHANGELOG.md` and the pull request description do not mention them yet.
+- The biggest goal (maintainer): download the launcher, three clicks, a ready game executable. The goal of the current rounds is that every PlayStation 2 disc of the maintainer's library runs natively.
 - No title is playable yet. A built game interprets the game's code (ADR-0022).
 - Tag `v0.8.0` exists on the remote at an older commit (`6ec6f88`) with no GitHub release. The version stays `0.8.0`; the tag moves to the release commit when the maintainer confirms it.
 
-## Next round
+## Done on 2026-12-27, integrated
 
-The maintainer chose three seniors, split by area (console, picture, speed), all aimed at Dragon Ball Z Budokai Tenkaichi 3, Naruto Ultimate Ninja 5 and Sonic Riders. The goal for each title is the menu, with a correct picture and working controls. Only the maintainer can confirm a picture: agents do not open rendered frames.
+| Work | Commits | Checked |
+| --- | --- | --- |
+| Stick range reaches 0 | `906be3e` | Unit test |
+| Live controllers (`gilrs`) and sound output (`cpal`) in the player; CI libraries, notices, SBOM roots | `520ac37` | 15 tests, clippy, `check_notices`, `cargo deny` (licences, bans, sources). A 20-second release run of Dragon Ball Z BT3 named the Xbox 360 controller and opened the sound device without an error |
+| GS picture: depth in local memory, integer sampling and fill rule, bilinear, fog, frame masks, display circuits, local copies, faster rasteriser | `af3e766` to `f77e9a0` | Orchestrator review of the code; 114 tests and clippy after integration |
+
+Not checked: that a button press reaches a game, that sound is audible, that any picture is right, the CI on Linux with the new packages, and the full workspace tests after the integration.
+
+## Waiting on branches, not reviewed
+
+| Branch | Worktree | Content |
+| --- | --- | --- |
+| `fix/sdd060-iop-4` | `worktrees/ps2-iop` | senior-a: IOP emulation (R3000A, IRX loader, kernel services, SPU2 registers) |
+| `fix/sdd060-speed-4` | `worktrees/ps2-speed` | senior-b: EE, kernel and vector unit corrections |
+| `fix/sdd060-video-5` | `worktrees/ps2-video` | senior-c: DMAC, VIF and GIF audit, started from the integrated picture work |
+
+## Resume here
+
+1. `git status` in the three worktrees: a hand-off may have left unfinished work uncommitted. Do not discard it.
+2. Review `fix/sdd060-speed-4`, then `fix/sdd060-iop-4`, then `fix/sdd060-video-5`. Cherry-pick onto the release branch for linear history. Expect conflicts in `lib.rs`, `ee.rs` and `events.rs`.
+3. Run the three checks of `AGENTS.md`, then `python tools/ps2/triage.py <games-dir> --seconds 60 --jobs 4` and compare with the table below.
+4. Build the release player and ask the maintainer to look at Dragon Ball Z BT3, Naruto UN5 and Sonic Riders. Agents do not open rendered frames.
+5. Independent Opus review, then `CHANGELOG.md` and the pull request description (`.agents/workflows/release-pr.md`), then the push.
 
 Read `.agents/skills/ps2-bringup/SKILL.md`, `docs/engine/ps2-bringup-lessons.md` and `.agents/workflows/ps2-parallel-bringup.md` first.
 
-## Start here: findings for the three titles
+## Decisions of the maintainer, 2026-12-27
 
-The round was cut short for the end of the session, so these are diagnoses, not fixes. All three titles are still on 2D screens and start no VU1 program.
+- **IOP emulation is authorised:** own Rust, no `unsafe`, no new dependency. System modules stay answered by the engine; the games' own modules run.
+- **`gilrs` and `cpal`** in the player instead of SDL3 (ADR-0017 amendment).
+- Still open: a JIT or ahead-of-time code. It needs `unsafe` and only pays off where the interpreter dominates.
 
-1. **Texel offset on 2D** (`raster_sprite`, `gs.rs`): pixels are sampled at `px + 0.5`, one texel too far in both axes on Dragon Ball Z's sprites. The GS samples at the integer position. `raster_triangle` uses the same offset and has inclusive edges, so shared diagonals are probably blended twice.
-2. **512-wide games are left aligned:** `scanout_vram` ignores `DISPLAY`, leaving a bar on the right for Dragon Ball Z and Naruto. Scale into the output and keep `width` and `height`.
-3. **Bilinear filtering:** all three set `TEX1.MMAG=1`; sampling is nearest.
-4. **Sonic Riders** stops all RPC traffic at guest frame 1, after a call to its own module `0x534E4446` that gets the default answer. Unverified guess: it waits for a sound driver to write a status into main memory. Next: log the addresses the main thread polls.
-5. **Controls:** nothing shows that a guest receives input. The path writes to pad buffer addresses that `handle_padman` guesses, and `0x80000101` is not handled.
+## Title state before this round
 
-## Where the time goes
+Triage of 60 seconds per title at `f111902`, four at a time. The picture work alone did not change the class of any title (senior-c's run; the orchestrator did not repeat it). The library also holds one PSP and one Xbox image, which this engine does not run.
 
-One sampled run per title from boot, 150 seconds, shared machine.
+| Class | Titles |
+| --- | --- |
+| Draws | Dragon Ball Z Budokai Tenkaichi 3, Naruto Ultimate Ninja 5, Sonic Riders Zero Gravity, Gran Turismo 4 |
+| Busy, draws almost nothing | God of War, God of War II, Ghost Rider, Need for Speed Underground 2, Need for Speed Most Wanted, Fantastic Four, Guitar Hero III, Marvel Ultimate Alliance 2, The Punisher, Crash of the Titans, Justice League Heroes |
+| Idle, waits for ever | Marvel Ultimate Alliance, Hot Wheels Stunt Track Challenge, TMNT |
+| Crash | FIFA Street 2 |
 
-| Phase | Dragon Ball Z BT3 | Naruto UN5 |
+## Speed
+
+Reported by senior-c for the picture work: same guest frames, three pairs of runs, median, shared machine. These are boot, menu and 2D scenes, not play.
+
+| Title | Before | After |
 | --- | --- | --- |
-| GS rasteriser | 73% | 43% |
-| Interpreter | 16% | 45% |
-| Events | 6% | 5% |
+| Dragon Ball Z BT3 | 47 fps | 77 fps |
+| Sonic Riders | 158 fps | 270 fps |
+| Naruto UN5 | 19 fps | 21 fps |
+| Gran Turismo 4 | 324 fps | 338 fps |
 
-The rasteriser comes first for these titles. A free interpreter would give at most about 1.2x on Dragon Ball Z and 1.8x on Naruto, so neither block execution nor a JIT fixes them alone. Neither title ran a VU1 program in the window measured.
-
-## Decisions waiting for the maintainer
-
-- **Gamepad:** `reforgeon-input` only parses reports and lists devices. Reading a live controller needs `unsafe` (XInput) or a new dependency.
-- **IOP emulation:** an R3000 interpreter, an IRX loader and the IOP kernel services, so that games' own modules answer for themselves. An epic of its own.
-- **JIT or ahead-of-time code:** only pays off where the interpreter dominates.
+The interpreter now dominates Naruto. In the rasteriser, bilinear sampling costs most (about 26 ns per pixel against 11 for nearest), and the palette is rebuilt for every primitive.
 
 ## Open gaps
 
-- **Speed:** compute-bound titles ran at 13 to 25 frames per second in their first 200 frames. `recompiler.rs` lifts very little today.
-- **Player:** no sound output, keyboard only (a connected controller is named but not read), memory card kept in memory so saves are lost.
-- **Games' own IOP modules:** their calls are not answered, which stops five titles. Emulating the IOP processor instead of answering for it is worth a study.
-- **Graphics:** PACKED descriptors `0x06`-`0x09`, `0x0C`, `0x0D`, `FBMSK`, VRAM-to-VRAM transfers, `DBX`/`DBY` and depth formats are missing.
+- **Player:** the memory card is kept in memory, so saves are lost. Rumble is not sent to the controller.
+- **Graphics:** no VRAM-to-host transfer (`TRXDIR = 1`), mipmap levels, `AA1` or `SCANMSK`; lines do not follow the hardware stepping.
 - **Privacy, decided:** the launcher only records runtime issues locally. Filing them as public GitHub issues is a manual step (`tools/telemetry/sync_github_issues.py --sync`).
 - **Settings:** internal resolution and graphics back end have no effect; a build records level C3 although it only copies the player.
 - **Limits:** a running game has no memory or time limit.
 - **Launcher:** no keyboard focus or gamepad navigation, ignores `--reduced-motion`, and some texts still say "static recompiler".
-- **Packages:** Linux, macOS and Windows ARM64 packages do not include the player. `gen_sbom.py` does not list it as a root.
+- **Packages:** Linux, macOS and Windows ARM64 packages do not include the player.
 
-## Title state
+## Development machine
 
-From a 30-second run per title on a loaded machine, taken before the picture and speed work was merged. Run `python tools/ps2/triage.py <games-dir>` for current numbers.
-
-- Draws much: Dragon Ball Z BT3, Naruto UN5, Sonic Riders, Gran Turismo 4.
-- The other titles of the library stop early.
+- An antivirus can hold a freshly built build script open, and `cargo` then fails with `os error 32` or `os error 5`. Discarding that crate's output worked: `cargo clean --release -p cpal`, then build again.
+- Free disk was 48 GB. Worktrees build only `-p reforgeon-ps2`.
 
 ## Not verified
 
