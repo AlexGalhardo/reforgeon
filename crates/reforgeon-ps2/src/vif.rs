@@ -63,6 +63,7 @@ struct UnpackState {
 
 /// Clean-room PlayStation 2 `VIF1` state.
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "independent register bits")]
 pub struct Vif1State {
 	pub cycle_cl: u8,
 	pub cycle_wl: u8,
@@ -510,7 +511,6 @@ impl Vif1State {
 		status |= u32::from(self.dbf) * STAT_DBF;
 		if self.reverse {
 			// `FQC`: quadwords of a readback that the FIFO holds.
-			#[expect(clippy::cast_possible_truncation, reason = "at most 16")]
 			let queued = gs.download_quadwords().min(16) as u32;
 			status |= STAT_FDR | (queued << 24);
 		}
@@ -726,7 +726,11 @@ mod tests {
 		let mut vu0 = Vu1State::new();
 		// UNPACK S-32 num=2 addr=0xFF: the second write wraps to 0. FLG means nothing here.
 		feed(&mut vif0, &mut vu0, &mut gs, &[0x6002_80FF, 5, 6]);
-		assert_eq!((vu0.data_mem[0xFF] as u32, vu0.data_mem[0] as u32), (5, 6));
+		let first_lane = |qw: u128| qw & 0xFFFF_FFFF;
+		assert_eq!(
+			(first_lane(vu0.data_mem[0xFF]), first_lane(vu0.data_mem[0])),
+			(5, 6)
+		);
 	}
 
 	#[test]

@@ -65,8 +65,11 @@ impl GsState {
 		let source = transfer_buffer(self.bitbltbuf);
 		let (width, _) = self.transfer_size();
 		let bits = u64::from(transfer_bits(source.psm));
-		let left = self.trxpos as u32 & COORDINATE;
-		let top = (self.trxpos >> 16) as u32 & COORDINATE;
+		#[expect(clippy::cast_possible_truncation, reason = "11-bit coordinates")]
+		let (left, top) = (
+			self.trxpos as u32 & COORDINATE,
+			(self.trxpos >> 16) as u32 & COORDINATE,
+		);
 		#[expect(clippy::cast_possible_truncation, reason = "below 4095 x 4095")]
 		let pixel = |index: u64| {
 			let column = (index % u64::from(width)) as u32;
@@ -77,11 +80,13 @@ impl GsState {
 		let end = self.download_bytes();
 		let mut out = [0u8; 16];
 		for (offset, byte) in (start..end).zip(out.iter_mut()) {
-			*byte = if bits == 4 {
+			#[expect(clippy::cast_possible_truncation, reason = "one byte of the stream")]
+			let value = if bits == 4 {
 				(pixel(offset * 2) & 0x0F | (pixel(offset * 2 + 1) & 0x0F) << 4) as u8
 			} else {
 				(pixel(offset / (bits / 8)) >> (8 * (offset % (bits / 8)))) as u8
 			};
+			*byte = value;
 		}
 		self.download.set(start + 16);
 		u128::from_le_bytes(out)

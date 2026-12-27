@@ -34,6 +34,10 @@ struct GifTagState {
 
 /// State of the Graphics Interface that is not a drawing register.
 #[derive(Debug, Clone, Default)]
+#[expect(
+	clippy::struct_excessive_bools,
+	reason = "independent mask and mode bits"
+)]
 pub(super) struct Gif {
 	tags: [GifTagState; 3],
 	/// `PATH3` data held back by a mask, in arrival order.
@@ -78,8 +82,7 @@ impl GsState {
 		let mut taken = 0;
 		for &bytes in data.as_chunks::<16>().0 {
 			let qw = u128::from_le_bytes(bytes);
-			if self.gif.held.is_empty()
-				&& !(self.gif.masked() && self.gif.path3_between_packets())
+			if self.gif.held.is_empty() && !(self.gif.masked() && self.gif.path3_between_packets())
 			{
 				self.gif_quadword(Path::Dma, qw);
 			} else if self.gif.held.len() < QUEUE_LIMIT {
@@ -333,10 +336,7 @@ mod tests {
 		gs.write_gif_path2(ad_tag(1, true));
 		gs.write_gif_path2(ad(0x48, 3));
 		path3(&mut gs, &[ad(0x43, 4)]);
-		assert_eq!(
-			(gs.alpha_1, gs.test_1, gs.test_2, gs.alpha_2),
-			(1, 2, 3, 4)
-		);
+		assert_eq!((gs.alpha_1, gs.test_1, gs.test_2, gs.alpha_2), (1, 2, 3, 4));
 	}
 
 	#[test]
