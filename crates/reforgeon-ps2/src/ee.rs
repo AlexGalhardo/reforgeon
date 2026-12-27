@@ -1021,6 +1021,14 @@ impl EeState {
 		ee
 	}
 
+	/// `CPCOND0`: every DMA channel that `D_PCR` selects has flagged its completion in `D_STAT`.
+	fn dmac_condition(&self) -> bool {
+		const CHANNELS: u32 = 0x3FF;
+		let status = self.dmac.read_u32(0x1000_E010);
+		let selected = self.dmac.read_u32(0x1000_E020);
+		(!selected | status) & CHANNELS == CHANNELS
+	}
+
 	/// A `COP0` register as `MFC0` reads it: `Count` follows the guest clock.
 	#[inline]
 	#[allow(
@@ -1882,6 +1890,14 @@ impl EeState {
 				let taken = (self.gpr_u64(rs) as i64) >= 0;
 				self.set_gpr_u32(31, pc.wrapping_add(8));
 				self.branch(next_pc, offset, taken, false)
+			}
+			Instr::Bc0 {
+				likely,
+				on_true,
+				offset,
+			} => {
+				let taken = self.dmac_condition() == on_true;
+				self.branch(next_pc, offset, taken, likely)
 			}
 			Instr::Bc1 {
 				likely,
@@ -3175,6 +3191,36 @@ mod tests {
 		assert_eq!(ee.read_u64(0x1200_1000) >> 32, 0);
 		assert_eq!(ee.read_u32(0x1000_3C00), 0);
 		assert!(ee.gaps().is_empty(), "{}", ee.gaps());
+	}
+
+	#[test]
+	fn bc0_branches_on_the_completion_of_the_channels_d_pcr_selects() {
+		// (opcode rt field, D_STAT, taken, delay slot runs); D_PCR selects channels 1 and 2.
+		let cases = [
+			(0u32, 0b010, true, true), // bc0f while channel 2 is still busy
+			(0, 0b110, false, true),
+			(1, 0b110, true, true), // bc0t once both are done
+			(1, 0b010, false, true),
+			(2, 0b110, false, false), // bc0fl not taken skips its slot
+			(3, 0b010, false, false), // bc0tl
+		];
+		for (rt, status, taken, slot) in cases {
+			let mut ee = EeState::new();
+			ee.dmac.d_pcr = 0b110;
+			ee.dmac.d_stat = status;
+			ee.events.next_event = u64::MAX;
+			// bc0x +4; addiu t0, zero, 1
+			ee.write_u32(0x0010_0000, 0x4100_0004 | (rt << 16));
+			ee.write_u32(0x0010_0004, 0x2408_0001);
+			ee.pc = 0x0010_0000;
+			ee.step();
+			let next = if taken { 0x0010_0014 } else { 0x0010_0008 };
+			assert_eq!(
+				(ee.pc, ee.gpr_u32(8)),
+				(next, u32::from(slot)),
+				"rt {rt}, D_STAT {status:03b}"
+			);
+		}
 	}
 
 	#[test]

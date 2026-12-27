@@ -500,6 +500,12 @@ pub enum Instr {
 		rd: u8,
 		sel: u8,
 	},
+	/// `BC0F`, `BC0T`, `BC0FL`, `BC0TL`: branch on `CPCOND0`, the DMA controller's condition.
+	Bc0 {
+		likely: bool,
+		on_true: bool,
+		offset: i16,
+	},
 	Cop0Op {
 		raw: u32,
 	},
@@ -567,6 +573,7 @@ impl Instr {
 				| Self::Bltzal { .. }
 				| Self::Bgezal { .. }
 				| Self::Bc1 { .. }
+				| Self::Bc0 { .. }
 		) || matches!(self, Self::Cop2Op { raw } if (raw >> 21) & 0x1F == 0x08) // BC2x
 	}
 
@@ -691,6 +698,11 @@ pub const fn decode(word: u32) -> Instr {
 				rt,
 				rd,
 				sel: (word & 0x07) as u8,
+			},
+			0x08 if rt < 4 => Instr::Bc0 {
+				likely: (rt & 0x02) != 0,
+				on_true: (rt & 0x01) != 0,
+				offset: imm_s,
 			},
 			_ => Instr::Cop0Op { raw: word },
 		},
