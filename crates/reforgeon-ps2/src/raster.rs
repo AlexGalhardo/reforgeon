@@ -903,12 +903,22 @@ fn shade(
 			sampler::<false>(texture.buffer.psm)
 		};
 		sampler(canvas, texture, &attrs.coords, x, live, &mut texels);
-		// Modulating by 0x80 on every channel is the identity, the usual case of 2D drawing.
+		// Modulating by 0x80 leaves a channel as it is, the usual case of 2D drawing.
 		let neutral = texture.function == 0
-			&& matches!(attrs.colour, Colour::Flat(0x8080_8080))
-			&& texture.has_alpha;
-		if neutral {
-			colours = texels;
+			&& matches!(attrs.colour, Colour::Flat(rgba) if rgba & 0x00FF_FFFF == 0x0080_8080);
+		if let Colour::Flat(rgba) = attrs.colour
+			&& neutral
+			&& (!texture.has_alpha || rgba >> 24 == 0x80)
+		{
+			// Without `TCC` the alpha is the vertex's.
+			let (keep, add) = if texture.has_alpha {
+				(u32::MAX, 0)
+			} else {
+				(0x00FF_FFFF, rgba & 0xFF00_0000)
+			};
+			for (colour, texel) in colours.iter_mut().zip(texels) {
+				*colour = (texel & keep) | add;
+			}
 		} else {
 			for (colour, texel) in colours.iter_mut().zip(texels).take(count) {
 				*colour = texture_function(texel, *colour, texture.function, texture.has_alpha);

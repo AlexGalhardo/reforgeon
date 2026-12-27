@@ -58,7 +58,12 @@ fn random_vertex(random: &mut Random) -> Vertex {
 		s: fraction(random, 3 * 16),
 		t: fraction(random, 3 * 16),
 		q: 0.5 + fraction(random, 3 * 16),
-		rgba: random.number(u64::from(u32::MAX)),
+		// Often the colour that modulation leaves textures unchanged with.
+		rgba: match random.below(4) {
+			0 => 0x8080_8080,
+			1 => 0x0080_8080 | (random.number(256) << 24),
+			_ => random.number(u64::from(u32::MAX)),
+		},
 		fog: random.number(256).to_le_bytes()[0],
 	}
 }
@@ -461,7 +466,13 @@ fn differential(seed: u64, shape: Shape, rounds: u32) {
 	for round in 0..rounds {
 		let before = plain.clone();
 		let state = random_state(&mut random);
-		let vertices = [(); 3].map(|()| random_vertex(&mut random));
+		let mut vertices = [(); 3].map(|()| random_vertex(&mut random));
+		if random.flag() {
+			let rgba = vertices[0].rgba;
+			for vertex in &mut vertices {
+				vertex.rgba = rgba;
+			}
+		}
 		let mut canvas = Canvas {
 			memory: <&mut Memory>::try_from(memory.as_chunks_mut::<4>().0)
 				.unwrap_or_else(|_| unreachable!("local memory has its fixed size")),
