@@ -2,6 +2,7 @@
 //! MIPS R5900 executor, and PS2 Kernel HLE syscall layer.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::dmac::{DmaTargets, DmacState};
@@ -2214,44 +2215,63 @@ impl EeState {
 			self.note_gap(Gap::Fpu, (u32::from(fmt) << 8) | u32::from(funct));
 			return;
 		}
-		let lhs = self.fpr[src];
-		let val = self.fpr[rhs];
+		// `ABS`, `NEG` and `MOV` copy bits; everything else reads and writes the FPU's own
+		// number set, which has no infinities, NaNs or denormals.
+		let raw = self.fpr[src];
+		let (lhs, val) = (fpu_number(raw), fpu_number(self.fpr[rhs]));
+		let acc = fpu_number(self.facc);
 		match funct {
-			0x00 => self.fpr[dst] = clamp_fpu(lhs + val),
-			0x01 => self.fpr[dst] = clamp_fpu(lhs - val),
-			0x02 => self.fpr[dst] = clamp_fpu(lhs * val),
-			// Division by zero saturates: the FPU has no infinities.
+			0x00 => self.fpr[dst] = fpu_number(lhs + val),
+			0x01 => self.fpr[dst] = fpu_number(lhs - val),
+			0x02 => self.fpr[dst] = fpu_number(lhs * val),
+			// Division by zero saturates.
 			0x03 => {
 				self.fpr[dst] = if val == 0.0 {
-					f32::from_bits(((lhs.to_bits() ^ val.to_bits()) & 0x8000_0000) | 0x7F7F_FFFF)
+					signed_max(lhs.to_bits() ^ val.to_bits())
 				} else {
-					clamp_fpu(lhs / val)
+					fpu_number(lhs / val)
 				};
 			}
-			0x04 => self.fpr[dst] = val.abs().sqrt(),
-			0x05 => self.fpr[dst] = lhs.abs(),
-			0x06 => self.fpr[dst] = lhs,
-			0x07 => self.fpr[dst] = -lhs,
+			// SQRT.S and RSQRT.S take the root of the magnitude; a zero keeps its sign.
+			0x04 => {
+				self.fpr[dst] = if val == 0.0 { val } else { val.abs().sqrt() };
+			}
+			0x05 => self.fpr[dst] = raw.abs(),
+			0x06 => self.fpr[dst] = raw,
+			0x07 => self.fpr[dst] = -raw,
 			0x16 => {
-				let denom = val.abs().sqrt();
-				self.fpr[dst] = if denom == 0.0 { 0.0 } else { lhs / denom };
+				self.fpr[dst] = if val == 0.0 {
+					signed_max(lhs.to_bits())
+				} else {
+					fpu_number(lhs / val.abs().sqrt())
+				};
 			}
-			0x18 => self.facc = lhs + val,
-			0x19 => self.facc = lhs - val,
-			0x1A => self.facc = lhs * val,
-			0x1C => self.fpr[dst] = self.facc + lhs * val,
-			0x1D => self.fpr[dst] = self.facc - lhs * val,
-			0x1E => self.facc += lhs * val,
-			0x1F => self.facc -= lhs * val,
-			0x24 => {
-				// CVT.W.S
-				let iv = lhs.trunc().clamp(i32::MIN as f32, i32::MAX as f32) as i32;
-				self.fpr[dst] = f32::from_bits(iv as u32);
+			0x18 => self.facc = fpu_number(lhs + val),
+			0x19 => self.facc = fpu_number(lhs - val),
+			0x1A => self.facc = fpu_number(lhs * val),
+			0x1C => self.fpr[dst] = fpu_number(acc + fpu_number(lhs * val)),
+			0x1D => self.fpr[dst] = fpu_number(acc - fpu_number(lhs * val)),
+			0x1E => self.facc = fpu_number(acc + fpu_number(lhs * val)),
+			0x1F => self.facc = fpu_number(acc - fpu_number(lhs * val)),
+			// CVT.W.S truncates and saturates by the sign, which `as` does for every number.
+			0x24 => self.fpr[dst] = f32::from_bits((lhs as i32).cast_unsigned()),
+			// MAX.S and MIN.S order the bit patterns as sign and magnitude, so -0 is below +0.
+			0x28 => {
+				self.fpr[dst] = if lhs.total_cmp(&val).is_ge() {
+					lhs
+				} else {
+					val
+				}
 			}
-			0x28 => self.fpr[dst] = lhs.max(val),
-			0x29 => self.fpr[dst] = lhs.min(val),
+			0x29 => {
+				self.fpr[dst] = if lhs.total_cmp(&val).is_le() {
+					lhs
+				} else {
+					val
+				}
+			}
 			0x30 => self.set_fpu_cond(false),
-			0x32 => self.set_fpu_cond((lhs - val).abs() == 0.0),
+			0x32 => self.set_fpu_cond(lhs.partial_cmp(&val) == Some(Ordering::Equal)),
 			0x34 => self.set_fpu_cond(lhs < val),
 			0x36 => self.set_fpu_cond(lhs <= val),
 			_ => self.note_gap(Gap::Fpu, (u32::from(fmt) << 8) | u32::from(funct)),
@@ -2704,15 +2724,23 @@ const fn instruction_selector(word: u32) -> u32 {
 	(opcode << 6) | selector
 }
 
-/// The EE FPU saturates at the largest finite value instead of producing infinities or NaNs.
-fn clamp_fpu(value: f32) -> f32 {
-	if value.is_finite() {
-		value
-	} else if value.is_sign_negative() {
-		f32::MIN
-	} else {
-		f32::MAX
+/// `value` as the EE FPU holds it: an exponent of all ones is the largest finite magnitude and
+/// a denormal is zero, both keeping the sign.
+#[inline]
+fn fpu_number(value: f32) -> f32 {
+	const EXPONENT: u32 = 0x7F80_0000;
+	let bits = value.to_bits();
+	match bits & EXPONENT {
+		0 => f32::from_bits(bits & 0x8000_0000),
+		EXPONENT => signed_max(bits),
+		_ => value,
 	}
+}
+
+/// The largest finite value with the sign of `bits`.
+#[inline]
+fn signed_max(bits: u32) -> f32 {
+	f32::from_bits((bits & 0x8000_0000) | 0x7F7F_FFFF)
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -2988,7 +3016,13 @@ mod tests {
 		// (opcode word, dividend, divisor) -> (lo, hi)
 		let cases: [(u32, u32, u32, u64, u64); 7] = [
 			(0x0085_001A, 7, 0, u64::MAX, 7),
-			(0x0085_001A, (-7i32).cast_unsigned(), 0, 1, (-7i64).cast_unsigned()),
+			(
+				0x0085_001A,
+				(-7i32).cast_unsigned(),
+				0,
+				1,
+				(-7i64).cast_unsigned(),
+			),
 			(0x0085_001B, 7, 0, u64::MAX, 7),
 			(0x0085_001A, 0x8000_0000, u32::MAX, 0xFFFF_FFFF_8000_0000, 0),
 			(0x7085_001A, 7, 0, u64::MAX, 7), // div1
@@ -3069,6 +3103,43 @@ mod tests {
 			"the poll ended at the first blank"
 		);
 		assert_eq!(ee.kernel.intc_irqs_fired, 0);
+	}
+
+	#[test]
+	fn the_fpu_has_no_infinities_nans_or_denormals() {
+		const MAX: u32 = 0x7F7F_FFFF;
+		const MIN: u32 = 0xFF7F_FFFF;
+		// (funct, fs, ft, ACC, result)
+		let cases: [(u8, u32, u32, u32, u32); 14] = [
+			(0x00, MAX, MAX, 0, MAX),                 // ADD.S overflows
+			(0x00, 0x7F80_0000, 0x3F80_0000, 0, MAX), // an infinity pattern is just big
+			(0x02, 0xFFC0_0000, 0x3F80_0000, 0, MIN), // so is a NaN pattern
+			(0x02, 0x0000_0001, 0x4F00_0000, 0, 0),   // a denormal is zero
+			(0x1C, MAX, 0x4000_0000, MIN, 0),         // MADD.S clamps the product first
+			(0x16, 0xBF80_0000, 0, 0, MIN),           // RSQRT.S by zero
+			(0x04, 0, 0x8000_0000, 0, 0x8000_0000),   // SQRT.S of -0
+			(0x24, 0x7FC0_0000, 0, 0, 0x7FFF_FFFF),   // CVT.W.S saturates
+			(0x24, 0xFFC0_0000, 0, 0, 0x8000_0000),
+			(0x24, 0x3FC0_0000, 0, 0, 1),           // and truncates
+			(0x28, 0x8000_0000, 0, 0, 0),           // MAX.S: -0 below +0
+			(0x29, 0, 0x8000_0000, 0, 0x8000_0000), // MIN.S
+			(0x07, 0x7FC0_0000, 0, 0, 0xFFC0_0000), // NEG.S copies bits
+			(0x03, 0xBF80_0000, 0, 0, MIN),         // DIV.S by zero
+		];
+		for (funct, fs, ft, acc, expected) in cases {
+			let mut ee = EeState::new();
+			ee.fpr[1] = f32::from_bits(fs);
+			ee.fpr[2] = f32::from_bits(ft);
+			ee.facc = f32::from_bits(acc);
+			ee.execute_fpu(16, funct, 3, 1, 2);
+			let got = ee.fpr[3].to_bits();
+			assert_eq!(got, expected, "funct {funct:02X}: {fs:08X}, {ft:08X}");
+		}
+		let mut ee = EeState::new();
+		ee.fpr[1] = f32::from_bits(0x7FC0_0000);
+		ee.fpr[2] = f32::from_bits(MAX);
+		ee.execute_fpu(16, 0x32, 0, 1, 2);
+		assert_ne!(ee.fcr31 & (1 << 23), 0, "both are the largest value");
 	}
 
 	#[test]
