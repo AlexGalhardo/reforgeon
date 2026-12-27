@@ -63,6 +63,11 @@ pub struct Vif1State {
 	pub tops: u16,
 	pub mode: u8,
 	pub mark: u16,
+	/// A VIFcode with its `i` bit set ran and the interrupt is not raised yet.
+	pub irq: bool,
+	/// `VIFn_CODE`: the last `VIFcode`, held while its interrupt is pending as the stall that
+	/// follows the `i` bit would hold it.
+	pub code: u32,
 	pub mask: u32,
 	pub row: [u32; 4],
 	pub col: [u32; 4],
@@ -90,6 +95,8 @@ impl Vif1State {
 			tops: 0,
 			mode: 0,
 			mark: 0,
+			irq: false,
+			code: 0,
 			mask: 0,
 			row: [0; 4],
 			col: [0; 4],
@@ -281,6 +288,11 @@ impl Vif1State {
 		let cmd = ((word >> 24) & 0x7F) as u8;
 		let num = ((word >> 16) & 0xFF) as usize;
 		let imm = (word & 0xFFFF) as u16;
+		// Transfers are instantaneous here, so the stall that follows an `i` bit is not modelled.
+		if !self.irq {
+			self.code = word;
+		}
+		self.irq |= word & 0x8000_0000 != 0;
 
 		match cmd {
 			0x01 => {

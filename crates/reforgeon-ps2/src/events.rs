@@ -103,6 +103,24 @@ impl EeState {
 		self.dispatch_interrupts();
 	}
 
+	/// Raises `INTC` causes 4 and 5 for `VIFcode`s with the `i` bit, once the transfer that
+	/// carried them on DMA channel 0 or 1 has ended.
+	fn raise_vif_interrupts(&mut self) {
+		for (channel, cause) in [(0, 4), (1, 5)] {
+			let in_flight = self.events.pending_dmac & (1 << channel) != 0
+				&& self.events.dma_due[channel] > self.cycles;
+			let vif = if channel == 0 {
+				&mut self.vif0
+			} else {
+				&mut self.vif1
+			};
+			if vif.irq && !in_flight {
+				vif.irq = false;
+				self.intc_stat |= 1 << cause;
+			}
+		}
+	}
+
 	/// Advances every time-driven unit to the current cycle and delivers due interrupts.
 	pub(crate) fn process_events(&mut self) {
 		let handlers_run = self.events.handlers_run;
@@ -122,6 +140,8 @@ impl EeState {
 			self.events.hblank_seen = hblank;
 			self.gs.csr |= 0x0004; // HSINT
 		}
+
+		self.raise_vif_interrupts();
 
 		if self.gs.take_signal_irq() && self.kernel.gs_imr & (1 << 8) == 0 {
 			self.intc_stat |= 1;
@@ -170,8 +190,9 @@ impl EeState {
 	/// First cycle at which an event check may change something, assuming the guest writes
 	/// nothing after `since`. The current cycle when that cannot be promised.
 	pub(crate) fn event_horizon(&self, since: u64) -> u64 {
-		// A check that ran handlers, or none since the loop began, may have left work behind.
-		if self.events.quiet_check < since {
+		// A check that ran handlers, or none since the loop began, may have left work behind,
+		// and so may a VIF interrupt that waits for its transfer.
+		if self.events.quiet_check < since || self.vif0.irq || self.vif1.irq {
 			return self.cycles;
 		}
 		let mut horizon = self.vblank_boundary();

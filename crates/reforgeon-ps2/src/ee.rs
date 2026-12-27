@@ -1250,6 +1250,11 @@ impl EeState {
 		match phys {
 			// INTC_STAT / INTC_MASK (edge-triggered: set by events, cleared by write-1)
 			0x1000_F000 => self.intc_stat,
+			// VIF0_MARK and VIF1_MARK, which an interrupt handler reads to see where it is.
+			0x1000_3830 => u32::from(self.vif0.mark),
+			0x1000_3C30 => u32::from(self.vif1.mark),
+			0x1000_3880 => self.vif0.code,
+			0x1000_3C80 => self.vif1.code,
 			0x1000_F010 => self.kernel.intc_enabled_mask,
 			// GS_CSR: status bits, FIFO "empty", revision 0x1B and ID 0x55
 			0x1200_1000 => {
@@ -3221,6 +3226,42 @@ mod tests {
 				"rt {rt}, D_STAT {status:03b}"
 			);
 		}
+	}
+
+	#[test]
+	fn a_vifcode_with_the_i_bit_interrupts_with_its_code_readable() {
+		let mut ee = EeState::new();
+		ee.kernel.intc_handlers.push(IntcHandler {
+			id: 1,
+			cause: 5,
+			func: 0x0011_0000,
+			arg: 0,
+			gp: 0,
+		});
+		ee.kernel.intc_enabled_mask = 1 << 5;
+		// lui t0, 0x1000; lw t1, 0x3C80(t0); lui t2, 0x20; sw t1, 0(t2); jr ra; nop
+		let handler = [
+			0x3C08_1000,
+			0x8D09_3C80,
+			0x3C0A_0020,
+			0xAD49_0000,
+			0x03E0_0008,
+			0,
+		];
+		for (address, word) in (0x0011_0000..).step_by(4).zip(handler) {
+			ee.write_u32(address, word);
+		}
+		ee.write_u32(0x0010_0000, 0x1000_FFFF); // beq zero, zero, -1
+		ee.pc = 0x0010_0000;
+		// VIF1 FIFO: `NOP` with the `i` bit, then a plain `MARK` the stall would have held back.
+		ee.write_u32(0x1000_5000, 0x8000_0000);
+		ee.write_u32(0x1000_5000, 0x0700_1234);
+		for _ in 0..1024 {
+			ee.step();
+		}
+		assert_eq!(ee.kernel.intc_irqs_fired, 1);
+		assert_eq!(ee.read_u32(0x0020_0000), 0x8000_0000);
+		assert_eq!(ee.read_u32(0x1000_3C30), 0x1234);
 	}
 
 	#[test]
