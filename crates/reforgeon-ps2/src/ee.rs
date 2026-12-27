@@ -1112,16 +1112,18 @@ impl EeState {
 		clippy::cast_possible_wrap,
 		reason = "MIPS sign-extends 32-bit GPR writes to 64 bits"
 	)]
+	#[inline]
 	pub fn set_gpr_u32(&mut self, r: u8, val: u32) {
-		if r != 0 {
-			let sext = i64::from(val as i32) as u64;
-			self.gpr[usize::from(r & 31)] = u128::from(sext);
-		}
+		self.set_gpr_u64(r, i64::from(val as i32) as u64);
 	}
 
+	/// Writes the low 64 bits. The upper 64 bits of the 128-bit register are kept, as only the
+	/// quadword and multimedia instructions write them.
+	#[inline]
 	pub fn set_gpr_u64(&mut self, r: u8, val: u64) {
 		if r != 0 {
-			self.gpr[usize::from(r & 31)] = u128::from(val);
+			let register = &mut self.gpr[usize::from(r & 31)];
+			*register = (*register & !u128::from(u64::MAX)) | u128::from(val);
 		}
 	}
 
@@ -2107,12 +2109,14 @@ impl EeState {
 				let shift = (addr & 3) * 8;
 				let mem = self.read_u32(addr & !3);
 				let cur = self.gpr_u32(rt);
-				let mask = if shift == 0 {
-					0
+				if shift == 0 {
+					self.set_gpr_u32(rt, mem);
 				} else {
-					0xFFFF_FFFFu32 << (32 - shift)
-				};
-				self.set_gpr_u32(rt, (cur & mask) | (mem >> shift));
+					// A partial word leaves bits 63..32 alone.
+					let merged = (cur & (u32::MAX << (32 - shift))) | (mem >> shift);
+					let high = self.gpr_u64(rt) & 0xFFFF_FFFF_0000_0000;
+					self.set_gpr_u64(rt, high | u64::from(merged));
+				}
 			}
 			Instr::Swl { rt, rs, offset } => {
 				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
@@ -2941,6 +2945,45 @@ mod tests {
 			(0x04, 0x02)
 		);
 		assert!(ee.gaps().is_empty(), "{}", ee.gaps());
+	}
+
+	/// Runs `program` from a fixed address with no event pending.
+	fn run(ee: &mut EeState, program: &[u32]) {
+		ee.events.next_event = u64::MAX;
+		let base = 0x0010_0000;
+		for (address, word) in (base..).step_by(4).zip(program) {
+			ee.write_u32(address, *word);
+		}
+		ee.pc = base;
+		for _ in program {
+			ee.step();
+		}
+	}
+
+	#[test]
+	fn word_and_doubleword_writes_keep_the_upper_half_of_a_register() {
+		const UPPER: u128 = 0x1111_2222_3333_4444 << 64;
+		let mut ee = EeState::new();
+		for register in 8..13 {
+			ee.set_gpr_u128(register, UPPER | 0x5555);
+		}
+		ee.write_u32(0x0020_0000, 0x8000_0001);
+		run(
+			&mut ee,
+			&[
+				0x2408_FFFF, // addiu t0, zero, -1
+				0x3C09_0020, // lui t1, 0x20
+				0x8D2A_0000, // lw t2, 0(t1)
+				0x0000_582D, // daddu t3, zero, zero
+				0x992C_0001, // lwr t4, 1(t1)
+			],
+		);
+		assert_eq!(ee.gpr[8], UPPER | 0xFFFF_FFFF_FFFF_FFFF);
+		assert_eq!(ee.gpr[9], UPPER | 0x0020_0000);
+		assert_eq!(ee.gpr[10], UPPER | 0xFFFF_FFFF_8000_0001);
+		assert_eq!(ee.gpr[11], UPPER);
+		// Only the three low bytes come from memory.
+		assert_eq!(ee.gpr[12], UPPER | 0x0080_0000);
 	}
 
 	#[test]
