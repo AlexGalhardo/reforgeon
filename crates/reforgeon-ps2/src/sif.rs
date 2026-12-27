@@ -41,6 +41,8 @@ const DBC_GET_VERSION: u32 = 0x8000_1363;
 const MC_INIT: u32 = 0xFE;
 /// `PADMAN` commands, carried in the first word of the request.
 const PAD_CMD_OPEN: u32 = 0x01;
+/// `padPortOpen` of the libraries built for the console's own `rom0:PADMAN`.
+const PAD_CMD_OPEN_OLD: u32 = 0x8000_0100;
 const PAD_CMD_INIT: u32 = 0x10;
 const PAD_CMD_GET_VERSION: u32 = 0x12;
 
@@ -881,16 +883,16 @@ impl SifState {
 	}
 
 	fn handle_padman(&mut self, args: &[u8], recv_ptr: u32, recv_size: u32, ram: &mut [u8]) {
-		// Scan `padPortOpen` payload words for a 64-byte-aligned EE RAM DMA buffer pointer
-		for off in (0..args.len().min(32)).step_by(4) {
-			let ptr = read_le_u32(args, off);
-			if (0x0001_0000..0x0200_0000).contains(&ptr)
-				&& ptr.trailing_zeros() >= 6
-				&& !self.pad_dma_buffers.contains(&ptr)
+		// `padPortOpen` is `{command, port, slot, unused, area}`: only it names a buffer,
+		// which the IOP then writes to every frame.
+		if matches!(read_le_u32(args, 0), PAD_CMD_OPEN | PAD_CMD_OPEN_OLD) {
+			let area = read_le_u32(args, 16);
+			if (0x0001_0000..0x0200_0000).contains(&area)
+				&& area.trailing_zeros() >= 6
+				&& !self.pad_dma_buffers.contains(&area)
 				&& self.pad_dma_buffers.len() < 4
 			{
-				self.pad_dma_buffers.push(ptr);
-				break;
+				self.pad_dma_buffers.push(area);
 			}
 		}
 		if recv_size >= 4 {
@@ -898,7 +900,7 @@ impl SifState {
 		}
 		// The request buffer is also the reply buffer, with the result in its fourth word.
 		let result = match read_le_u32(args, 0) {
-			PAD_CMD_OPEN | PAD_CMD_INIT => 1,
+			PAD_CMD_OPEN | PAD_CMD_OPEN_OLD | PAD_CMD_INIT => 1,
 			PAD_CMD_GET_VERSION => PADMAN_VERSION,
 			_ => return,
 		};
@@ -1385,6 +1387,31 @@ mod tests {
 		assert_eq!(read_le_u32(&ram, 0x0012_0020), SIF_CMD_BIND);
 		assert_eq!(read_le_u32(&ram, 0x0012_0024), handle);
 		assert!(!sif.has_sif0_reply());
+	}
+
+	#[test]
+	fn only_opening_a_port_registers_the_pad_area_it_names() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+		// An actuator request that happens to carry an aligned address.
+		rpc(&mut sif, &mut ram, SID_PADMAN, 1, &[0x06, 0x0020_0040]);
+		assert_eq!(sif.pad_dma_buffers, Vec::<u32>::new());
+		let reply = rpc(
+			&mut sif,
+			&mut ram,
+			SID_PADMAN,
+			1,
+			&[1, 0, 0, 0x0030_0000, 0x0020_0000],
+		);
+		assert_eq!(reply[3], 1);
+		rpc(
+			&mut sif,
+			&mut ram,
+			SID_PADMAN_OLD,
+			1,
+			&[0x8000_0100, 1, 0, 0, 0x0021_0000],
+		);
+		assert_eq!(sif.pad_dma_buffers, [0x0020_0000, 0x0021_0000]);
 	}
 
 	#[test]
