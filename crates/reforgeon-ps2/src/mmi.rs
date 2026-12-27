@@ -105,10 +105,7 @@ impl EeState {
 				for i in 0..2 {
 					let (n, d) = (aw[i * 2], bw[i * 2]);
 					let (q, r) = if funct == 0x29 {
-						(
-							n.checked_div(d).unwrap_or(u32::MAX),
-							n.checked_rem(d).unwrap_or(n),
-						)
+						unsigned_divide(n, d)
 					} else {
 						signed_divide(n as i32, d as i32)
 					};
@@ -217,8 +214,16 @@ impl EeState {
 	}
 }
 
+/// Unsigned division; dividing by zero gives all ones and leaves the dividend.
+pub(crate) fn unsigned_divide(n: u32, d: u32) -> (u32, u32) {
+	(
+		n.checked_div(d).unwrap_or(u32::MAX),
+		n.checked_rem(d).unwrap_or(n),
+	)
+}
+
 /// Signed division with the EE's defined results for division by zero and overflow.
-fn signed_divide(n: i32, d: i32) -> (u32, u32) {
+pub(crate) fn signed_divide(n: i32, d: i32) -> (u32, u32) {
 	if d == 0 {
 		let q = if n < 0 { 1 } else { -1i32 };
 		return (q.cast_unsigned(), n.cast_unsigned());

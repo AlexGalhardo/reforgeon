@@ -11,6 +11,7 @@ use crate::gaps::{Gap, Gaps};
 use crate::gs::GsState;
 use crate::icache::DecodeCache;
 use crate::idle::MAX_BACK_EDGE;
+use crate::mmi::{signed_divide, unsigned_divide};
 use crate::r5900::Instr;
 use crate::sif::SifState;
 use crate::vif::Vif1State;
@@ -2058,25 +2059,14 @@ impl EeState {
 				}
 			}
 			Instr::Div { rs, rt } => {
-				let a = self.gpr_u32(rs) as i32;
-				let b = self.gpr_u32(rt) as i32;
-				if b != 0 {
-					let (q, r) = if a == i32::MIN && b == -1 {
-						(i32::MIN, 0)
-					} else {
-						(a / b, a % b)
-					};
-					self.lo = i64::from(q) as u64;
-					self.hi = i64::from(r) as u64;
-				}
+				let (q, r) = signed_divide(self.gpr_u32(rs) as i32, self.gpr_u32(rt) as i32);
+				self.lo = i64::from(q.cast_signed()) as u64;
+				self.hi = i64::from(r.cast_signed()) as u64;
 			}
 			Instr::Divu { rs, rt } => {
-				let a = self.gpr_u32(rs);
-				let b = self.gpr_u32(rt);
-				if let Some(q) = a.checked_div(b) {
-					self.lo = i64::from(q.cast_signed()) as u64;
-					self.hi = i64::from((a % b).cast_signed()) as u64;
-				}
+				let (q, r) = unsigned_divide(self.gpr_u32(rs), self.gpr_u32(rt));
+				self.lo = i64::from(q.cast_signed()) as u64;
+				self.hi = i64::from(r.cast_signed()) as u64;
 			}
 			Instr::Mfhi { rd } => self.set_gpr_u64(rd, self.hi),
 			Instr::Mthi { rs } => self.hi = self.gpr_u64(rs),
@@ -2347,26 +2337,15 @@ impl EeState {
 			}
 			0x1A => {
 				// DIV1
-				let a = self.gpr_u32(rs) as i32;
-				let b = self.gpr_u32(rt) as i32;
-				if b != 0 {
-					let (q, r) = if a == i32::MIN && b == -1 {
-						(i32::MIN, 0)
-					} else {
-						(a / b, a % b)
-					};
-					self.lo1 = i64::from(q) as u64;
-					self.hi1 = i64::from(r) as u64;
-				}
+				let (q, r) = signed_divide(self.gpr_u32(rs) as i32, self.gpr_u32(rt) as i32);
+				self.lo1 = i64::from(q.cast_signed()) as u64;
+				self.hi1 = i64::from(r.cast_signed()) as u64;
 			}
 			0x1B => {
 				// DIVU1
-				let a = self.gpr_u32(rs);
-				let b = self.gpr_u32(rt);
-				if let Some(q) = a.checked_div(b) {
-					self.lo1 = i64::from(q.cast_signed()) as u64;
-					self.hi1 = i64::from((a % b).cast_signed()) as u64;
-				}
+				let (q, r) = unsigned_divide(self.gpr_u32(rs), self.gpr_u32(rt));
+				self.lo1 = i64::from(q.cast_signed()) as u64;
+				self.hi1 = i64::from(r.cast_signed()) as u64;
 			}
 			0x20 => {
 				// MADD1
@@ -2984,6 +2963,32 @@ mod tests {
 		assert_eq!(ee.gpr[11], UPPER);
 		// Only the three low bytes come from memory.
 		assert_eq!(ee.gpr[12], UPPER | 0x0080_0000);
+	}
+
+	#[test]
+	fn division_by_zero_and_overflow_give_the_ee_results() {
+		// (opcode word, dividend, divisor) -> (lo, hi)
+		let cases: [(u32, u32, u32, u64, u64); 7] = [
+			(0x0085_001A, 7, 0, u64::MAX, 7),
+			(0x0085_001A, (-7i32) as u32, 0, 1, (-7i64) as u64),
+			(0x0085_001B, 7, 0, u64::MAX, 7),
+			(0x0085_001A, 0x8000_0000, u32::MAX, 0xFFFF_FFFF_8000_0000, 0),
+			(0x7085_001A, 7, 0, u64::MAX, 7), // div1
+			(0x7085_001B, 0x8000_0000, 0, u64::MAX, 0xFFFF_FFFF_8000_0000),
+			(0x0085_001B, 9, 4, 2, 1),
+		];
+		for (word, a, b, lo, hi) in cases {
+			let mut ee = EeState::new();
+			ee.set_gpr_u32(4, a);
+			ee.set_gpr_u32(5, b);
+			run(&mut ee, &[word]);
+			let got = if word >> 26 == 0 {
+				(ee.lo, ee.hi)
+			} else {
+				(ee.lo1, ee.hi1)
+			};
+			assert_eq!(got, (lo, hi), "{word:08X} {a:08X} / {b:08X}");
+		}
 	}
 
 	#[test]
