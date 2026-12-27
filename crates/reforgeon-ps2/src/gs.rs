@@ -9,10 +9,11 @@
 //!   drawing registers into the state of the [`crate::raster`] pixel pipeline
 //! - Zero-dependency 32-bit top-down BGRA BMP scanout for live presentation in the native window.
 
-use crate::raster::{Vertex, expand16, pack16};
+use crate::raster::{Vertex, expand16};
 use crate::vram::{Buffer, PixelFormat};
 
 mod draw;
+mod transfer;
 
 /// Size of PlayStation 2 Graphics Synthesizer embedded local VRAM (4 MiB).
 pub const GS_VRAM_SIZE: usize = 4 * 1024 * 1024;
@@ -452,6 +453,9 @@ impl GsState {
 				self.trx_x = 0;
 				self.trx_y = 0;
 				self.trx_rest_len = 0;
+				if self.trxdir == 2 {
+					self.copy_local();
+				}
 			}
 			0x54 => self.transfer_hwreg(val),
 			0x60 => {
@@ -676,158 +680,6 @@ impl GsState {
 	fn clut_colour(&self, tex0: u64, index: usize) -> [u8; 4] {
 		let first = (((tex0 >> 56) & 0x1F) as usize) * 16;
 		self.clut[(first + index) % CLUT_ENTRIES]
-	}
-
-	#[allow(clippy::cast_sign_loss)]
-	fn write_vram_pixel(&mut self, buffer: Buffer, px_x: i32, px_y: i32, rgba: [u8; 4]) {
-		if px_x < 0 || px_y < 0 {
-			return;
-		}
-		let value = match buffer.psm {
-			PixelFormat::Psmct16
-			| PixelFormat::Psmct16s
-			| PixelFormat::Psmz16
-			| PixelFormat::Psmz16s => pack16(u32::from_le_bytes(rgba)),
-			PixelFormat::Psmct32
-			| PixelFormat::Psmct24
-			| PixelFormat::Psmz32
-			| PixelFormat::Psmz24 => u32::from_le_bytes(rgba),
-			_ => u32::from(rgba[0]),
-		};
-		buffer.write(&mut self.vram, px_x as u32, px_y as u32, value);
-	}
-
-	/// Processes a 64-bit host->VRAM pixel/texel transfer write (`HWREG`, `TRXDIR = 0`).
-	#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-	fn transfer_hwreg(&mut self, val: u64) {
-		if self.trxdir != 0 {
-			return;
-		}
-		let target = Buffer {
-			block: ((self.bitbltbuf >> 32) & 0x3FFF) as u32,
-			width: (((self.bitbltbuf >> 48) & 0x3F) as u32).max(1),
-			psm: PixelFormat::from_code(((self.bitbltbuf >> 56) & 0x3F) as u32),
-		};
-		let dst_origin_x = ((self.trxpos >> 32) & 0x7FF) as u32;
-		let dst_origin_y = ((self.trxpos >> 48) & 0x7FF) as u32;
-		let rrw = (self.trxreg & 0xFFF) as u32;
-		let rrh = ((self.trxreg >> 32) & 0xFFF) as u32;
-		if rrw == 0 || rrh == 0 {
-			return;
-		}
-
-		match target.psm {
-			PixelFormat::Psmct24 | PixelFormat::Psmz24 => {
-				for byte in val.to_le_bytes() {
-					if self.trx_y >= rrh {
-						break;
-					}
-					if let Some([r, g, b]) = self.collect_packed_byte(byte) {
-						let rgba = [r, g, b, 0];
-						self.commit_trx_pixel(target, dst_origin_x, dst_origin_y, rrw, rgba);
-					}
-				}
-			}
-			PixelFormat::Psmct32 | PixelFormat::Psmz32 => {
-				for shift in [0u32, 32] {
-					if self.trx_y >= rrh {
-						break;
-					}
-					let px = (val >> shift) as u32;
-					self.commit_trx_pixel(
-						target,
-						dst_origin_x,
-						dst_origin_y,
-						rrw,
-						[
-							(px & 0xFF) as u8,
-							((px >> 8) & 0xFF) as u8,
-							((px >> 16) & 0xFF) as u8,
-							((px >> 24) & 0xFF) as u8,
-						],
-					);
-				}
-			}
-			PixelFormat::Psmct16
-			| PixelFormat::Psmct16s
-			| PixelFormat::Psmz16
-			| PixelFormat::Psmz16s => {
-				for shift in [0u32, 16, 32, 48] {
-					if self.trx_y >= rrh {
-						break;
-					}
-					let px = ((val >> shift) & 0xFFFF) as u16;
-					self.commit_trx_pixel(
-						target,
-						dst_origin_x,
-						dst_origin_y,
-						rrw,
-						[
-							((px & 0x1F) as u8) << 3,
-							(((px >> 5) & 0x1F) as u8) << 3,
-							(((px >> 10) & 0x1F) as u8) << 3,
-							if (px & 0x8000) != 0 { 0x80 } else { 0x00 },
-						],
-					);
-				}
-			}
-			PixelFormat::Psmt8 | PixelFormat::Psmt8h => {
-				for byte in val.to_le_bytes() {
-					if self.trx_y >= rrh {
-						break;
-					}
-					self.commit_trx_pixel(target, dst_origin_x, dst_origin_y, rrw, [byte, 0, 0, 0]);
-				}
-			}
-			PixelFormat::Psmt4 | PixelFormat::Psmt4hl | PixelFormat::Psmt4hh => {
-				for byte in val.to_le_bytes() {
-					for nib in [byte & 0x0F, byte >> 4] {
-						if self.trx_y >= rrh {
-							break;
-						}
-						self.commit_trx_pixel(
-							target,
-							dst_origin_x,
-							dst_origin_y,
-							rrw,
-							[nib, 0, 0, 0],
-						);
-					}
-				}
-			}
-		}
-		self.vram_uploads = self.vram_uploads.saturating_add(1);
-		self.dirty = true;
-	}
-
-	/// Collects one byte of a 24-bit transfer and returns the pixel that it completes.
-	fn collect_packed_byte(&mut self, byte: u8) -> Option<[u8; 3]> {
-		// The count stays below 3: a full pixel is handed out at once.
-		self.trx_rest[self.trx_rest_len] = byte;
-		self.trx_rest_len += 1;
-		(self.trx_rest_len == self.trx_rest.len()).then(|| {
-			self.trx_rest_len = 0;
-			self.trx_rest
-		})
-	}
-
-	#[allow(clippy::cast_possible_wrap)]
-	fn commit_trx_pixel(
-		&mut self,
-		target: Buffer,
-		origin_x: u32,
-		origin_y: u32,
-		rrw: u32,
-		rgba: [u8; 4],
-	) {
-		let dst_x = (origin_x + self.trx_x) as i32;
-		let dst_y = (origin_y + self.trx_y) as i32;
-		self.write_vram_pixel(target, dst_x, dst_y, rgba);
-		self.trx_x += 1;
-		if self.trx_x >= rrw {
-			self.trx_x = 0;
-			self.trx_y += 1;
-		}
 	}
 
 	/// Draws an axis-aligned GS sprite directly onto `framebuffer` (convenience helper for tests).
