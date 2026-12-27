@@ -95,12 +95,14 @@ fn random_state(random: &mut Random) -> State {
 	let texture = random.flag().then(|| {
 		let size = |random: &mut Random| 1u32 << random.below(6);
 		let (width, height) = (size(random), size(random));
-		let wrap = |random: &mut Random, size: u32| {
-			if random.flag() {
-				Wrap::Repeat(size - 1)
-			} else {
-				Wrap::Clamp(size.cast_signed() - 1)
-			}
+		let wrap = |random: &mut Random, size: u32| match random.below(4) {
+			0 => Wrap::Repeat(size - 1),
+			1 => Wrap::Clamp(size.cast_signed() - 1),
+			2 => Wrap::RegionClamp(
+				random.number(32).cast_signed(),
+				random.number(32).cast_signed(),
+			),
+			_ => Wrap::RegionRepeat(random.number(32), random.number(32)),
 		};
 		Texture {
 			buffer: buffer(
@@ -124,6 +126,7 @@ fn random_state(random: &mut Random) -> State {
 			function: random.number(4).to_le_bytes()[0],
 			has_alpha: random.flag(),
 			texa: random.next() & 0x0000_00FF_0000_80FF,
+			bilinear: random.flag(),
 		}
 	});
 	State {
@@ -177,23 +180,53 @@ fn texel_of(state: &State, parts: &[(Vertex, f64)], sprite_q: Option<f32>) -> (f
 }
 
 fn reference_texel(memory: &[u8], palette: &[u32; 256], texture: &Texture, u: f64, v: f64) -> u32 {
-	let wrap = |wrap: Wrap, position: f64| {
-		#[allow(clippy::cast_possible_truncation, reason = "small test values")]
-		let coord = (position + BIAS).floor() as i32;
-		match wrap {
-			Wrap::Repeat(mask) => coord.rem_euclid(mask.cast_signed() + 1).cast_unsigned(),
-			Wrap::Clamp(max) => coord.clamp(0, max).cast_unsigned(),
+	let wrap = |wrap: Wrap, coord: i32| match wrap {
+		Wrap::Repeat(mask) => coord.rem_euclid(mask.cast_signed() + 1).cast_unsigned(),
+		Wrap::Clamp(max) => coord.clamp(0, max).cast_unsigned(),
+		Wrap::RegionClamp(low, high) => {
+			if coord < low && low <= high {
+				low.cast_unsigned()
+			} else {
+				coord.max(low).min(high).cast_unsigned()
+			}
+		}
+		Wrap::RegionRepeat(mask, set) => (coord.cast_unsigned() & mask) | set,
+	};
+	let fetch = |x: i32, y: i32| {
+		let raw = texture
+			.buffer
+			.read(memory, wrap(texture.wrap_u, x), wrap(texture.wrap_v, y));
+		match texture.buffer.psm {
+			PixelFormat::Psmct32 => raw,
+			PixelFormat::Psmct24 => expand_alpha(raw, texture.texa),
+			PixelFormat::Psmct16 => expand_alpha(expand16(raw), texture.texa),
+			_ => palette[raw as usize],
 		}
 	};
-	let raw = texture
-		.buffer
-		.read(memory, wrap(texture.wrap_u, u), wrap(texture.wrap_v, v));
-	match texture.buffer.psm {
-		PixelFormat::Psmct32 => raw,
-		PixelFormat::Psmct24 => expand_alpha(raw, texture.texa),
-		PixelFormat::Psmct16 => expand_alpha(expand16(raw), texture.texa),
-		_ => palette[raw as usize],
+	#[allow(clippy::cast_possible_truncation, reason = "small test values")]
+	let floor = |position: f64| position.floor() as i32;
+	if !texture.bilinear {
+		return fetch(floor(u + BIAS), floor(v + BIAS));
 	}
+	let (fu, fv) = (
+		floor((u + BIAS) * 16.0 - 8.0),
+		floor((v + BIAS) * 16.0 - 8.0),
+	);
+	let (x, y) = (fu.div_euclid(16), fv.div_euclid(16));
+	let (right, down) = (fu.rem_euclid(16), fv.rem_euclid(16));
+	let corners = [
+		(fetch(x, y), (16 - right) * (16 - down)),
+		(fetch(x + 1, y), right * (16 - down)),
+		(fetch(x, y + 1), (16 - right) * down),
+		(fetch(x + 1, y + 1), right * down),
+	];
+	u32::from_le_bytes([0, 8, 16, 24].map(|shift| {
+		let sum: u32 = corners
+			.iter()
+			.map(|&(texel, weight)| ((texel >> shift) & 0xFF) * weight.cast_unsigned())
+			.sum();
+		(sum >> 8).to_le_bytes()[0]
+	}))
 }
 
 /// One pixel through the tests and writes of the `GS`, in the order of the hardware manual.

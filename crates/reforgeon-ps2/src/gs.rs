@@ -9,11 +9,10 @@
 //!   drawing registers into the state of the [`crate::raster`] pixel pipeline
 //! - Zero-dependency 32-bit top-down BGRA BMP scanout for live presentation in the native window.
 
-use crate::raster::{
-	self, AlphaFail, AlphaTest, Canvas, Depth, DepthFunc, Memory, State, Texture, Vertex, Wrap,
-	expand_alpha, expand16, pack16,
-};
+use crate::raster::{Vertex, expand16, pack16};
 use crate::vram::{Buffer, PixelFormat};
+
+mod draw;
 
 /// Size of PlayStation 2 Graphics Synthesizer embedded local VRAM (4 MiB).
 pub const GS_VRAM_SIZE: usize = 4 * 1024 * 1024;
@@ -85,6 +84,8 @@ pub struct GsState {
 	pub alpha_2: u64,
 	pub test_1: u64,
 	pub test_2: u64,
+	tex1_1: u64,
+	tex1_2: u64,
 	// Frame write options
 	pabe: u64,
 	fba_1: u64,
@@ -173,6 +174,8 @@ impl GsState {
 			alpha_2: 0,
 			test_1: 0,
 			test_2: 0,
+			tex1_1: 0,
+			tex1_2: 0,
 			pabe: 0,
 			fba_1: 0,
 			fba_2: 0,
@@ -393,6 +396,8 @@ impl GsState {
 			0x09 => self.clamp_2 = val,
 			0x0C => self.push_vertex(val, false, true),
 			0x0D => self.push_vertex(val, false, false),
+			0x14 => self.tex1_1 = val,
+			0x15 => self.tex1_2 = val,
 			0x16 => {
 				self.tex0_1 = (self.tex0_1 & !TEX2_FIELDS) | (val & TEX2_FIELDS);
 				self.load_clut(self.tex0_1);
@@ -577,166 +582,6 @@ impl GsState {
 
 	const fn active_context(&self) -> u8 {
 		((self.active_attrs() >> 9) & 1) as u8
-	}
-
-	/// Resolves the drawing registers of the active context into the state of the pixel pipeline.
-	/// `None` when nothing of the primitive can reach memory.
-	#[allow(
-		clippy::cast_possible_truncation,
-		clippy::cast_possible_wrap,
-		reason = "register fields of at most 14 bits"
-	)]
-	fn draw_state(&self) -> Option<State> {
-		let attrs = self.active_attrs();
-		let second = (attrs >> 9) & 1 != 0;
-		let pick = |one: u64, two: u64| if second { two } else { one };
-		let frame_reg = pick(self.frame_1, self.frame_2);
-		let scissor_reg = pick(self.scissor_1, self.scissor_2);
-		let test = pick(self.test_1, self.test_2);
-		let zbuf = pick(self.zbuf_1, self.zbuf_2);
-		let width = (((frame_reg >> 16) & 0x3F) as u32).max(1);
-		let frame = Buffer {
-			block: (frame_reg & 0x1FF) as u32 * 32,
-			width,
-			psm: PixelFormat::from_code(((frame_reg >> 24) & 0x3F) as u32),
-		};
-		let scissor = (
-			(scissor_reg & 0x7FF) as i32,
-			((scissor_reg >> 32) & 0x7FF) as i32,
-			((scissor_reg >> 16) & 0x7FF) as i32,
-			((scissor_reg >> 48) & 0x7FF) as i32,
-		);
-
-		// `ZTE = 0` neither tests nor writes depth.
-		let mut depth = None;
-		if (test >> 16) & 1 != 0 {
-			let func = match (test >> 17) & 0x03 {
-				0 => return None,
-				1 => DepthFunc::Always,
-				2 => DepthFunc::Gequal,
-				_ => DepthFunc::Greater,
-			};
-			let write = (zbuf >> 32) & 1 == 0;
-			if write || func != DepthFunc::Always {
-				depth = Some(Depth {
-					buffer: Buffer {
-						block: (zbuf & 0x1FF) as u32 * 32,
-						width,
-						psm: PixelFormat::from_code(0x30 | ((zbuf >> 24) & 0x0F) as u32),
-					},
-					func,
-					write,
-				});
-			}
-		}
-
-		let alpha_test = (test & 1 != 0 && (test >> 1) & 0x07 != 1).then_some(AlphaTest {
-			method: ((test >> 1) & 0x07) as u8,
-			reference: ((test >> 4) & 0xFF) as u8,
-			fail: match (test >> 12) & 0x03 {
-				0 => AlphaFail::Keep,
-				1 => AlphaFail::FrameOnly,
-				2 => AlphaFail::DepthOnly,
-				_ => AlphaFail::RgbOnly,
-			},
-		});
-
-		let texture = ((attrs >> 4) & 1 != 0).then(|| {
-			let tex0 = pick(self.tex0_1, self.tex0_2);
-			let clamp = pick(self.clamp_1, self.clamp_2);
-			let size_u = 1u32 << ((tex0 >> 26) & 0x0F).min(10);
-			let size_v = 1u32 << ((tex0 >> 30) & 0x0F).min(10);
-			let wrap = |mode: u64, size: u32| match mode & 3 {
-				1 => Wrap::Clamp(size as i32 - 1),
-				_ => Wrap::Repeat(size - 1),
-			};
-			Texture {
-				buffer: Buffer {
-					block: (tex0 & 0x3FFF) as u32,
-					width: (((tex0 >> 14) & 0x3F) as u32).max(1),
-					psm: PixelFormat::from_code(((tex0 >> 20) & 0x3F) as u32),
-				},
-				width: size_u,
-				height: size_v,
-				wrap_u: wrap(clamp, size_u),
-				wrap_v: wrap(clamp >> 2, size_v),
-				function: ((tex0 >> 35) & 0x03) as u8,
-				has_alpha: (tex0 >> 34) & 1 != 0,
-				texa: self.texa,
-			}
-		});
-
-		// A 24-bit buffer has no destination alpha to test.
-		let destination_alpha = ((test >> 14) & 1 != 0
-			&& !matches!(frame.psm, PixelFormat::Psmct24 | PixelFormat::Psmz24))
-		.then_some(if (test >> 15) & 1 != 0 {
-			0x8000_0000
-		} else {
-			0
-		});
-
-		Some(State {
-			frame,
-			scissor,
-			depth,
-			alpha_test,
-			blend: ((attrs >> 6) & 1 != 0).then(|| pick(self.alpha_1, self.alpha_2)),
-			per_pixel_blend: self.pabe & 1 != 0,
-			clamp_colour: self.colclamp & 1 != 0,
-			mask: (frame_reg >> 32) as u32,
-			alpha_bit: (pick(self.fba_1, self.fba_2) as u32 & 1) << 31,
-			destination_alpha,
-			dither: (self.dthe & 1 != 0 && raster::is_16_bit(frame.psm)).then_some(self.dimx),
-			texture,
-			gouraud: (attrs >> 3) & 1 != 0,
-			perspective: (attrs >> 8) & 1 == 0,
-		})
-	}
-
-	/// Fills the palette of an indexed texture from the CLUT buffer.
-	fn resolve_palette(&mut self, tex0: u64) {
-		let entries = match PixelFormat::from_code(((tex0 >> 20) & 0x3F) as u32) {
-			PixelFormat::Psmt8 | PixelFormat::Psmt8h => 256,
-			PixelFormat::Psmt4 | PixelFormat::Psmt4hl | PixelFormat::Psmt4hh => 16,
-			_ => return,
-		};
-		let narrow = PixelFormat::from_code(((tex0 >> 51) & 0x0F) as u32) != PixelFormat::Psmct32;
-		for index in 0..entries {
-			let colour = u32::from_le_bytes(self.clut_colour(tex0, index));
-			self.palette[index] = if narrow {
-				expand_alpha(colour, self.texa)
-			} else {
-				colour
-			};
-		}
-	}
-
-	/// Rasterises a point, a line or sprite, or a triangle, given by its one to three vertices.
-	fn draw(&mut self, vertices: &[Vertex]) {
-		self.primitives_drawn = self.primitives_drawn.saturating_add(1);
-		self.dirty = true;
-		let Some(state) = self.draw_state() else {
-			return;
-		};
-		let kind = self.prim & 0x07;
-		if state.texture.is_some() {
-			let second = (self.active_attrs() >> 9) & 1 != 0;
-			self.resolve_palette(if second { self.tex0_2 } else { self.tex0_1 });
-		}
-		let Ok(memory) = <&mut Memory>::try_from(self.vram.as_chunks_mut::<4>().0) else {
-			return;
-		};
-		let mut canvas = Canvas {
-			memory,
-			palette: &self.palette,
-		};
-		match *vertices {
-			[v] => raster::point(&mut canvas, &state, v),
-			[v0, v1] if kind == 6 => raster::sprite(&mut canvas, &state, v0, v1),
-			[v0, v1] => raster::line(&mut canvas, &state, v0, v1),
-			[v0, v1, v2] => raster::triangle(&mut canvas, &state, v0, v1, v2),
-			_ => {}
-		}
 	}
 
 	/// Reads a colour pixel `[r, g, b, a]` of `buffer` at `(px_x, px_y)`. A 24-bit pixel reads
@@ -1596,6 +1441,68 @@ mod tests {
 		gs.write_internal_reg(0x47, 1 << 14);
 		assert_eq!(draw_over(&mut gs, 0x7F00_0000, 2), 2);
 		assert_eq!(draw_over(&mut gs, 0x8000_0000, 2), 0x8000_0000);
+	}
+
+	/// The reds of pixels `0..count` of row 0 drawn from a ramp texture of 64 texels, mapping `u`
+	/// sixteenths at the first pixel onwards one texel per pixel.
+	fn ramp_row(clamp: u64, tex1: u64, u: u64, count: u32) -> Vec<u32> {
+		let mut gs = GsState::new(64, 64);
+		let ramp: Vec<u32> = (0..64).map(|n| n * 4).collect();
+		upload_ct32(&mut gs, 0x100, 64, &ramp);
+		gs.write_internal_reg(0x06, 0x100 | (1 << 14) | (6 << 26) | (1 << 35));
+		gs.write_internal_reg(0x08, clamp);
+		gs.write_internal_reg(0x14, tex1);
+		gs.write_internal_reg(0x00, 6 | (1 << 4) | (1 << 8));
+		gs.write_internal_reg(0x03, u);
+		gs.write_internal_reg(0x05, xyz2(0, 0, 0));
+		gs.write_internal_reg(0x03, u + (u64::from(count) << 4));
+		gs.write_internal_reg(0x05, xyz2(u64::from(count), 1, 0));
+		(0..count).map(|x| frame_word(&gs, x, 0) & 0xFF).collect()
+	}
+
+	#[test]
+	fn a_linear_filter_weighs_the_texel_centres_in_sixteenths() {
+		// `MMAG = 1`, `MMIN = 1`. Position 1.0 lies halfway between the centres of texels 0 and 1
+		// (reds 0 and 4), 1.75 a quarter of the way from texel 1 to texel 2 (4 and 8).
+		let linear = (1 << 5) | (1 << 6);
+		assert_eq!(ramp_row(0, linear, 16, 2), [2, 6]);
+		assert_eq!(ramp_row(0, linear, 28, 1), [5]);
+		assert_eq!(ramp_row(0, 0, 28, 1), [4], "nearest");
+	}
+
+	#[test]
+	fn different_filters_are_chosen_by_the_level_of_detail() {
+		// `LCM = 1`, `MMAG` linear, `MMIN` nearest: `K = -1` magnifies, `K = 1` minifies.
+		let magnify_linear = 1 | (1 << 5);
+		assert_eq!(ramp_row(0, magnify_linear | (0xFF0 << 32), 16, 1), [2]);
+		assert_eq!(ramp_row(0, magnify_linear | (0x010 << 32), 16, 1), [4]);
+	}
+
+	#[test]
+	fn region_clamp_limits_the_texel_to_minu_and_maxu() {
+		// `WMS = 2`, `MINU = 2`, `MAXU = 5`.
+		let clamp = 2 | (2 << 4) | (5 << 14);
+		assert_eq!(ramp_row(clamp, 0, 0, 8), [8, 8, 8, 12, 16, 20, 20, 20]);
+	}
+
+	#[test]
+	fn region_repeat_masks_the_texel_and_sets_the_fixed_bits() {
+		// `WMS = 3`, `UMSK = 3`, `UFIX = 8`: texel `(u & 3) | 8`.
+		let clamp = 3 | (3 << 4) | (8 << 14);
+		assert_eq!(ramp_row(clamp, 0, 0, 6), [32, 36, 40, 44, 32, 36]);
+	}
+
+	#[test]
+	fn highlight_adds_the_vertex_alpha_to_the_colour_and_to_the_alpha_of_highlight_one() {
+		let (texel, colour) = (0x2000_0040, 0x1080_8080);
+		assert_eq!(
+			crate::raster::texture_function(texel, colour, 2, true),
+			0x3010_1050
+		);
+		assert_eq!(
+			crate::raster::texture_function(texel, colour, 3, true),
+			0x2010_1050
+		);
 	}
 
 	#[test]

@@ -75,6 +75,10 @@ pub(crate) enum Wrap {
 	/// Size minus one of a power-of-two size.
 	Repeat(u32),
 	Clamp(i32),
+	/// `MINU` / `MAXU` as limits.
+	RegionClamp(i32, i32),
+	/// `MINU` as the mask of the bits that repeat and `MAXU` as the bits set over them.
+	RegionRepeat(u32, u32),
 }
 
 impl Wrap {
@@ -83,6 +87,9 @@ impl Wrap {
 		match self {
 			Self::Repeat(mask) => coord.cast_unsigned() & mask,
 			Self::Clamp(max) => coord.clamp(0, max).cast_unsigned(),
+			// The guest may put the lower limit above the upper one, which `clamp` rejects.
+			Self::RegionClamp(low, high) => coord.max(low).min(high).cast_unsigned(),
+			Self::RegionRepeat(mask, set) => (coord.cast_unsigned() & mask) | set,
 		}
 	}
 }
@@ -101,6 +108,8 @@ pub(crate) struct Texture {
 	pub(crate) has_alpha: bool,
 	/// `TEXA`.
 	pub(crate) texa: u64,
+	/// The filter `TEX1` selects: four texels around the position instead of the one under it.
+	pub(crate) bilinear: bool,
 }
 
 /// Everything about a primitive that does not change from pixel to pixel.
@@ -382,8 +391,39 @@ fn texel_position(coords: &TexCoords, texture: &Texture, x: i32) -> (f64, f64) {
 	}
 }
 
+/// The two columns or rows that a bilinear sample mixes and the weight of the second, in
+/// sixteenths. Texel centres sit half a texel from the integer positions.
+#[inline]
+fn filter_axis(wrap: Wrap, position: f64) -> (u32, u32, u32) {
+	let fixed = floor_i32((position + BIAS) * 16.0 - 8.0);
+	let low = fixed >> 4;
+	(
+		wrap.apply(low),
+		wrap.apply(low.wrapping_add(1)),
+		(fixed & 15).cast_unsigned(),
+	)
+}
+
+/// Mixes four texels with 4-bit weights, two channels per multiplication.
+#[inline]
+pub(crate) fn mix_texels(texels: [u32; 4], right: u32, down: u32) -> u32 {
+	let weights = [
+		(16 - right) * (16 - down),
+		right * (16 - down),
+		(16 - right) * down,
+		right * down,
+	];
+	// The weights add up to 256, so a channel stays below 16 bits.
+	let (mut even, mut odd) = (0, 0);
+	for (texel, weight) in texels.into_iter().zip(weights) {
+		even += (texel & 0x00FF_00FF) * weight;
+		odd += ((texel >> 8) & 0x00FF_00FF) * weight;
+	}
+	((even >> 8) & 0x00FF_00FF) | (odd & 0xFF00_FF00)
+}
+
 /// Fetches the texel of every live pixel of a chunk that starts at `x`.
-fn sample<T: Texel>(
+fn sample<T: Texel, const BILINEAR: bool>(
 	canvas: &Canvas<'_>,
 	texture: &Texture,
 	coords: &TexCoords,
@@ -391,13 +431,20 @@ fn sample<T: Texel>(
 	live: u64,
 	out: &mut [u32; CHUNK],
 ) {
-	// A sprite keeps its row of texels for the whole span.
-	let fixed_row = match *coords {
-		TexCoords::Affine { v, .. } if v.step == 0.0 => Some(
-			texture
+	let rows_at = |v: f64| -> (Row, Row, u32) {
+		if BILINEAR {
+			let (top, bottom, down) = filter_axis(texture.wrap_v, v);
+			(texture.buffer.row(top), texture.buffer.row(bottom), down)
+		} else {
+			let row = texture
 				.buffer
-				.row(texture.wrap_v.apply(floor_i32(v.base + BIAS))),
-		),
+				.row(texture.wrap_v.apply(floor_i32(v + BIAS)));
+			(row, row, 0)
+		}
+	};
+	// A sprite keeps its rows of texels for the whole span.
+	let fixed_rows = match *coords {
+		TexCoords::Affine { v, .. } if v.step == 0.0 => Some(rows_at(v.base)),
 		_ => None,
 	};
 	let mut remaining = live;
@@ -406,14 +453,23 @@ fn sample<T: Texel>(
 		remaining &= remaining - 1;
 		#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 		let (u, v) = texel_position(coords, texture, x + index as i32);
-		let row: Row = match fixed_row {
-			Some(row) => row,
-			None => texture
-				.buffer
-				.row(texture.wrap_v.apply(floor_i32(v + BIAS))),
+		let (top, bottom, down) = match fixed_rows {
+			Some(rows) => rows,
+			None => rows_at(v),
 		};
-		let column = texture.wrap_u.apply(floor_i32(u + BIAS));
-		out[index] = T::fetch(canvas, row.nibble(column), texture.texa);
+		let fetch = |row: Row, column: u32| T::fetch(canvas, row.nibble(column), texture.texa);
+		out[index] = if BILINEAR {
+			let (left, right, across) = filter_axis(texture.wrap_u, u);
+			let texels = [
+				fetch(top, left),
+				fetch(top, right),
+				fetch(bottom, left),
+				fetch(bottom, right),
+			];
+			mix_texels(texels, across, down)
+		} else {
+			fetch(top, texture.wrap_u.apply(floor_i32(u + BIAS)))
+		};
 	}
 }
 
@@ -433,12 +489,16 @@ pub(crate) fn texture_function(texel: u32, colour: u32, function: u8, has_alpha:
 		),
 		// Decal
 		1 => (tr, tg, tb, if has_alpha { ta } else { va }),
-		// Highlight and highlight 2
-		_ => (
+		// Highlight and highlight 2, which differ in the alpha of an `RGBA` texture
+		highlight => (
 			(modulate(tr, vr) + va).min(255),
 			(modulate(tg, vg) + va).min(255),
 			(modulate(tb, vb) + va).min(255),
-			if has_alpha { ta } else { va },
+			match (has_alpha, highlight) {
+				(false, _) => va,
+				(true, 2) => (ta + va).min(255),
+				(true, _) => ta,
+			},
 		),
 	};
 	red | (green << 8) | (blue << 16) | (alpha << 24)
@@ -668,6 +728,25 @@ fn span(canvas: &mut Canvas<'_>, state: &State, y: i32, x0: i32, x1: i32, attrs:
 	}
 }
 
+type Sampler = fn(&Canvas<'_>, &Texture, &TexCoords, i32, u64, &mut [u32; CHUNK]);
+
+/// The sampling loop of a texture format and filter.
+fn sampler<const BILINEAR: bool>(psm: PixelFormat) -> Sampler {
+	match psm {
+		PixelFormat::Psmct32 | PixelFormat::Psmz32 => sample::<Direct32, BILINEAR>,
+		PixelFormat::Psmct24 | PixelFormat::Psmz24 => sample::<Direct24, BILINEAR>,
+		PixelFormat::Psmct16
+		| PixelFormat::Psmct16s
+		| PixelFormat::Psmz16
+		| PixelFormat::Psmz16s => sample::<Direct16, BILINEAR>,
+		PixelFormat::Psmt8 => sample::<Index8, BILINEAR>,
+		PixelFormat::Psmt4 => sample::<Index4, BILINEAR>,
+		PixelFormat::Psmt8h => sample::<Index8H, BILINEAR>,
+		PixelFormat::Psmt4hl => sample::<Index4Hl, BILINEAR>,
+		PixelFormat::Psmt4hh => sample::<Index4Hh, BILINEAR>,
+	}
+}
+
 /// Colours, textures, alpha-tests and writes the live pixels of a chunk, and says where depth
 /// goes.
 fn shade(
@@ -702,18 +781,10 @@ fn shade(
 
 	if let Some(texture) = &state.texture {
 		let mut texels = [0; CHUNK];
-		let sampler = match texture.buffer.psm {
-			PixelFormat::Psmct32 | PixelFormat::Psmz32 => sample::<Direct32>,
-			PixelFormat::Psmct24 | PixelFormat::Psmz24 => sample::<Direct24>,
-			PixelFormat::Psmct16
-			| PixelFormat::Psmct16s
-			| PixelFormat::Psmz16
-			| PixelFormat::Psmz16s => sample::<Direct16>,
-			PixelFormat::Psmt8 => sample::<Index8>,
-			PixelFormat::Psmt4 => sample::<Index4>,
-			PixelFormat::Psmt8h => sample::<Index8H>,
-			PixelFormat::Psmt4hl => sample::<Index4Hl>,
-			PixelFormat::Psmt4hh => sample::<Index4Hh>,
+		let sampler = if texture.bilinear {
+			sampler::<true>(texture.buffer.psm)
+		} else {
+			sampler::<false>(texture.buffer.psm)
 		};
 		sampler(canvas, texture, &attrs.coords, x, live, &mut texels);
 		for (colour, texel) in colours.iter_mut().zip(texels).take(count) {
