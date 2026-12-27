@@ -1158,7 +1158,11 @@ impl EeState {
 
 	#[must_use]
 	pub fn read_u8(&self, addr: u32) -> u8 {
-		self.memory(addr, 1).map_or(0, |m| m[0])
+		match self.memory(addr, 1) {
+			Some(m) => m[0],
+			// A byte of a hardware register or of vector unit memory.
+			None => self.read_u32(addr & !3).to_le_bytes()[(addr & 3) as usize],
+		}
 	}
 
 	#[must_use]
@@ -1226,6 +1230,12 @@ impl EeState {
 	pub fn write_u8(&mut self, addr: u32, val: u8) {
 		if let Some(m) = self.memory_mut(addr, 1) {
 			m[0] = val;
+			return;
+		}
+		if vu_memory(addr).is_some() {
+			let mut word = self.read_u32(addr & !3).to_le_bytes();
+			word[(addr & 3) as usize] = val;
+			self.write_u32(addr & !3, u32::from_le_bytes(word));
 			return;
 		}
 		// Hardware registers have write-one-to-clear bits, so a byte cannot be merged blindly.
@@ -2914,6 +2924,23 @@ mod tests {
 		}
 		assert_eq!(ee.vu0.vi[2], 5);
 		assert_eq!(ee.gpr_u32(9), 4);
+	}
+
+	#[test]
+	fn bytes_of_vector_unit_memory_and_registers_are_reachable() {
+		let mut ee = EeState::new();
+		ee.write_u32(0x1100_4000, 0x4433_2211);
+		ee.write_u8(0x1100_4001, 0xAB);
+		ee.write_u16(0x1100_4002, 0xCDEF);
+		assert_eq!(ee.read_u32(0x1100_4000), 0xCDEF_AB11);
+		assert_eq!(ee.read_u8(0x1100_4003), 0xCD);
+		assert_eq!(ee.read_u16(0x1100_4000), 0xAB11);
+		ee.intc_stat = 0x0000_0204;
+		assert_eq!(
+			(ee.read_u8(0x1000_F000), ee.read_u8(0x1000_F001)),
+			(0x04, 0x02)
+		);
+		assert!(ee.gaps().is_empty(), "{}", ee.gaps());
 	}
 
 	#[test]
