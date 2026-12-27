@@ -54,6 +54,8 @@ pub struct EventState {
 	intc_due: u64,
 	/// DMA channels whose completion interrupt is still to be delivered.
 	pending_dmac: u32,
+	/// Pending channels whose `D_STAT` flag is not set yet.
+	unflagged_dmac: u32,
 	/// Cycle at which each pending channel completes.
 	dma_due: [u64; DMA_CHANNELS],
 	pub(crate) in_interrupt: bool,
@@ -84,6 +86,7 @@ impl EeState {
 		let Some(slot) = self.events.dma_due.get_mut(channel) else {
 			return;
 		};
+		self.events.unflagged_dmac |= 1 << channel;
 		// A completion already on its way keeps its time: programs that start transfers more
 		// often than the latency would otherwise never see one.
 		if self.events.pending_dmac & (1 << channel) == 0 {
@@ -121,6 +124,19 @@ impl EeState {
 		}
 	}
 
+	/// Sets the `D_STAT` flag of every transfer whose time has come, whether or not the
+	/// interrupt can be taken: programs poll the flags and branch on them with interrupts off.
+	fn flag_completed_dma(&mut self) {
+		for channel in 0..DMA_CHANNELS {
+			let bit = 1 << channel;
+			if self.events.unflagged_dmac & bit != 0 && self.events.dma_due[channel] <= self.cycles
+			{
+				self.events.unflagged_dmac &= !bit;
+				self.dmac.d_stat |= bit;
+			}
+		}
+	}
+
 	/// Advances every time-driven unit to the current cycle and delivers due interrupts.
 	pub(crate) fn process_events(&mut self) {
 		let handlers_run = self.events.handlers_run;
@@ -141,6 +157,7 @@ impl EeState {
 			self.gs.csr |= 0x0004; // HSINT
 		}
 
+		self.flag_completed_dma();
 		self.raise_vif_interrupts();
 
 		if self.gs.take_signal_irq() && self.kernel.gs_imr & (1 << 8) == 0 {
@@ -224,7 +241,7 @@ impl EeState {
 		if self.events.intc_due > self.cycles {
 			horizon = horizon.min(self.events.intc_due);
 		}
-		if self.interrupts_enabled()
+		if (self.interrupts_enabled() || self.events.unflagged_dmac != 0)
 			&& let Some(due) = self.events.next_dma_due()
 		{
 			horizon = horizon.min(due);

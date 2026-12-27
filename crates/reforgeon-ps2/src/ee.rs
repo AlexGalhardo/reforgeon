@@ -1371,11 +1371,14 @@ impl EeState {
 
 	/// Runs a DMA channel that `CHCR.STR` just started and schedules its completion.
 	fn kick_dma(&mut self, ch: usize) {
+		let flag = 1u32 << ch;
+		let flagged_before = self.dmac.d_stat & flag;
 		match ch {
 			0 => {
 				for qw in self.dmac.take_source(ch, &self.ram, &self.scratchpad) {
 					self.vif0.write_qword(qw, &mut self.vu0, &mut self.gs);
 				}
+				self.dmac.finish(ch);
 			}
 			8 | 9 => self
 				.dmac
@@ -1391,6 +1394,11 @@ impl EeState {
 					sif: &mut self.sif,
 				},
 			),
+		}
+		// The data has moved, but the completion flag appears when the transfer would end:
+		// programs clear it right after starting one.
+		if flagged_before == 0 {
+			self.dmac.d_stat &= !flag;
 		}
 		self.raise_dmac(ch);
 		if ch == 6 && self.sif.has_sif0_reply() {
@@ -3262,6 +3270,44 @@ mod tests {
 		assert_eq!(ee.kernel.intc_irqs_fired, 1);
 		assert_eq!(ee.read_u32(0x0020_0000), 0x8000_0000);
 		assert_eq!(ee.read_u32(0x1000_3C30), 0x1234);
+	}
+
+	#[test]
+	fn a_dma_flag_cleared_right_after_the_kick_appears_when_the_transfer_ends() {
+		let mut ee = EeState::new();
+		ee.cop0[12] &= !STATUS_EIE; // the wait runs with interrupts off
+		// lui t0, 0x1001; ori t1, zero, 0x101; sw t1, -0x7000(t0) (D1_CHCR: start);
+		// ori t1, zero, 2; sw t1, -0x1FF0(t0) (D_STAT: clear CIS1);
+		// sw t1, -0x1FE0(t0) (D_PCR: channel 1); loop: bc0f loop; nop; break
+		let program = [
+			0x3C08_1001,
+			0x3409_0101,
+			0xAD09_9000,
+			0x3409_0002,
+			0xAD09_E010,
+			0xAD09_E020,
+			0x4100_FFFF,
+			0x0000_0000,
+			0x0000_000D,
+		];
+		for (address, word) in (0x0010_0000..).step_by(4).zip(program) {
+			ee.write_u32(address, word);
+		}
+		ee.pc = 0x0010_0000;
+		let mut halted = false;
+		for _ in 0..4096 {
+			halted |= ee.step() == StepOutcome::Halt;
+			if halted {
+				break;
+			}
+		}
+		assert!(halted, "the flag never came, pc 0x{:08X}", ee.pc);
+		assert!(ee.cycles >= 512, "the flag came at once: {}", ee.cycles);
+		assert_eq!(ee.read_u32(0x1000_9000) & 0x100, 0, "STR is clear");
+
+		// The VIF0 channel completes too.
+		ee.write_u32(0x1000_8000, 0x101);
+		assert_eq!(ee.read_u32(0x1000_8000) & 0x100, 0);
 	}
 
 	#[test]
