@@ -44,6 +44,8 @@ pub(super) enum Wait {
 	Rpc(u32),
 	/// The disc read in progress (`sceCdSync`).
 	Disc,
+	/// The EE's answer to a bind or a call made with this client structure.
+	Reply(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

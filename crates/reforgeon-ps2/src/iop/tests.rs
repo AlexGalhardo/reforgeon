@@ -145,8 +145,10 @@ impl Machine {
 		self.sif.run_iop(self.cycle, &mut self.ram);
 	}
 
+	/// A word of EE memory.
 	fn word(&self, address: u32) -> u32 {
-		read_u32(&self.ram, address)
+		let at = address as usize;
+		u32::from_le_bytes(self.ram[at..at + 4].try_into().unwrap())
 	}
 
 	/// Sends an RPC packet the way `SifSetDma` does, with `data` going to `to` first.
@@ -461,6 +463,92 @@ fn a_command_of_the_ee_reaches_its_handler_which_answers() {
 	assert_eq!(machine.word(COMMAND_BUFFER), 20);
 	assert_eq!(machine.word(COMMAND_BUFFER + 8), 0x21);
 	assert_eq!(machine.word(COMMAND_BUFFER + 16), 42);
+}
+
+#[test]
+fn a_module_binds_and_calls_a_server_of_the_ee() {
+	const CLIENT_DATA: u32 = DATA + 0x40;
+	const BUFFER: u32 = DATA + 0x80;
+	let mut guest = Guest::new(&[("thbase", &[4, 6]), ("sifcmd", &[15, 16])]);
+	let thread = guest.prologue();
+	guest.address(A0, CLIENT_DATA);
+	guest.emit(&[lui(A1, 0x8000)]);
+	guest.call("sifcmd", 15, addu(A2, 0, 0));
+	guest.log(1);
+	// Call function 9 with four bytes, the reply landing after them.
+	guest.address(T0, BUFFER);
+	guest.emit(&[
+		addiu(T1, 0, 0x55),
+		sw(T1, T0, 0),
+		addiu(T1, 0, 4),
+		sw(T1, SP, 16),
+	]);
+	guest.emit(&[
+		addiu(T2, T0, 16),
+		sw(T2, SP, 20),
+		sw(T1, SP, 24),
+		sw(0, SP, 28),
+	]);
+	guest.emit(&[sw(0, SP, 32), addu(A3, T0, 0)]);
+	guest.address(A0, CLIENT_DATA);
+	guest.emit(&[addiu(A1, 0, 9)]);
+	guest.call("sifcmd", 16, addu(A2, 0, 0));
+	guest.log(2);
+	guest.epilogue(0);
+	let start = guest.prologue();
+	guest.spawn(thread, 30);
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	machine.load(&guest.build(start));
+	machine.run(5_000);
+	assert!(
+		machine.sif.deliver_sif0_reply(&mut machine.ram),
+		"bind sent"
+	);
+	assert_eq!(machine.word(COMMAND_BUFFER + 8), 0x8000_0009);
+	assert_eq!(machine.word(COMMAND_BUFFER + 32), 0x8000_0000);
+	let client = machine.word(COMMAND_BUFFER + 28);
+	assert_eq!(machine.log(), [0u32; 0], "blocked on the answer");
+
+	// The EE's kernel answers: server 0x0030_0000, argument buffer 0x0031_0000.
+	let rend = |machine: &mut Machine, command| {
+		let words = [
+			48,
+			0,
+			0x8000_0008,
+			0,
+			0,
+			0,
+			0,
+			client,
+			command,
+			0x0030_0000,
+			0x0031_0000,
+			0,
+			0,
+			0,
+		];
+		machine.request(words, &[], 0);
+		machine.run(5_000);
+	};
+	rend(&mut machine, 0x8000_0009);
+	assert_eq!(machine.log(), [1]);
+	assert!(
+		machine.sif.deliver_sif0_reply(&mut machine.ram),
+		"call sent"
+	);
+	assert_eq!(machine.word(COMMAND_BUFFER + 8), 0x8000_000A);
+	assert_eq!(machine.word(COMMAND_BUFFER + 32), 9);
+	assert_eq!(machine.word(COMMAND_BUFFER + 52), 0x0030_0000);
+	assert_eq!(
+		machine.word(0x0031_0000),
+		0x55,
+		"arguments at the server's buffer"
+	);
+	rend(&mut machine, 0x8000_000A);
+	assert_eq!(machine.log(), [1, 2]);
+	assert_eq!(machine.sif.iop.unimplemented(), []);
 }
 
 #[test]

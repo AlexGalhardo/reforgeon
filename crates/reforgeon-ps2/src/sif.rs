@@ -521,6 +521,8 @@ impl SifState {
 				self.iop.reset();
 			}
 			SIF_CMD_RDATA => self.handle_rdata(bytes, ram),
+			// The EE's answer to a module that called one of its services.
+			SIF_CMD_REND => self.iop.request_answered(bytes, &mut self.iop_ram),
 			SIF_CMD_BIND => self.handle_rpc_bind(bytes, ram),
 			SIF_CMD_CALL => self.handle_rpc_call(bytes, ram),
 			_ => {}

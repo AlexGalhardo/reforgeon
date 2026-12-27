@@ -1,7 +1,7 @@
 //! The IOP side of the `SIF`: DMA to the EE (`sifman`), command packets and RPC servers
 //! (`sifcmd`).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::intr::{Handler, Source};
 use super::thread::{KE_ERROR, State, Wait};
@@ -10,6 +10,17 @@ use super::{
 	write_u32,
 };
 
+/// `SifRpcClientData_t` offsets.
+const CD_BUFFER: u32 = 0x14;
+const CD_CANCEL_BUFFER: u32 = 0x18;
+const CD_END_FUNCTION: u32 = 0x1C;
+const CD_END_ARGUMENT: u32 = 0x20;
+const CD_SERVER: u32 = 0x24;
+const COMMAND_BIND: u32 = 0x8000_0009;
+const COMMAND_CALL: u32 = 0x8000_000A;
+/// Mode bit of a bind or call that returns at once.
+const NO_WAIT: u32 = 1;
+const MAX_CLIENTS: usize = 64;
 /// `SifRpcServerData_t` offsets.
 const SD_FUNCTION: u32 = 0x04;
 const SD_BUFFER: u32 = 0x08;
@@ -56,6 +67,9 @@ pub(super) struct Rpc {
 	registers: [u32; 32],
 	next_buffer: u32,
 	next_transfer: u32,
+	/// Client structures whose bind or call the EE has not answered.
+	waiting: BTreeSet<u32>,
+	next_request: u32,
 }
 
 impl Iop {
@@ -252,6 +266,111 @@ impl Iop {
 		});
 	}
 
+	/// Queues a request of the IOP for a server of the EE. `tail` follows the client address.
+	fn request(&mut self, command: u32, client: u32, tail: &[u32], data: Option<(u32, Vec<u8>)>) {
+		self.rpc.next_request = self.rpc.next_request.wrapping_add(1);
+		// Header, then `rec_id`, `pkt_addr`, `rpc_id` and `client`.
+		let mut words = vec![64, 0, command, 0, 0, 0, self.rpc.next_request, client];
+		words.extend_from_slice(tail);
+		words.resize(16, 0);
+		self.outbox.push(Outbound::Command {
+			packet: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+			data,
+		});
+		self.rpc.waiting.insert(client);
+	}
+
+	/// Returns at once or blocks until the EE answers, as `mode` asks.
+	fn await_reply(&mut self, client: u32, mode: u32) -> Call {
+		if mode & NO_WAIT != 0 || self.intr.in_handler() {
+			Call::Return(0)
+		} else {
+			self.block(Wait::Reply(client))
+		}
+	}
+
+	/// `sceSifBindRpc(client, sid, mode)`: the reply fills the client's server and buffers.
+	fn bind_server(&mut self, ram: &mut [u8], client: u32, sid: u32, mode: u32) -> Call {
+		if self.rpc.waiting.len() >= MAX_CLIENTS {
+			return Call::Return(KE_ERROR);
+		}
+		write_u32(ram, client.wrapping_add(CD_SERVER), 0);
+		write_u32(ram, client.wrapping_add(CD_END_FUNCTION), 0);
+		self.request(COMMAND_BIND, client, &[sid], None);
+		self.await_reply(client, mode)
+	}
+
+	/// `sceSifCallRpc(client, number, mode, send, send size, receive, receive size, function,
+	/// argument)`.
+	fn call_server(&mut self, env: &mut Env<'_>) -> Call {
+		let [
+			client,
+			number,
+			mode,
+			send,
+			size,
+			receive,
+			receive_size,
+			function,
+			argument,
+		] = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| self.argument(env.ram, i));
+		let server = read_u32(env.ram, client.wrapping_add(CD_SERVER));
+		if server == 0 || self.rpc.waiting.len() >= MAX_CLIENTS {
+			return Call::Return(KE_ERROR);
+		}
+		write_u32(env.ram, client.wrapping_add(CD_END_FUNCTION), function);
+		write_u32(env.ram, client.wrapping_add(CD_END_ARGUMENT), argument);
+		let from = (send as usize & 0x001F_FFFF).min(env.ram.len());
+		let to = from
+			.saturating_add(size.min(MAX_TRANSFER) as usize)
+			.min(env.ram.len());
+		let buffer = read_u32(env.ram, client.wrapping_add(CD_BUFFER));
+		let data = (to > from).then(|| (buffer, env.ram[from..to].to_vec()));
+		// `{number, send size, receive, receive size, notify, server}`
+		let tail = [number, size, receive, receive_size, 1, server];
+		self.request(COMMAND_CALL, client, &tail, data);
+		self.await_reply(client, mode)
+	}
+
+	/// The EE answered a request of the IOP (`SIF_CMD_REND` sent over `SIF1`).
+	pub(crate) fn request_answered(&mut self, packet: &[u8], ram: &mut [u8]) {
+		let word = |index: usize| {
+			packet
+				.get(index * 4..index * 4 + 4)
+				.and_then(|b| b.try_into().ok())
+				.map_or(0, u32::from_le_bytes)
+		};
+		let (client, command) = (word(7), word(8));
+		if !self.rpc.waiting.remove(&client) {
+			return;
+		}
+		self.stir();
+		if command == COMMAND_BIND {
+			write_u32(ram, client.wrapping_add(CD_SERVER), word(9));
+			write_u32(ram, client.wrapping_add(CD_BUFFER), word(10));
+			write_u32(ram, client.wrapping_add(CD_CANCEL_BUFFER), word(11));
+		} else {
+			let function = read_u32(ram, client.wrapping_add(CD_END_FUNCTION));
+			if function != 0 {
+				let argument = read_u32(ram, client.wrapping_add(CD_END_ARGUMENT));
+				let gp = self
+					.modules
+					.iter()
+					.find(|m| (m.base..m.base + m.size).contains(&(function & 0x001F_FFFF)))
+					.map_or(0, |m| m.gp);
+				self.intr.queue(Handler {
+					entry: function,
+					arguments: [argument, 0],
+					gp,
+					source: Source::Plain,
+				});
+			}
+		}
+		for (id, _) in self.threads.waiting(|w| w == Wait::Reply(client)) {
+			self.wake(id, 0);
+		}
+	}
+
 	/// Copies each `{source, destination, size, attribute}` descriptor to EE memory.
 	fn transfer(&mut self, descriptors: u32, count: u32, env: &mut Env<'_>) -> u32 {
 		for index in 0..count.min(32) {
@@ -337,6 +456,10 @@ impl Iop {
 		let value = match ordinal {
 			// Initialisation and the buffers the handler tables would live in.
 			4 | 5 | 8 | 9 | 14 => 0,
+			15 => return self.bind_server(env.ram, a[0], a[1], a[2]),
+			16 => return self.call_server(env),
+			// `sceSifCheckStatRpc`: whether the request is still being served.
+			18 => u32::from(self.rpc.waiting.contains(&a[0])),
 			6 => self.rpc.registers[(a[0] & 31) as usize],
 			7 => {
 				self.rpc.registers[(a[0] & 31) as usize] = a[1];

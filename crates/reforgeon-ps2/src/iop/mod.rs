@@ -180,6 +180,9 @@ struct Module {
 	id: i32,
 	name: String,
 	base: u32,
+	size: u32,
+	/// Global pointer of its code, for callbacks the kernel makes into it.
+	gp: u32,
 }
 
 /// An import stub answered in Rust.
@@ -487,6 +490,8 @@ impl Iop {
 			id,
 			name: name.clone(),
 			base,
+			size: image.size(),
+			gp: base.wrapping_add(image.gp),
 		});
 		for table in irx::import_tables(&bytes, base) {
 			for (address, ordinal) in table.stubs {
