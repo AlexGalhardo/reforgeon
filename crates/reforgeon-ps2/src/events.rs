@@ -187,7 +187,7 @@ impl EeState {
 		for alarm in &self.kernel.alarms {
 			horizon = horizon.min(alarm.due);
 		}
-		if self.cop0[12] & STATUS_EIE != 0
+		if self.interrupts_enabled()
 			&& let Some(due) = self.events.next_dma_due()
 		{
 			horizon = horizon.min(due);
@@ -309,7 +309,7 @@ impl EeState {
 			return;
 		}
 		self.fire_due_alarms();
-		if self.cop0[12] & STATUS_EIE == 0 {
+		if !self.interrupts_enabled() {
 			return;
 		}
 

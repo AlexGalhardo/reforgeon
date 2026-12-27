@@ -28,6 +28,11 @@ const MAX_SEMAPHORES: usize = 256;
 /// Handlers of each interrupt controller.
 const MAX_HANDLERS: usize = 128;
 
+/// The encoding of `ERET`.
+const ERET: u32 = 0x4200_0018;
+/// `Status.EXL` and `Status.ERL`: the CPU is handling an exception or an error.
+const STATUS_EXL: u32 = 1 << 1;
+const STATUS_ERL: u32 = 1 << 2;
 /// Return address of a thread's entry function: reaching it ends the thread.
 const EXIT_SENTINEL: u32 = 0x0000_0FF4;
 /// Cycles charged for reading a status register that only time changes, so that busy-wait loops
@@ -941,7 +946,6 @@ pub struct EeState {
 	/// Instructions actually executed; `cycles` also counts skipped waits.
 	pub executed_instructions: u64,
 	pub intc_stat: u32,
-	pub intc_mask: u32,
 	/// EE Hardware Timers T0..T3 (`COUNT`, `MODE`, `COMP`, `HOLD` at `0x1000_0000..=0x1000_1830`).
 	pub timer_count: [u32; 4],
 	pub timer_mode: [u32; 4],
@@ -993,7 +997,6 @@ impl EeState {
 			cycles: 0,
 			executed_instructions: 0,
 			intc_stat: 0,
-			intc_mask: 0,
 			timer_count: [0; 4],
 			timer_mode: [0; 4],
 			timer_comp: [0; 4],
@@ -1011,6 +1014,25 @@ impl EeState {
 		};
 		ee.set_gpr_u32(29, 0x01FF_FFF0); // default $sp near top of 32 MiB EE RAM
 		ee
+	}
+
+	/// Whether an interrupt may be taken: `IE` and `EIE` set, no exception or error level.
+	pub(crate) const fn interrupts_enabled(&self) -> bool {
+		let wanted = STATUS_IE | STATUS_EIE;
+		self.cop0[12] & (wanted | STATUS_EXL | STATUS_ERL) == wanted
+	}
+
+	/// `ERET`: resumes at `ErrorEPC` from the error level, at `EPC` otherwise, and leaves it.
+	/// It has no delay slot. Libraries also use it, after writing `ErrorEPC`, to leave a level
+	/// they set themselves.
+	fn return_from_exception(&mut self) -> u32 {
+		let (level, register) = if self.cop0[12] & STATUS_ERL != 0 {
+			(STATUS_ERL, 30)
+		} else {
+			(STATUS_EXL, 14)
+		};
+		self.cop0[12] &= !level;
+		self.cop0[register]
 	}
 
 	/// Counts a use of something that is not implemented.
@@ -1201,7 +1223,7 @@ impl EeState {
 		match phys {
 			// INTC_STAT / INTC_MASK (edge-triggered: set by events, cleared by write-1)
 			0x1000_F000 => self.intc_stat,
-			0x1000_F010 => self.intc_mask,
+			0x1000_F010 => self.kernel.intc_enabled_mask,
 			// GS_CSR: status bits, FIFO "empty", revision 0x1B and ID 0x55
 			0x1200_1000 => {
 				#[allow(clippy::cast_possible_truncation, reason = "CSR is a 32-bit view")]
@@ -1301,7 +1323,8 @@ impl EeState {
 			return;
 		}
 		if phys == 0x1000_F010 {
-			self.intc_mask ^= val;
+			// The same mask `EnableIntc` and `DisableIntc` change.
+			self.kernel.intc_enabled_mask ^= val;
 			return;
 		}
 		if (0x1200_0000..=0x1200_1080).contains(&phys) {
@@ -2010,6 +2033,10 @@ impl EeState {
 				StepOutcome::Continue
 			}
 			Instr::Cop0Op { raw } => {
+				if raw == ERET {
+					self.pc = self.return_from_exception();
+					return StepOutcome::Continue;
+				}
 				match raw & 0x3F {
 					0x38 => self.cop0[12] |= STATUS_EIE,  // EI
 					0x39 => self.cop0[12] &= !STATUS_EIE, // DI
@@ -2989,6 +3016,68 @@ mod tests {
 			};
 			assert_eq!(got, (lo, hi), "{word:08X} {a:08X} / {b:08X}");
 		}
+	}
+
+	#[test]
+	fn eret_leaves_the_error_level_first_and_skips_nothing_else() {
+		let mut ee = EeState::new();
+		ee.cop0[12] |= STATUS_ERL | STATUS_EXL;
+		ee.cop0[30] = 0x0010_0100; // ErrorEPC
+		ee.cop0[14] = 0x0010_0200; // EPC
+		ee.write_u32(0x0010_0000, ERET);
+		ee.write_u32(0x0010_0004, 0x2408_0001); // addiu t0, zero, 1: no delay slot
+		ee.write_u32(0x0010_0100, ERET);
+		ee.events.next_event = u64::MAX;
+		ee.pc = 0x0010_0000;
+		ee.step();
+		assert_eq!((ee.pc, ee.cop0[12] & STATUS_ERL), (0x0010_0100, 0));
+		assert_ne!(ee.cop0[12] & STATUS_EXL, 0);
+		assert!(!ee.interrupts_enabled());
+		ee.step();
+		assert_eq!((ee.pc, ee.cop0[12] & STATUS_EXL), (0x0010_0200, 0));
+		assert!(ee.interrupts_enabled());
+		assert_eq!(ee.gpr_u32(8), 0);
+	}
+
+	#[test]
+	fn a_poll_at_the_error_level_sees_the_vertical_blank_its_handler_would_take() {
+		let mut ee = EeState::new();
+		// The handler for VBLANK_S exists and its cause is enabled.
+		ee.kernel.intc_handlers.push(IntcHandler {
+			id: 1,
+			cause: 2,
+			func: 0x0011_0000,
+			arg: 0,
+			gp: 0,
+		});
+		ee.write_u32(0x1000_F010, 1 << 2);
+		assert_eq!(ee.read_u32(0x1000_F010), 1 << 2);
+		ee.cop0[12] |= STATUS_ERL;
+		// lui v1, 0x1000; ori v1, v1, 0xF000; loop: lw v0, 0(v1); andi v0, v0, 4;
+		// beq v0, zero, loop; nop; break
+		let program = [
+			0x3C03_1000,
+			0x3463_F000,
+			0x8C62_0000,
+			0x3042_0004,
+			0x1040_FFFD,
+			0,
+			0x0000_000D,
+		];
+		for (address, word) in (0x0010_0000..).step_by(4).zip(program) {
+			ee.write_u32(address, word);
+		}
+		ee.pc = 0x0010_0000;
+		while ee.gs.frames_presented < 2 {
+			if ee.step() == StepOutcome::Halt {
+				break;
+			}
+		}
+		assert_eq!(
+			ee.gs.frames_presented, 1,
+			"the poll ended at the first blank"
+		);
+		assert_eq!(ee.kernel.intc_irqs_fired, 0);
 	}
 
 	#[test]
