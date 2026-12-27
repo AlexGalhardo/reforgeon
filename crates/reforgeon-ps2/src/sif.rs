@@ -56,6 +56,8 @@ const SIF_CMD_REND: u32 = 0x8000_0008;
 const SIF_CMD_RDATA: u32 = 0x8000_000C;
 /// Lowest address the IOP heap service hands out, clear of the RPC receive buffers.
 const IOP_HEAP_START: u32 = 0x0008_0000;
+/// Longest `SifSetDma` descriptor honoured: all of IOP memory.
+const MAX_DESCRIPTOR: u32 = 2 * 1024 * 1024;
 /// Largest module file read from the disc.
 const MAX_MODULE: u64 = 2 * 1024 * 1024;
 /// Files the IOP's file manager can hold open at once.
@@ -310,7 +312,9 @@ impl SifState {
 			}
 			let src = read_le_u32(ram, phys);
 			let dst = read_le_u32(ram, phys + 4);
-			let size = read_le_u32(ram, phys + 8).min(256 * 1024);
+			// Nothing longer than IOP memory can arrive; titles send all their modules in one
+			// transfer of several hundred kilobytes.
+			let size = read_le_u32(ram, phys + 8).min(MAX_DESCRIPTOR);
 			let src_phys = (src & 0x01FF_FFFF) as usize;
 			let byte_len = size as usize;
 			if byte_len == 0 || src_phys >= ram.len() {
@@ -1563,6 +1567,20 @@ mod tests {
 		assert_eq!(&find_library_version(&ram), b"3100");
 		ram[200..216].copy_from_slice(b"PsIIlibkernl2800");
 		assert_eq!(&find_library_version(&ram), b"2800");
+	}
+
+	#[test]
+	fn a_large_transfer_reaches_iop_memory_whole() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+		ram[0x0010_0000..0x001A_0000].fill(0x5A);
+		for (offset, word) in [(0, 0x0010_0000), (4, 0x0008_0000), (8, 0x000A_0000)] {
+			write_ram_u32(&mut ram, 0x1000 + offset, word);
+		}
+		sif.execute_sif_set_dma(0x1000, 1, &mut ram);
+		assert_eq!(sif.iop_ram[0x0008_0000], 0x5A);
+		assert_eq!(sif.iop_ram[0x0011_FFFF], 0x5A, "the last byte of 640 KiB");
+		assert_eq!(sif.iop_ram[0x0012_0000], 0);
 	}
 
 	#[test]
