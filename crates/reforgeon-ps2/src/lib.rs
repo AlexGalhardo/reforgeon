@@ -22,6 +22,7 @@ mod idle;
 mod mmi;
 pub mod package;
 pub mod r5900;
+mod raster;
 pub mod recompiler;
 mod sched;
 pub mod sif;
