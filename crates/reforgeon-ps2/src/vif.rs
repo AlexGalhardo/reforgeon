@@ -7,9 +7,18 @@
 //! - `MSCAL` / `MSCALF` / `MSCNT` (invokes `Vu1State::run_microprogram` -> `XGKICK` -> `GsState`)
 //! - `DIRECT` / `DIRECTHL` (streams embedded GIF packets straight into `GsState`)
 //! - `UNPACK` (`S-32/16/8`, `V2-32/16/8`, `V3-32/16/8`, `V4-32/16/8/5` into 16 KiB VU1 DataMem).
+//! - `MSKPATH3` and the `VIFn_*` registers
+//!
+//! The same unit serves as VIF0, which feeds VU0 and has no double buffer and no GIF.
 
 use crate::gs::GsState;
 use crate::vu::Vu1State;
+
+/// `VIFn_STAT` bits.
+const STAT_WAITING: u32 = 1;
+const STAT_MRK: u32 = 1 << 6;
+const STAT_DBF: u32 = 1 << 7;
+const STAT_FDR: u32 = 1 << 23;
 
 /// Active multi-word VIF1 payload transfer.
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +84,16 @@ pub struct Vif1State {
 	pub direct_qwords: u64,
 	pub unpack_ops: u64,
 	pub mscal_ops: u64,
+	/// `VIF1_STAT.DBF`: which of the two buffers `TOPS` names.
+	dbf: bool,
+	/// `VIF1_STAT.FDR`: the FIFO runs from the GS to the EE.
+	reverse: bool,
+	/// `VIF1_STAT.MRK`: a `MARK` ran since the register was last written.
+	marked: bool,
+	/// `VIFn_ERR`.
+	err: u32,
+	/// This unit is VIF0.
+	is_vif0: bool,
 }
 
 impl Default for Vif1State {
@@ -104,7 +123,31 @@ impl Vif1State {
 			direct_qwords: 0,
 			unpack_ops: 0,
 			mscal_ops: 0,
+			dbf: false,
+			reverse: false,
+			marked: false,
+			err: 0,
+			is_vif0: false,
 		}
+	}
+
+	/// VIF0: VU0 has 4 KiB of each memory, and there is no `TOPS`, `DIRECT` or `MSKPATH3`.
+	#[must_use]
+	pub fn vif0() -> Self {
+		Self {
+			is_vif0: true,
+			..Self::new()
+		}
+	}
+
+	/// Address mask of VU data memory, in quadwords.
+	const fn data_mask(&self) -> u16 {
+		if self.is_vif0 { 0x00FF } else { 0x03FF }
+	}
+
+	/// Address mask of VU micro memory, in instructions.
+	const fn micro_mask(&self) -> u16 {
+		if self.is_vif0 { 0x01FF } else { 0x07FF }
 	}
 
 	/// Feeds one 128-bit quadword (4 × 32-bit VIFcode words) into VIF1.
@@ -116,11 +159,52 @@ impl Vif1State {
 		}
 	}
 
+	/// Feeds whole words of a DMA transfer. `DIRECT` payload goes to the GIF a quadword at a time.
+	pub(crate) fn write_words(&mut self, data: &[u8], vu1: &mut Vu1State, gs: &mut GsState) {
+		let mut words = data.as_chunks::<4>().0;
+		while let Some((&first, rest)) = words.split_first() {
+			if let VifTransfer::Direct {
+				rem_words,
+				buf,
+				fill: 0,
+			} = self.transfer
+				&& rem_words.min(words.len()) >= 4
+			{
+				let whole = rem_words.min(words.len()) / 4;
+				let (direct, after) = words.split_at(whole * 4);
+				for &qw in direct.as_flattened().as_chunks::<16>().0 {
+					gs.write_gif_path2(u128::from_le_bytes(qw));
+				}
+				self.direct_qwords = self.direct_qwords.saturating_add(whole as u64);
+				let rem_words = rem_words - whole * 4;
+				self.transfer = if rem_words == 0 {
+					VifTransfer::Idle
+				} else {
+					VifTransfer::Direct {
+						rem_words,
+						buf,
+						fill: 0,
+					}
+				};
+				words = after;
+				continue;
+			}
+			self.write_word(u32::from_le_bytes(first), vu1, gs);
+			words = rest;
+		}
+	}
+
 	/// Feeds one 32-bit word into the VIF1 FIFO.
 	#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
 	pub fn write_word(&mut self, word: u32, vu1: &mut Vu1State, gs: &mut GsState) {
 		match self.transfer {
-			VifTransfer::Idle => self.decode_vifcode(word, vu1, gs),
+			VifTransfer::Idle => {
+				// Any code but `NOP` and `MSKPATH3` gives an unmasked PATH3 time to finish.
+				if !matches!((word >> 24) & 0x7F, 0x00 | 0x06) {
+					gs.path3_sync();
+				}
+				self.decode_vifcode(word, vu1, gs);
+			}
 			VifTransfer::StMask => {
 				self.mask = word;
 				self.transfer = VifTransfer::Idle;
@@ -150,8 +234,8 @@ impl Vif1State {
 			} => {
 				let next_lo = if let Some(lo) = lo_word {
 					let instr = u64::from(lo) | (u64::from(word) << 32);
-					vu1.micro_mem[(addr as usize) & 0x07FF] = instr;
-					addr = addr.wrapping_add(1) & 0x07FF;
+					vu1.micro_mem[usize::from(addr & self.micro_mask())] = instr;
+					addr = addr.wrapping_add(1) & self.micro_mask();
 					None
 				} else {
 					Some(word)
@@ -223,13 +307,13 @@ impl Vif1State {
 			vu1.write_data_qw(unpack.addr, value);
 			unpack.writes_left -= 1;
 			unpack.cycle += 1;
-			unpack.addr = unpack.addr.wrapping_add(1) & 0x03FF;
+			unpack.addr = unpack.addr.wrapping_add(1) & self.data_mask();
 			if unpack.cycle >= wl {
 				unpack.cycle = 0;
 				if wl < cl {
 					#[allow(clippy::cast_possible_truncation, reason = "CL and WL are 8-bit")]
 					let skip = (cl - wl) as u16;
-					unpack.addr = unpack.addr.wrapping_add(skip) & 0x03FF;
+					unpack.addr = unpack.addr.wrapping_add(skip) & self.data_mask();
 				}
 			}
 		}
@@ -268,7 +352,9 @@ impl Vif1State {
 				3 => (previous >> (lane * 32)) as u32,
 				_ => {
 					let data = lanes.map_or(0, |l| l[lane]);
-					match self.mode {
+					// `STMOD` leaves the expanded colours of `V4-5` alone.
+					let mode = if unpack.vl == 3 { 0 } else { self.mode };
+					match mode {
 						1 => data.wrapping_add(self.row[lane]),
 						2 => {
 							self.row[lane] = data.wrapping_add(self.row[lane]);
@@ -300,41 +386,31 @@ impl Vif1State {
 				self.cycle_cl = (imm & 0xFF) as u8;
 				self.cycle_wl = ((imm >> 8) & 0xFF) as u8;
 			}
-			0x02 => self.offset = imm & 0x03FF,
-			0x03 => {
-				self.base = imm & 0x03FF;
+			// VIF1 only: VIF0 has neither a double buffer nor a GIF.
+			0x02 | 0x03 | 0x06 | 0x50 | 0x51 if self.is_vif0 => {}
+			0x02 => {
+				self.offset = imm & 0x03FF;
+				self.dbf = false;
 				self.tops = self.base;
 			}
-			0x04 => {
-				self.itop = imm & 0x03FF;
-				vu1.itop = self.itop;
-			}
+			0x03 => self.base = imm & 0x03FF,
+			0x04 => self.itop = imm & 0x03FF,
 			0x05 => self.mode = (imm & 0x03) as u8,
-			0x07 => self.mark = imm,
+			0x06 => gs.set_path3_vif_mask(imm & 0x8000 != 0),
+			0x07 => {
+				self.mark = imm;
+				self.marked = true;
+			}
+			// `FLUSHA` waits for PATH3 to be done, which the sync before every code covers.
 			0x14 | 0x15 => {
 				// MSCAL / MSCALF
-				self.mscal_ops = self.mscal_ops.saturating_add(1);
-				vu1.xtop = self.tops;
-				vu1.itop = self.itop;
-				self.tops = if self.tops == self.base {
-					self.base.wrapping_add(self.offset) & 0x03FF
-				} else {
-					self.base
-				};
-				vu1.run_microprogram(imm & 0x07FF, gs, 16_384);
+				let entry = imm & self.micro_mask();
+				self.start_microprogram(entry, vu1, gs);
 			}
 			0x17 => {
 				// MSCNT
-				self.mscal_ops = self.mscal_ops.saturating_add(1);
-				vu1.xtop = self.tops;
-				vu1.itop = self.itop;
-				self.tops = if self.tops == self.base {
-					self.base.wrapping_add(self.offset) & 0x03FF
-				} else {
-					self.base
-				};
 				let resume = vu1.pc;
-				vu1.run_microprogram(resume, gs, 16_384);
+				self.start_microprogram(resume, vu1, gs);
 			}
 			0x20 => self.transfer = VifTransfer::StMask,
 			0x30 => self.transfer = VifTransfer::StRow { idx: 0 },
@@ -343,7 +419,7 @@ impl Vif1State {
 				// MPG: load `num` (256 if 0) 64-bit instructions (2 × 32-bit words each)
 				let count = if num == 0 { 256 } else { num };
 				self.transfer = VifTransfer::Mpg {
-					addr: imm & 0x07FF,
+					addr: imm & self.micro_mask(),
 					rem_words: count * 2,
 					lo_word: None,
 				};
@@ -363,12 +439,9 @@ impl Vif1State {
 				let vn = (cmd >> 2) & 0x03;
 				let vl = cmd & 0x03;
 				let usn = ((imm >> 14) & 1) != 0;
-				let flg = ((imm >> 15) & 1) != 0;
-				let base_addr = if flg {
-					self.tops.wrapping_add(imm & 0x03FF) & 0x03FF
-				} else {
-					imm & 0x03FF
-				};
+				let flg = ((imm >> 15) & 1) != 0 && !self.is_vif0;
+				let offset = if flg { self.tops } else { 0 };
+				let base_addr = offset.wrapping_add(imm & 0x03FF) & self.data_mask();
 				let count = if num == 0 { 256 } else { num };
 				let (cl, wl) = self.write_cycle();
 				let elements = if wl <= cl {
@@ -392,6 +465,84 @@ impl Vif1State {
 			}
 			_ => {}
 		}
+	}
+
+	/// Hands `TOP` and `ITOP` to the VU, swaps the double buffer and runs from `entry`.
+	fn start_microprogram(&mut self, entry: u16, vu1: &mut Vu1State, gs: &mut GsState) {
+		self.mscal_ops = self.mscal_ops.saturating_add(1);
+		vu1.xtop = self.tops;
+		vu1.itop = self.itop;
+		self.dbf = !self.dbf;
+		let offset = if self.dbf { self.offset } else { 0 };
+		self.tops = self.base.wrapping_add(offset) & 0x03FF;
+		vu1.run_microprogram(entry, gs, 16_384);
+	}
+
+	/// The `VIFn` register at `offset` from the start of the unit's block. `None` for offsets
+	/// that are not answered here (`CODE` and the FIFO).
+	pub(crate) fn read_register(&self, offset: u32, vu: &Vu1State, gs: &GsState) -> Option<u32> {
+		let value = match offset {
+			0x00 => self.status(gs),
+			0x20 => self.err,
+			0x30 => u32::from(self.mark),
+			0x40 => u32::from(self.cycle_cl) | (u32::from(self.cycle_wl) << 8),
+			0x50 => u32::from(self.mode),
+			0x70 => self.mask,
+			// `ITOPS`, `BASE`, `OFST`, `TOPS`, `ITOP`, `TOP`
+			0x90 => u32::from(self.itop),
+			0xA0 => u32::from(self.base),
+			0xB0 => u32::from(self.offset),
+			0xC0 => u32::from(self.tops),
+			0xD0 => u32::from(vu.itop),
+			0xE0 => u32::from(vu.xtop),
+			0x100..=0x130 => self.row[(offset as usize >> 4) & 3],
+			0x140..=0x170 => self.col[((offset - 0x140) as usize >> 4) & 3],
+			0x60 => 0,
+			_ => return None,
+		};
+		Some(value)
+	}
+
+	fn status(&self, gs: &GsState) -> u32 {
+		let waiting = !matches!(self.transfer, VifTransfer::Idle);
+		let mut status = u32::from(waiting) * STAT_WAITING;
+		status |= u32::from(self.marked) * STAT_MRK;
+		status |= u32::from(self.dbf) * STAT_DBF;
+		if self.reverse {
+			// `FQC`: quadwords of a readback that the FIFO holds.
+			#[expect(clippy::cast_possible_truncation, reason = "at most 16")]
+			let queued = gs.download_quadwords().min(16) as u32;
+			status |= STAT_FDR | (queued << 24);
+		}
+		status
+	}
+
+	/// A write to `STAT` (`FDR` only), `FBRST`, `ERR` or `MARK`.
+	pub(crate) fn write_register(&mut self, offset: u32, value: u32) {
+		match offset {
+			0x00 => self.reverse = !self.is_vif0 && value & STAT_FDR != 0,
+			// `FBRST.RST`. `FBK`, `STP` and `STC` act on a stall, which is not modelled.
+			0x10 if value & 1 != 0 => self.reset(),
+			0x20 => self.err = value & 0x07,
+			0x30 => {
+				#[expect(clippy::cast_possible_truncation, reason = "16-bit register")]
+				let mark = value as u16;
+				self.mark = mark;
+				self.marked = false;
+			}
+			_ => {}
+		}
+	}
+
+	/// `FBRST.RST`: the unit forgets the code in progress and its settings. The counters stay.
+	fn reset(&mut self) {
+		*self = Self {
+			is_vif0: self.is_vif0,
+			direct_qwords: self.direct_qwords,
+			unpack_ops: self.unpack_ops,
+			mscal_ops: self.mscal_ops,
+			..Self::new()
+		};
 	}
 }
 
@@ -527,5 +678,135 @@ mod tests {
 		assert_eq!(vif.mark, 0x1234);
 		assert_eq!(vu.data_mem[0], 1 | (2 << 32) | (3 << 64));
 		assert_eq!(vu.data_mem[1], 4 | (5 << 32) | (6 << 64));
+	}
+
+	fn feed(vif: &mut Vif1State, vu: &mut Vu1State, gs: &mut GsState, words: &[u32]) {
+		for &word in words {
+			vif.write_word(word, vu, gs);
+		}
+	}
+
+	#[test]
+	fn mscal_alternates_tops_between_the_two_buffers_and_latches_top_and_itop() {
+		let (mut vif, mut vu, mut gs) = (Vif1State::new(), Vu1State::new(), GsState::new(16, 16));
+		vu.micro_mem[0] = (0x4000_02FF << 32) | 0x8000_033C;
+		// BASE 0x100, OFFSET 0x80, ITOP 7: OFFSET selects the first buffer.
+		feed(
+			&mut vif,
+			&mut vu,
+			&mut gs,
+			&[0x0300_0100, 0x0200_0080, 0x0400_0007],
+		);
+		assert_eq!((vif.tops, vu.itop), (0x100, 0), "ITOP waits for MSCAL");
+		feed(&mut vif, &mut vu, &mut gs, &[0x1400_0000]);
+		assert_eq!((vu.xtop, vu.itop, vif.tops), (0x100, 7, 0x180));
+		feed(&mut vif, &mut vu, &mut gs, &[0x1400_0000]);
+		assert_eq!((vu.xtop, vif.tops), (0x180, 0x100));
+		// BASE alone leaves TOPS; OFFSET moves it to the new base.
+		feed(&mut vif, &mut vu, &mut gs, &[0x0300_0200]);
+		assert_eq!(vif.tops, 0x100);
+		feed(&mut vif, &mut vu, &mut gs, &[0x0200_0080]);
+		assert_eq!(vif.tops, 0x200);
+	}
+
+	#[test]
+	fn an_unpack_with_flg_writes_at_tops_on_vif1_and_wraps_at_256_quadwords_on_vif0() {
+		let (mut vu, mut gs) = (Vu1State::new(), GsState::new(16, 16));
+		let mut vif1 = Vif1State::new();
+		// BASE 0x40, OFFSET 0, then UNPACK S-32 num=1 addr=2 with FLG.
+		feed(
+			&mut vif1,
+			&mut vu,
+			&mut gs,
+			&[0x0300_0040, 0x0200_0000, 0x6001_8002, 9],
+		);
+		assert_eq!(vu.data_mem[0x42] & 0xFFFF_FFFF, 9);
+
+		let mut vif0 = Vif1State::vif0();
+		let mut vu0 = Vu1State::new();
+		// UNPACK S-32 num=2 addr=0xFF: the second write wraps to 0. FLG means nothing here.
+		feed(&mut vif0, &mut vu0, &mut gs, &[0x6002_80FF, 5, 6]);
+		assert_eq!((vu0.data_mem[0xFF] as u32, vu0.data_mem[0] as u32), (5, 6));
+	}
+
+	#[test]
+	fn stmod_offset_does_not_touch_v4_5_colours() {
+		let (mut vif, mut vu, mut gs) = (Vif1State::new(), Vu1State::new(), GsState::new(16, 16));
+		// STROW 0x100 in every field, STMOD offset, UNPACK V4-5 num=1.
+		feed(
+			&mut vif,
+			&mut vu,
+			&mut gs,
+			&[
+				0x3000_0000,
+				0x100,
+				0x100,
+				0x100,
+				0x100,
+				0x0500_0001,
+				0x6F01_0000,
+				1,
+			],
+		);
+		assert_eq!(vu.data_mem[0], 8);
+	}
+
+	#[test]
+	fn fbrst_reset_drops_a_half_fed_code_and_mark_reads_back() {
+		let (mut vif, mut vu, mut gs) = (Vif1State::new(), Vu1State::new(), GsState::new(16, 16));
+		// UNPACK V4-32 num=2 waits for eight words.
+		feed(&mut vif, &mut vu, &mut gs, &[0x6C02_0000, 1, 2]);
+		let stat = |vif: &Vif1State, vu: &Vu1State, gs: &GsState| vif.read_register(0, vu, gs);
+		assert_eq!(stat(&vif, &vu, &gs), Some(STAT_WAITING));
+		vif.write_register(0x10, 1);
+		assert_eq!(stat(&vif, &vu, &gs), Some(0));
+		feed(&mut vif, &mut vu, &mut gs, &[0x0700_1234]);
+		assert_eq!(stat(&vif, &vu, &gs), Some(STAT_MRK));
+		assert_eq!(vif.read_register(0x30, &vu, &gs), Some(0x1234));
+		vif.write_register(0x30, 0);
+		assert_eq!(stat(&vif, &vu, &gs), Some(0), "writing MARK clears MRK");
+		assert_eq!(vif.unpack_ops, 1, "counters stay");
+	}
+
+	#[test]
+	fn mskpath3_holds_the_gif_channel_back_and_releases_it() {
+		let (mut vif, mut vu, mut gs) = (Vif1State::new(), Vu1State::new(), GsState::new(16, 16));
+		feed(&mut vif, &mut vu, &mut gs, &[0x0600_8000]);
+		let ad = |register: u128, value: u128| value | (register << 64);
+		let tag = 1u128 | (1 << 15) | (1 << 60) | (0x0E << 64);
+		let data: Vec<u8> = [tag, ad(0x42, 1), tag, ad(0x43, 2)]
+			.iter()
+			.flat_map(|qw| qw.to_le_bytes())
+			.collect();
+		assert_eq!(gs.feed_path3(&data), 4);
+		assert_eq!(gs.alpha_1, 0);
+		// Unmask and mask again: one packet goes through.
+		feed(
+			&mut vif,
+			&mut vu,
+			&mut gs,
+			&[0x0600_0000, 0x0000_0000, 0x0600_8000, 0x1100_0000],
+		);
+		assert_eq!((gs.alpha_1, gs.alpha_2), (1, 0));
+		// Unmask and flush: everything held goes.
+		feed(&mut vif, &mut vu, &mut gs, &[0x0600_0000, 0x1300_0000]);
+		assert_eq!(gs.alpha_2, 2);
+	}
+
+	#[test]
+	fn direct_payload_split_across_transfers_stays_whole() {
+		let (mut vif, mut vu, mut gs) = (Vif1State::new(), Vu1State::new(), GsState::new(16, 16));
+		let tag = 1u128 | (1 << 15) | (1 << 60) | (0x0E << 64);
+		let value = 7u128 | (0x42 << 64);
+		let mut stream = vec![0u8; 12];
+		stream.extend(0x5000_0002u32.to_le_bytes());
+		stream.extend(tag.to_le_bytes());
+		stream.extend(value.to_le_bytes());
+		stream.extend(0x0700_0001u32.to_le_bytes());
+		// The pieces end in the middle of the payload quadwords.
+		for piece in [&stream[..24], &stream[24..40], &stream[40..]] {
+			vif.write_words(piece, &mut vu, &mut gs);
+		}
+		assert_eq!((gs.alpha_1, vif.direct_qwords, vif.mark), (7, 2, 1));
 	}
 }
