@@ -35,9 +35,6 @@ const STATUS_EXL: u32 = 1 << 1;
 const STATUS_ERL: u32 = 1 << 2;
 /// Return address of a thread's entry function: reaching it ends the thread.
 const EXIT_SENTINEL: u32 = 0x0000_0FF4;
-/// Cycles charged for reading a status register that only time changes, so that busy-wait loops
-/// reach the next event without emulating millions of polls.
-const POLL_SKIP_CYCLES: u64 = 256;
 
 /// Offset into main RAM for the cached, uncached, accelerated and kernel segment mirrors.
 #[inline]
@@ -1725,9 +1722,6 @@ impl EeState {
 			Instr::Lw { rt, rs, offset } => {
 				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
 				self.set_gpr_u32(rt, self.read_u32(addr));
-				if matches!(addr & 0x1FFF_FFFF, 0x1000_F000 | 0x1200_1000) {
-					self.cycles += POLL_SKIP_CYCLES;
-				}
 				self.pc = next_pc;
 				StepOutcome::Continue
 			}
@@ -1740,9 +1734,6 @@ impl EeState {
 			Instr::Ld { rt, rs, offset } => {
 				let addr = self.gpr_u32(rs).wrapping_add(i32::from(offset) as u32);
 				self.set_gpr_u64(rt, self.read_u64(addr));
-				if addr & 0x1FFF_FFFF == 0x1200_1000 {
-					self.cycles += POLL_SKIP_CYCLES;
-				}
 				self.pc = next_pc;
 				StepOutcome::Continue
 			}

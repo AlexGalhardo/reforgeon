@@ -470,6 +470,49 @@ mod tests {
 		assert!(skipped <= plain);
 	}
 
+	/// `DI`, clear `VBLANK_S`, `EI`, then poll it while a handler for it is installed: the
+	/// pattern only ends because the bit can be read before the interrupt is taken.
+	#[test]
+	fn a_poll_for_a_cause_that_has_a_handler_reads_it_before_the_interrupt() {
+		let build = || {
+			let mut ee = EeState::new();
+			load(
+				&mut ee,
+				CODE,
+				&[
+					0x4200_0039, // di
+					0x3C03_1000, // lui v1, 0x1000
+					0x3463_F000, // ori v1, v1, 0xF000
+					0x2404_0004, // addiu a0, zero, 4
+					0xAC64_0000, // sw a0, 0(v1)
+					0x4200_0038, // ei
+					0x8C62_0000, // loop: lw v0, 0(v1)
+					0x3042_0004, // andi v0, v0, 4
+					0x0000_0000, // nop
+					0x0000_0000, // nop
+					0x1040_FFFB, // beq v0, zero, loop
+					0x0000_0000, // nop
+					0x0000_000D, // break
+				],
+			);
+			load(&mut ee, HANDLER, &[0x03E0_0008, 0]); // jr ra; nop
+			on_vblank(&mut ee);
+			ee.pc = CODE;
+			ee
+		};
+		compare(build, 2);
+		let mut ee = build();
+		while ee.step() != StepOutcome::Halt {
+			assert!(ee.gs.frames_presented < 2, "the poll missed the blank");
+		}
+		assert_eq!(ee.gs.frames_presented, 1);
+		ee.ram[0x0010_0030..0x0010_0034].copy_from_slice(&0u32.to_le_bytes());
+		for _ in 0..64 {
+			ee.step();
+		}
+		assert_eq!(ee.kernel.intc_irqs_fired, 1, "the handler still runs");
+	}
+
 	#[test]
 	fn loops_that_do_work_or_watch_a_timer_run_every_instruction() {
 		// A countdown, a store and a poll of `T0_COUNT`, each followed by `break`.

@@ -22,8 +22,14 @@ const HBLANK_CYCLES: u64 = 18_743;
 /// Longest stretch of instructions between two event checks.
 const EVENT_QUANTUM: u64 = 256;
 const DMA_CHANNELS: usize = 10;
+/// `INTC` causes raised by the vertical blank: `GS`, `VBLANK_S` and `VBLANK_E`.
+const VBLANK_CAUSES: u32 = 0b1101;
 /// Delay between a DMA kick and its completion interrupt.
 const DMA_IRQ_LATENCY: u64 = 512;
+/// Cycles between a vertical blank cause appearing in `INTC_STAT` and the CPU taking its
+/// interrupt. Programs that clear a cause and poll for it with a handler installed rely on
+/// reading it in between.
+const INTC_LATENCY: u64 = 16;
 /// Instruction budget of one interrupt handler; a handler that exceeds it is abandoned.
 const HANDLER_STEP_LIMIT: u64 = 2_000_000;
 /// Return address that marks the end of an interrupt handler.
@@ -44,6 +50,8 @@ pub struct EventState {
 	timer_clock: u64,
 	timer_remainder: [u64; 4],
 	hblank_seen: u64,
+	/// Cycle before which a vertical blank cause is visible but not yet taken.
+	intc_due: u64,
 	/// DMA channels whose completion interrupt is still to be delivered.
 	pending_dmac: u32,
 	/// Cycle at which each pending channel completes.
@@ -88,8 +96,10 @@ impl EeState {
 	/// Forces a complete vertical blank now: start, handlers, end, handlers.
 	pub fn tick_vsync(&mut self) {
 		self.begin_vblank();
+		self.events.intc_due = self.cycles;
 		self.dispatch_interrupts();
 		self.end_vblank();
+		self.events.intc_due = self.cycles;
 		self.dispatch_interrupts();
 	}
 
@@ -146,6 +156,9 @@ impl EeState {
 		if let Some(due) = self.events.next_dma_due() {
 			next = next.min(due);
 		}
+		if self.events.intc_due > cycle {
+			next = next.min(self.events.intc_due);
+		}
 		next.max(cycle.saturating_add(1))
 	}
 
@@ -187,6 +200,9 @@ impl EeState {
 		for alarm in &self.kernel.alarms {
 			horizon = horizon.min(alarm.due);
 		}
+		if self.events.intc_due > self.cycles {
+			horizon = horizon.min(self.events.intc_due);
+		}
 		if self.interrupts_enabled()
 			&& let Some(due) = self.events.next_dma_due()
 		{
@@ -212,6 +228,7 @@ impl EeState {
 
 	fn begin_vblank(&mut self) {
 		self.events.in_vblank = true;
+		self.events.intc_due = self.cycles.saturating_add(INTC_LATENCY);
 		self.intc_stat |= 1 << 2; // VBLANK_S
 		self.gs.csr = (self.gs.csr | 0x0008) ^ 0x2000; // VSINT, FIELD
 		if self.kernel.gs_imr & (1 << 11) == 0 {
@@ -232,6 +249,7 @@ impl EeState {
 
 	fn end_vblank(&mut self) {
 		self.events.in_vblank = false;
+		self.events.intc_due = self.cycles.saturating_add(INTC_LATENCY);
 		self.intc_stat |= 1 << 3; // VBLANK_E
 		let frame = self.frame_cycles();
 		self.events.frame_start += frame;
@@ -327,7 +345,13 @@ impl EeState {
 			}
 		}
 
-		let ready = self.intc_stat & self.kernel.intc_enabled_mask;
+		// Causes of the vertical blank that just started or ended are not taken yet.
+		let held = if self.cycles < self.events.intc_due {
+			VBLANK_CAUSES
+		} else {
+			0
+		};
+		let ready = self.intc_stat & self.kernel.intc_enabled_mask & !held;
 		if ready != 0 {
 			for cause in 0..16u32 {
 				if ready & (1 << cause) == 0 {
