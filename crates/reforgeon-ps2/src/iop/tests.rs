@@ -24,6 +24,8 @@ const RECEIVE: u32 = 0x0014_0000;
 const SEND: u32 = 0x0015_0000;
 const PACKET: u32 = 0x0016_0000;
 const DESCRIPTORS: u32 = 0x0017_0000;
+/// IOP address the arguments of the load request go to.
+const ARGUMENTS: u32 = 0x0001_0800;
 
 /// A module under construction: its imports, then its functions, `start` last.
 struct Guest {
@@ -195,7 +197,7 @@ impl Machine {
 		let at = STAGE as usize;
 		self.sif.iop_ram[at..at + module.len()].copy_from_slice(module);
 		write_u32(&mut self.ram, RECEIVE, 0xAAAA_AAAA);
-		self.call(SID_LOADFILE, 6, &[STAGE, 0], 0x0001_1000);
+		self.call(SID_LOADFILE, 6, &[STAGE, 0], ARGUMENTS);
 		for _ in 0..100 {
 			self.run(1000);
 			if self.sif.has_sif0_reply() {
@@ -278,6 +280,9 @@ fn a_server_registered_by_a_module_answers_the_ee() {
 	assert_eq!(buffer, machine.module_base() + DATA + 0x400);
 	assert_eq!(machine.word(CLIENT + 0x24), server);
 
+	// The EE writes every packet to the IOP's command buffer; no module may live there.
+	let base = machine.module_base();
+	let code = machine.sif.iop_ram[base as usize..][..0x100].to_vec();
 	for (number, argument) in [(3, 100), (5, 200)] {
 		machine.call(server, number, &[argument], buffer);
 		assert!(!machine.sif.has_sif0_reply(), "the module has not run yet");
@@ -287,6 +292,7 @@ fn a_server_registered_by_a_module_answers_the_ee() {
 		assert_eq!(machine.word(COMMAND_BUFFER + 36), server);
 		assert!(!machine.sif.has_sif0_reply());
 	}
+	assert_eq!(machine.sif.iop_ram[base as usize..][..0x100], code);
 	assert_eq!(machine.sif.iop.unimplemented(), []);
 }
 
@@ -296,7 +302,7 @@ fn a_bind_before_the_module_registers_asks_again() {
 	let module = server_module();
 	let at = STAGE as usize;
 	machine.sif.iop_ram[at..at + module.len()].copy_from_slice(&module);
-	machine.call(SID_LOADFILE, 6, &[STAGE, 0], 0x0001_1000);
+	machine.call(SID_LOADFILE, 6, &[STAGE, 0], ARGUMENTS);
 	let (server, _) = machine.bind(SID);
 	assert_eq!(server, 0);
 	// Services answered in Rust never wait for a module.
@@ -586,7 +592,7 @@ fn a_module_loaded_long_after_boot_still_gets_its_start_time() {
 	let module = guest.build(start);
 	let at = STAGE as usize;
 	machine.sif.iop_ram[at..at + module.len()].copy_from_slice(&module);
-	machine.call(SID_LOADFILE, 6, &[STAGE, 0], 0x0001_1000);
+	machine.call(SID_LOADFILE, 6, &[STAGE, 0], ARGUMENTS);
 	machine.run(1_000);
 	assert!(!machine.sif.has_sif0_reply(), "still starting");
 	machine.run(50_000);

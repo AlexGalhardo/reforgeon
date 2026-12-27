@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 /// Allocation granularity of the real `sysmem`.
 const UNIT: u32 = 0x100;
 const END: u32 = 0x0020_0000;
-/// The kernel's own memory, below anything handed out.
-const KERNEL_END: u32 = 0x0001_0000;
+/// The kernel's own memory, below anything handed out. It ends past the buffer at `0x10000`
+/// that the EE is told to send its command packets to.
+const KERNEL_END: u32 = 0x0001_1000;
 /// Receive buffers the RPC services answered in Rust advertise to the other processor.
 const RESERVED: (u32, u32) = (0x0004_0000, 0x0008_0000);
 
