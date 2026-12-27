@@ -13,6 +13,7 @@
 //!
 //! Channels 3, 4, 5 and 7 move nothing here and complete at once.
 
+use crate::ee::EeState;
 use crate::gs::GsState;
 use crate::sif::SifState;
 use crate::vif::Vif1State;
@@ -411,35 +412,20 @@ impl DmacState {
 		ended
 	}
 
-	/// Consumes the source chain of `ch` and returns its quadwords, the stream of a VIF packed
-	/// word by word and padded only at its end with `NOP`.
-	pub(crate) fn take_source(&mut self, ch: usize, ram: &[u8], scratchpad: &[u8]) -> Vec<u128> {
-		if ch >= self.channels.len() {
-			return Vec::new();
+	/// Runs channel 0, whose unit is VU0, and tells whether it ended.
+	pub(crate) fn run_vif0(
+		&mut self,
+		ram: &[u8],
+		scratchpad: &[u8],
+		vif0: &mut Vif1State,
+		vu0: &mut Vu1State,
+		gs: &mut GsState,
+	) -> bool {
+		let ended = self.walk_source(0, ram, scratchpad, |chunk| feed_vif(&chunk, vif0, vu0, gs));
+		if ended {
+			self.finish(0);
 		}
-		let mut words: Vec<u32> = Vec::new();
-		self.walk_source(ch, ram, scratchpad, |chunk| match chunk {
-			Chunk::Tag(tag) => {
-				#[expect(clippy::cast_possible_truncation, reason = "one word of the tag")]
-				words.extend([(tag >> 64) as u32, (tag >> 96) as u32]);
-				0
-			}
-			Chunk::Data(data) => {
-				let (lanes, _) = data.as_chunks::<4>();
-				words.extend(lanes.iter().map(|&bytes| u32::from_le_bytes(bytes)));
-				data.len() / 16
-			}
-		});
-		self.finish(ch);
-		words
-			.chunks(4)
-			.map(|chunk| {
-				chunk
-					.iter()
-					.rev()
-					.fold(0u128, |qw, &word| (qw << 32) | u128::from(word))
-			})
-			.collect()
+		ended
 	}
 
 	/// Moves a GS readback from the VIF1 FIFO to memory (channel 1 in the reverse direction).
@@ -728,6 +714,132 @@ impl DmacState {
 	}
 }
 
+/// The DMA, VIF and GIF side of the EE's address space. It lives here so that the channels, their
+/// peripherals and the registers that gate them stay together.
+impl EeState {
+	/// Runs channel `ch` as far as it can. `false` leaves it started, to go on when what it
+	/// waits for comes.
+	pub(crate) fn run_dma_channel(&mut self, ch: usize) -> bool {
+		let ended = !self.dmac.suspended()
+			&& match ch {
+				0 => self.dmac.run_vif0(
+					&self.ram,
+					&self.scratchpad,
+					&mut self.vif0,
+					&mut self.vu0,
+					&mut self.gs,
+				),
+				1 if self.dmac.reads_vif1(ch) => {
+					self.dmac
+						.read_vif1_fifo(&mut self.ram, &mut self.scratchpad, &self.gs);
+					true
+				}
+				8 | 9 => {
+					self.dmac
+						.execute_spr(ch, &mut self.ram, &mut self.scratchpad);
+					true
+				}
+				_ => self.dmac.run_channel(
+					ch,
+					&mut DmaTargets {
+						ram: &mut self.ram,
+						scratchpad: &self.scratchpad,
+						vif1: &mut self.vif1,
+						vu1: &mut self.vu1,
+						gs: &mut self.gs,
+						sif: &mut self.sif,
+					},
+				),
+			};
+		self.dmac.set_waiting(ch, !ended);
+		if ch == 1 {
+			self.finish_released_path3();
+		}
+		ended
+	}
+
+	/// Goes on with the channels that wait, after something that may let them.
+	pub(crate) fn resume_dma(&mut self) {
+		for ch in 0..self.dmac.channels.len() {
+			if self.dmac.is_waiting(ch) {
+				self.kick_dma(ch);
+			}
+		}
+	}
+
+	/// Ends the GIF channel once VIF1 has let the data it held through `PATH3`.
+	fn finish_released_path3(&mut self) {
+		if self.dmac.is_waiting(2) && !self.gs.path3_pending() {
+			self.kick_dma(2);
+		}
+	}
+
+	/// Words stored to the FIFO of VIF0 (`unit` 0) or VIF1.
+	pub(crate) fn write_vif_fifo(&mut self, unit: usize, words: &[u8]) {
+		if unit == 0 {
+			self.vif0.write_words(words, &mut self.vu0, &mut self.gs);
+		} else {
+			self.vif1.write_words(words, &mut self.vu1, &mut self.gs);
+			self.finish_released_path3();
+		}
+	}
+
+	/// The GIF, VIF, global DMAC and readable GS registers that the other decoders do not cover.
+	pub(crate) fn read_video_register(&self, phys: u32) -> Option<u32> {
+		match phys {
+			0x1000_3000..0x1000_30B0 => Some(self.gs.read_gif_register(phys - 0x1000_3000)),
+			0x1000_3800..0x1000_3A00 => {
+				self.vif0
+					.read_register(phys - 0x1000_3800, &self.vu0, &self.gs)
+			}
+			0x1000_3C00..0x1000_3E00 => {
+				self.vif1
+					.read_register(phys - 0x1000_3C00, &self.vu1, &self.gs)
+			}
+			0x1000_E030..=0x1000_E060 | 0x1000_F520 => Some(self.dmac.read_u32(phys)),
+			// `SIGLBLID`, either half
+			#[expect(clippy::cast_possible_truncation, reason = "one half of the register")]
+			0x1200_1080 | 0x1200_1084 => Some((self.gs.signal_label_id() >> ((phys & 4) * 8)) as u32),
+			_ => None,
+		}
+	}
+
+	/// Writes a register of [`Self::read_video_register`], or one that lets a waiting channel go
+	/// on. `false` when `phys` is none of them.
+	pub(crate) fn write_video_register(&mut self, phys: u32, value: u32) -> bool {
+		match phys {
+			0x1000_3000..0x1000_30B0 => {
+				self.gs.write_gif_register(phys - 0x1000_3000, value);
+				self.finish_released_path3();
+			}
+			0x1000_3800..0x1000_3A00 => self.vif0.write_register(phys - 0x1000_3800, value),
+			0x1000_3C00..0x1000_3E00 => self.vif1.write_register(phys - 0x1000_3C00, value),
+			// `D_CTRL`, `D_SQWC` to `D_STADR` and `D_ENABLEW`
+			0x1000_E000 | 0x1000_E030..=0x1000_E060 | 0x1000_F590 => {
+				self.dmac.write_u32(phys, value);
+				self.resume_dma();
+			}
+			// `GS_IMR` written directly, not through the kernel call.
+			0x1200_1010 => self.kernel.gs_imr = u64::from(value),
+			_ => return false,
+		}
+		true
+	}
+
+	/// A byte stored to a DMA channel register, merged into it: libraries set `CHCR.TTE` and
+	/// `CHCR.STR` this way. `false` when `phys` is no such register.
+	pub(crate) fn write_dma_byte(&mut self, phys: u32, value: u8) -> bool {
+		let word = phys & !3;
+		if DmacState::decode_channel(word).is_none() {
+			return false;
+		}
+		let mut bytes = self.dmac.read_u32(word).to_le_bytes();
+		bytes[(phys & 3) as usize] = value;
+		self.write_u32(word, u32::from_le_bytes(bytes));
+		true
+	}
+}
+
 /// Up to `count` quadwords of memory from `address`, cut at the end of RAM or of the scratchpad.
 /// An address outside both reads as one quadword of zeros.
 fn contiguous<'a>(address: u32, count: usize, ram: &'a [u8], scratchpad: &'a [u8]) -> &'a [u8] {
@@ -878,27 +990,110 @@ mod tests {
 
 	#[test]
 	fn vif0_source_keeps_the_payload_adjacent_to_the_tag_words() {
-		let mut ram = vec![0u8; 2 * 1024 * 1024];
-		let spr = [0u8; 16 * 1024];
-		let mut dmac = DmacState::new();
-		let mut vif0 = Vif1State::new();
-		let mut vu0 = Vu1State::new();
-		let mut gs = GsState::new(16, 16);
-
+		let mut ee = EeState::new();
 		// END tag with QWC=1 whose upper half is `NOP`, `STMASK`; the data word is the mask.
-		let dma_tag = 1u128 | (7u128 << 28) | (0x2000_0000u128 << 96);
-		let base = 0x0010_0000usize;
-		ram[base..base + 16].copy_from_slice(&dma_tag.to_le_bytes());
-		ram[base + 16..base + 32].copy_from_slice(&0x1234_5678u128.to_le_bytes());
+		ee.write_u128(0x0010_0000, 1 | (7 << 28) | (0x2000_0000 << 96));
+		ee.write_u128(0x0010_0010, 0x1234_5678);
+		ee.write_u32(0x1000_8030, 0x0010_0000); // D0_TADR
+		// The library sets `TTE` with a byte store and then starts the chain.
+		ee.write_u8(0x1000_8000, 0x40);
+		let chcr = ee.read_u32(0x1000_8000);
+		ee.write_u32(0x1000_8000, chcr | 0x105);
 
-		dmac.write_u32(0x1000_8030, 0x0010_0000); // D0_TADR
-		assert_eq!(dmac.write_u32(0x1000_8000, 0x0000_0145), Some(0));
-		for qw in dmac.take_source(0, &ram, &spr) {
-			vif0.write_qword(qw, &mut vu0, &mut gs);
-		}
+		assert_eq!(ee.vif0.mask, 0x1234_5678);
+		assert_eq!(ee.read_u32(0x1000_8000) & 0x100, 0);
+	}
 
-		assert_eq!(vif0.mask, 0x1234_5678);
-		assert_eq!(dmac.read_u32(0x1000_8000) & 0x100, 0);
+	/// A `GIFtag` for one `A+D` register, with `EOP`.
+	const AD_TAG: u128 = 1 | (1 << 15) | (1 << 60) | (0x0E << 64);
+	/// `ALPHA_1 = 7` as an `A+D` quadword.
+	const ALPHA_SEVEN: u128 = 7 | (0x42 << 64);
+
+	/// An EE with a GIF chain at 1 MiB that writes `ALPHA_1`.
+	fn ee_with_gif_chain() -> EeState {
+		let mut ee = EeState::new();
+		ee.write_u128(0x0010_0000, 2 | (7 << 28));
+		ee.write_u128(0x0010_0010, AD_TAG);
+		ee.write_u128(0x0010_0020, ALPHA_SEVEN);
+		ee.write_u32(0x1000_A030, 0x0010_0000);
+		ee
+	}
+
+	#[test]
+	fn a_suspended_channel_starts_when_the_suspension_ends() {
+		let mut ee = ee_with_gif_chain();
+		assert_eq!(ee.read_u32(0x1000_F520), 0x1201);
+		ee.write_u32(0x1000_F590, 0x1_1201);
+		ee.write_u32(0x1000_A000, 0x105);
+		assert_eq!(ee.read_u32(0x1000_A000) & 0x100, 0x100);
+		assert_eq!(ee.gs.alpha_1, 0);
+		ee.write_u32(0x1000_F590, 0x1201);
+		assert_eq!(ee.read_u32(0x1000_A000) & 0x100, 0);
+		assert_eq!(ee.gs.alpha_1, 7);
+		assert_eq!(ee.read_u32(0x1000_E010) & 4, 4, "D_STAT.CIS2");
+	}
+
+	#[test]
+	fn the_gif_channel_stays_started_behind_mskpath3_until_vif1_unmasks_it() {
+		let mut ee = ee_with_gif_chain();
+		ee.write_u128(0x1000_5000, 0x0600_8000); // MSKPATH3 through the VIF1 FIFO
+		ee.write_u32(0x1000_A000, 0x105);
+		assert_eq!(ee.read_u32(0x1000_A000) & 0x100, 0x100);
+		assert_eq!(ee.read_u32(0x1000_3020) & 2, 2, "GIF_STAT.M3P");
+		assert_eq!(ee.gs.alpha_1, 0);
+		ee.write_u128(0x1000_5000, 0x0600_0000);
+		assert_eq!(ee.read_u32(0x1000_A000) & 0x100, 0);
+		assert_eq!(ee.gs.alpha_1, 7);
+	}
+
+	#[test]
+	fn vif_registers_are_reachable_from_the_ee() {
+		let mut ee = EeState::new();
+		ee.write_u128(0x1000_4000, 0x0700_0011);
+		ee.write_u128(0x1000_5000, 0x0700_0022);
+		assert_eq!(
+			(ee.read_u32(0x1000_3830), ee.read_u32(0x1000_3C30)),
+			(0x11, 0x22)
+		);
+		// A half fed code is dropped by `FBRST.RST`.
+		ee.write_u32(0x1000_5000, 0x2000_0000); // STMASK
+		ee.write_u32(0x1000_3C10, 1);
+		ee.write_u32(0x1000_5000, 0x0700_0033);
+		assert_eq!((ee.vif1.mark, ee.vif1.mask), (0x33, 0));
+	}
+
+	#[test]
+	fn the_vif1_fifo_gives_a_readback_to_loads() {
+		let mut ee = EeState::new();
+		ee.gs.write_internal_reg(0x50, 1 << 16);
+		ee.gs.write_internal_reg(0x52, 4 | (1 << 32));
+		ee.gs.vram[..4].copy_from_slice(&[1, 2, 3, 4]);
+		ee.gs.write_internal_reg(0x53, 1);
+		ee.write_u32(0x1000_3C00, 1 << 23); // VIF1_STAT.FDR
+		assert_eq!(ee.read_u32(0x1000_3C00) >> 24, 1, "FQC");
+		assert_eq!(ee.read_u128(0x1000_5000) & 0xFFFF_FFFF, 0x0403_0201);
+		assert_eq!(ee.read_u32(0x1000_3C00) >> 24, 0);
+	}
+
+	#[test]
+	fn a_gif_chain_in_the_memory_fifo_goes_on_when_from_spr_fills_it() {
+		const RING: u32 = 0x0020_0000;
+		let mut ee = EeState::new();
+		ee.write_u32(0x1000_E040, 0x0FF0); // D_RBSR: 4 KiB ring
+		ee.write_u32(0x1000_E050, RING); // D_RBOR
+		ee.write_u32(0x1000_E000, 1 | (3 << 2)); // D_CTRL: the GIF channel drains
+		ee.write_u32(0x1000_A030, RING);
+		ee.write_u32(0x1000_D010, RING);
+		ee.write_u32(0x1000_A000, 0x105);
+		assert_eq!(ee.read_u32(0x1000_A000) & 0x100, 0x100, "the ring is empty");
+
+		ee.write_u128(0x7000_0000, 2 | (7 << 28));
+		ee.write_u128(0x7000_0010, AD_TAG);
+		ee.write_u128(0x7000_0020, ALPHA_SEVEN);
+		ee.write_u32(0x1000_D020, 3);
+		ee.write_u32(0x1000_D000, 0x100);
+		assert_eq!(ee.read_u32(0x1000_A000) & 0x100, 0);
+		assert_eq!(ee.gs.alpha_1, 7);
 	}
 
 	const D2: u32 = 0x1000_A000;

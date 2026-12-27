@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use crate::dmac::{DmaTargets, DmacState};
+use crate::dmac::DmacState;
 use crate::elf::ElfImage;
 use crate::events::{EventState, STATUS_EIE, STATUS_IE};
 use crate::gaps::{Gap, Gaps};
@@ -1008,7 +1008,7 @@ impl EeState {
 			timer_hold: [0; 4],
 			kernel: KernelHle::new(),
 			dmac: DmacState::new(),
-			vif0: Vif1State::new(),
+			vif0: Vif1State::vif0(),
 			vif1: Vif1State::new(),
 			vu1: Vu1State::new(),
 			gs: GsState::default(),
@@ -1238,6 +1238,9 @@ impl EeState {
 			return value as u32;
 		}
 		let phys = addr & 0x1FFF_FFFF;
+		if let Some(value) = self.read_video_register(phys) {
+			return value;
+		}
 		if (0x1000_8000..=0x1000_E030).contains(&phys) {
 			return self.dmac.read_u32(phys);
 		}
@@ -1282,6 +1285,10 @@ impl EeState {
 	#[must_use]
 	pub fn read_u128(&self, addr: u32) -> u128 {
 		let aligned = addr & !0x0F;
+		// The VIF1 FIFO gives a GS readback out once.
+		if addr & 0x1FFF_FFF0 == 0x1000_5000 {
+			return self.gs.download_qword();
+		}
 		let lo = u128::from(self.read_u64(aligned));
 		let hi = u128::from(self.read_u64(aligned.wrapping_add(8)));
 		lo | (hi << 64)
@@ -1290,6 +1297,9 @@ impl EeState {
 	pub fn write_u8(&mut self, addr: u32, val: u8) {
 		if let Some(m) = self.memory_mut(addr, 1) {
 			m[0] = val;
+			return;
+		}
+		if self.write_dma_byte(addr & 0x1FFF_FFFF, val) {
 			return;
 		}
 		if vu_memory(addr).is_some() {
@@ -1331,7 +1341,7 @@ impl EeState {
 			return;
 		}
 		let phys = addr & 0x1FFF_FFFF;
-		if self.write_timer_mmio(phys, val) {
+		if self.write_timer_mmio(phys, val) || self.write_video_register(phys, val) {
 			return;
 		}
 		if (0x1000_8000..=0x1000_E030).contains(&phys) {
@@ -1340,13 +1350,9 @@ impl EeState {
 			}
 			return;
 		}
-		if phys == 0x1000_4000 {
-			self.vif0.write_word(val, &mut self.vu0, &mut self.gs);
-			return;
-		}
-		if phys == 0x1000_5000 {
-			// Direct VIF1 FIFO 32-bit word write
-			self.vif1.write_word(val, &mut self.vu1, &mut self.gs);
+		if phys == 0x1000_4000 || phys == 0x1000_5000 {
+			// Direct VIF0 or VIF1 FIFO 32-bit word write
+			self.write_vif_fifo(usize::from(phys == 0x1000_5000), &val.to_le_bytes());
 			return;
 		}
 		if (0x1000_F200..=0x1000_F260).contains(&phys) {
@@ -1369,31 +1375,14 @@ impl EeState {
 		self.note_unmapped(Gap::Write, addr);
 	}
 
-	/// Runs a DMA channel that `CHCR.STR` just started and schedules its completion.
-	fn kick_dma(&mut self, ch: usize) {
+	/// Runs a DMA channel that `CHCR.STR` just started, or one that waited, and schedules its
+	/// completion.
+	pub(crate) fn kick_dma(&mut self, ch: usize) {
 		let flag = 1u32 << ch;
 		let flagged_before = self.dmac.d_stat & flag;
-		match ch {
-			0 => {
-				for qw in self.dmac.take_source(ch, &self.ram, &self.scratchpad) {
-					self.vif0.write_qword(qw, &mut self.vu0, &mut self.gs);
-				}
-				self.dmac.finish(ch);
-			}
-			8 | 9 => self
-				.dmac
-				.execute_spr(ch, &mut self.ram, &mut self.scratchpad),
-			_ => self.dmac.execute_channel(
-				ch,
-				&mut DmaTargets {
-					ram: &mut self.ram,
-					scratchpad: &self.scratchpad,
-					vif1: &mut self.vif1,
-					vu1: &mut self.vu1,
-					gs: &mut self.gs,
-					sif: &mut self.sif,
-				},
-			),
+		if !self.run_dma_channel(ch) {
+			return;
+		}
 		}
 		// The data has moved, but the completion flag appears when the transfer would end:
 		// programs clear it right after starting one.
@@ -1404,6 +1393,7 @@ impl EeState {
 		if ch == 6 && self.sif.has_sif0_reply() {
 			self.raise_dmac(5);
 		}
+		self.resume_dma();
 	}
 
 	fn read_timer_mmio(&self, phys: u32) -> Option<u32> {
@@ -1472,18 +1462,14 @@ impl EeState {
 
 	pub fn write_u128(&mut self, addr: u32, val: u128) {
 		let phys = addr & 0x1FFF_FFF0;
-		if phys == 0x1000_4000 {
-			self.vif0.write_qword(val, &mut self.vu0, &mut self.gs);
-			return;
-		}
-		if phys == 0x1000_5000 {
-			// Direct VIF1 FIFO 128-bit quadword write
-			self.vif1.write_qword(val, &mut self.vu1, &mut self.gs);
+		if phys == 0x1000_4000 || phys == 0x1000_5000 {
+			// Direct VIF0 or VIF1 FIFO 128-bit quadword write
+			self.write_vif_fifo(usize::from(phys == 0x1000_5000), &val.to_le_bytes());
 			return;
 		}
 		if phys == 0x1000_6000 {
-			// Direct GIF FIFO write
-			self.gs.write_gif_qword(val);
+			// Direct GIF FIFO write (PATH3)
+			self.gs.feed_path3(&val.to_le_bytes());
 			return;
 		}
 		let aligned = addr & !0x0F;
