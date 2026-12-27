@@ -42,7 +42,11 @@ fn bench(path: &Path, frames: u64, seconds: u64) {
 		let (run, executed) = machine.run_frame(deadline, reforgeon_ps2::EeState::step);
 		steps += executed;
 		match run {
-			FrameRun::Presented => presented += 1,
+			FrameRun::Presented => {
+				presented += 1;
+				// As the player does every frame: titles wait for a controller to report.
+				machine.sync_pad_buffers();
+			}
 			FrameRun::OutOfTime => break,
 			FrameRun::Halted => {
 				halted = true;
