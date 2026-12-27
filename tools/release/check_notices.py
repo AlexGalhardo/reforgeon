@@ -20,7 +20,7 @@ import sys
 import tomllib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent
-DEFAULT_ROOTS = ("reforgeon-cli", "reforgeon-app")
+DEFAULT_ROOTS = ("reforgeon-cli", "reforgeon-app", "reforgeon-player")
 GROUPED = "see `cargo.lock`"
 
 

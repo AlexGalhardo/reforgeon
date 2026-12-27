@@ -6,6 +6,9 @@
 	reason = "colours are written as RRGGBB, the way the design tokens give them"
 )]
 
+mod audio;
+mod gamepad;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
@@ -21,13 +24,16 @@ use gpui_kit::{
 };
 use reforgeon_input::{
 	DS2_CIRCLE, DS2_CROSS, DS2_DOWN, DS2_L1, DS2_L2, DS2_LEFT, DS2_R1, DS2_R2, DS2_RIGHT,
-	DS2_SELECT, DS2_SQUARE, DS2_START, DS2_TRIANGLE, DS2_UP, PadState, discover_connected,
+	DS2_SELECT, DS2_SQUARE, DS2_START, DS2_TRIANGLE, DS2_UP,
 };
 use reforgeon_ps2::{
 	AspectPreset, EeState, FrameRun, GameManifest, IssueCategory, IssueRecorder, IssueSeverity,
 	PerfMonitor, Ps2Machine, RecompError, RuntimeIssue, compute_viewport, install_panic_hook,
 	open_disc_and_boot_elf, resolve_issues_dir,
 };
+
+use crate::audio::{AudioOutput, FieldClock};
+use crate::gamepad::{Controllers, with_keyboard};
 
 static GAME: OnceLock<GameManifest> = OnceLock::new();
 
@@ -52,6 +58,9 @@ const ASPECT_PRESETS: [AspectPreset; 11] = [
 /// Guest time is counted in EE cycles; each host frame spends at most this long emulating, so a
 /// slow scene slows the guest down without freezing the window.
 const FRAME_BUDGET: Duration = Duration::from_millis(15);
+
+/// Time between two attempts to open a sound device after one was lost or missing.
+const SOUND_RETRY: Duration = Duration::from_secs(2);
 
 struct LiveCounters {
 	ready: AtomicBool,
@@ -231,6 +240,24 @@ fn load_failure(disc: &Path, error: &RecompError) -> String {
 	)
 }
 
+/// One line for the overlay: the controller in use, and what keeps the host from giving one or
+/// from playing sound.
+fn host_status(
+	controllers: &Result<Controllers, String>,
+	sound: &Result<AudioOutput, cpal::Error>,
+) -> String {
+	let pad = match controllers {
+		Ok(controllers) => controllers
+			.first_name()
+			.map_or_else(|| "Keyboard".to_owned(), |name| format!("P1: {name}")),
+		Err(error) => format!("Keyboard (controllers unavailable: {error})"),
+	};
+	match sound {
+		Ok(_) => pad,
+		Err(error) => format!("{pad} | No sound: {error}"),
+	}
+}
+
 struct GameWindow {
 	focus: FocusHandle,
 	runtime: Arc<Mutex<RuntimeSnapshot>>,
@@ -268,14 +295,18 @@ fn write_smoke_report_and_exit(
 	let gs_prims = counters.gs_prims.load(Ordering::Relaxed);
 	let vram_uploads = counters.vram_uploads.load(Ordering::Relaxed);
 	let sif_rpcs = counters.sif_rpcs.load(Ordering::Relaxed);
-	let error = runtime.lock().ok().and_then(|g| g.error.clone());
+	let (error, host) = runtime.lock().map_or_else(
+		|_| (None, String::new()),
+		|g| (g.error.clone(), g.pad_label.clone()),
+	);
+	let escape = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
 	let err_json = match &error {
-		Some(e) => format!("\"{}\"", e.replace('\\', "\\\\").replace('"', "\\\"")),
+		Some(e) => format!("\"{}\"", escape(e)),
 		None => "null".to_owned(),
 	};
 	let json = format!(
-		"{{\"title\":\"{}\",\"ready\":{},\"error\":{},\"entry_pc\":{},\"current_pc\":{},\"steps_executed\":{},\"syscalls_handled\":{},\"frames_rendered\":{},\"window_frames\":{},\"gs_prims\":{},\"vram_uploads\":{},\"sif_rpcs\":{},\"measured_fps\":{:.2}}}",
-		game_title().replace('\\', "\\\\").replace('"', "\\\""),
+		"{{\"title\":\"{}\",\"ready\":{},\"error\":{},\"entry_pc\":{},\"current_pc\":{},\"steps_executed\":{},\"syscalls_handled\":{},\"frames_rendered\":{},\"window_frames\":{},\"gs_prims\":{},\"vram_uploads\":{},\"sif_rpcs\":{},\"measured_fps\":{:.2},\"host\":\"{}\"}}",
+		escape(game_title()),
 		ready,
 		err_json,
 		entry_pc,
@@ -287,7 +318,8 @@ fn write_smoke_report_and_exit(
 		gs_prims,
 		vram_uploads,
 		sif_rpcs,
-		measured_fps
+		measured_fps,
+		escape(&host)
 	);
 	if let Some(path) = report_json {
 		let _ = std::fs::write(path, json);
@@ -333,13 +365,7 @@ impl GameWindow {
 		}
 
 		thread::spawn(move || {
-			let pads = discover_connected();
-			let pad_label = pads.first().map_or_else(
-				|| "Keyboard / Controller Ready".to_owned(),
-				|c| format!("P1: {}", c.kind.short_badge()),
-			);
 			if let Ok(mut g) = rt_worker.lock() {
-				g.pad_label = pad_label;
 				g.loading_pct = 38;
 				g.phase = format!("Mounting {}...", game_title());
 			}
@@ -381,17 +407,37 @@ impl GameWindow {
 				}
 			}
 
+			let mut controllers = Controllers::open();
+			let mut sound = AudioOutput::open();
+			let mut sound_opened = Instant::now();
+			let mut sound_clock = FieldClock::default();
+			let mut status = String::new();
 			let mut next_tick = Instant::now();
 			loop {
-				let buttons = cnt_worker.pad_buttons.load(Ordering::Relaxed);
-				machine.update_controller(
-					0,
-					PadState {
-						buttons,
-						..PadState::default()
-					},
-				);
+				let pads = controllers
+					.as_mut()
+					.map_or([None; gamepad::PORTS], Controllers::poll);
+				let keys = cnt_worker.pad_buttons.load(Ordering::Relaxed);
+				machine.update_controller(0, with_keyboard(pads[0].unwrap_or_default(), keys));
+				for (port, pad) in pads.into_iter().enumerate().skip(1) {
+					// A controller that left must not keep its last buttons held.
+					if pad.is_some() || machine.pads.connected[port] {
+						machine.update_controller(port, pad.unwrap_or_default());
+					}
+				}
 				machine.sync_pad_buffers();
+				let sound_missing = sound.as_ref().map_or(true, AudioOutput::is_lost);
+				if sound_missing && sound_opened.elapsed() >= SOUND_RETRY {
+					sound = AudioOutput::open();
+					sound_opened = Instant::now();
+				}
+				let now_status = host_status(&controllers, &sound);
+				if now_status != status {
+					if let Ok(mut g) = rt_worker.lock() {
+						g.pad_label.clone_from(&now_status);
+					}
+					status = now_status;
+				}
 				let (frame, executed) =
 					machine.run_frame(Instant::now() + FRAME_BUDGET, EeState::step);
 				if frame == FrameRun::Halted {
@@ -404,7 +450,13 @@ impl GameWindow {
 					);
 					let _ = rec_worker.record(&issue);
 				}
-				let _ = machine.spu2.mix_frames(800);
+				if frame == FrameRun::Presented {
+					let frames = sound_clock.frames(machine.ee.frame_duration());
+					let mixed = machine.spu2.mix_frames(frames);
+					if let Ok(output) = &sound {
+						output.push(&mixed);
+					}
+				}
 				if machine.ee.gs.has_visual_output() && machine.ee.gs.dirty {
 					machine.ee.gs.scanout_vram();
 					let bmp = machine.ee.gs.encode_display_bmp();

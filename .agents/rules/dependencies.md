@@ -24,6 +24,8 @@ Dev-only: `proptest`, `tempfile`.
 | `gpui-kit` | `=1.0.0` | `reforgeon-app` | Desktop launcher UI (ADR-0020); Apache-2.0 |
 | `minisign-verify` | `=0.3.0` | `reforgeon-core` | Verify signed launcher updates (EPIC-023); MIT, no dependencies |
 | `fs4` | `=1.1.0` | `reforgeon-core` | Free disk space of a volume (`available_space`) for `FR-RECOMP-014` (EPIC-025, D-5); `MIT OR Apache-2.0`; `default-features = false, features = ["sync"]`. Not in the build since 2026-12-22: the check was part of the removed external-engine build |
+| `gilrs` | `=0.11.2` | `reforgeon-player` | Read live controllers (ADR-0017, amendment of 2026-12-27); Apache-2.0 or MIT; default features (Windows.Gaming.Input on Windows) |
+| `cpal` | `=0.18.2` | `reforgeon-player` | Sound output (ADR-0017, amendment of 2026-12-27); Apache-2.0; default features |
 
 No other crate may depend on `gpui-kit`. Some of its transitive crates have licences outside the general list; `deny.toml` grants each one per crate, never globally.
 
@@ -33,7 +35,7 @@ An ADR accepted the direction; the epic that adds the dependency still records t
 
 | Component | Decided by | Allowed in | Use |
 | --- | --- | --- | --- |
-| SDL3 (C library, Zlib) | ADR-0017 | One FFI crate of the new console runtime | Window, controllers, audio device, Android life cycle |
+| SDL3 (C library, Zlib) | ADR-0017 | One FFI crate of the new console runtime | Android life cycle, window, controllers and audio device there; the desktop player uses `gilrs` and `cpal` (amendment of 2026-12-27) |
 | FFmpeg (C library, LGPL configuration only) | ADR-0017 | One FFI crate of the new console runtime | Audio and video codecs |
 | `wgpu` | ADR-0016 | The new console runtime's graphics crate | Renderer on Direct3D 12, Vulkan and Metal |
 | Android NDK (toolchain download) | ADR-0018 | Engine preparation for the Android target | Cross-compilation |
