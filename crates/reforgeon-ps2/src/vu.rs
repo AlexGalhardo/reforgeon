@@ -8,6 +8,7 @@
 //! - `VF00..VF31`, `VI00..VI15`, `ACC`, `Q`, `P`, `I`, `R`, MAC / status / clipping flags
 //! - `XGKICK` streaming straight into the `GS`
 
+use crate::gaps::{Gap, Gaps};
 use crate::gs::GsState;
 
 /// Number of 64-bit instruction slots in 16 KiB VU MicroMem.
@@ -41,6 +42,8 @@ pub struct Vu1State {
 	pub status_flags: u16,
 	pub instructions_executed: u64,
 	pub xgkick_count: u64,
+	/// What the microprograms used that is not implemented.
+	pub gaps: Gaps,
 	/// `Q` value still travelling down the divide pipeline, with the cycles left.
 	q_pending: Option<(f32, u8)>,
 }
@@ -74,6 +77,7 @@ impl Vu1State {
 			status_flags: 0,
 			instructions_executed: 0,
 			xgkick_count: 0,
+			gaps: Gaps::default(),
 			q_pending: None,
 		}
 	}
@@ -154,7 +158,7 @@ impl Vu1State {
 					let _ = self.exec_lower_special(word, gs);
 				}
 			}
-			_ => {}
+			_ => self.gaps.record(Gap::VuUpper, funct),
 		}
 		// Macro mode interlocks on `Q`, so a divide is visible to the very next instruction.
 		self.flush_q();
@@ -242,7 +246,7 @@ impl Vu1State {
 			}
 			0x2F => self.write_vf_masked(fd, dest, min(s, t)),
 			0x3C..=0x3F => self.exec_upper_special2(upper, dest, fs, ft),
-			_ => {}
+			_ => self.gaps.record(Gap::VuUpper, u32::from(funct)),
 		}
 	}
 
@@ -299,7 +303,9 @@ impl Vu1State {
 			0x2D => self.fmac_acc(dest, sub(acc, mul(s, t))),
 			// OPMULA: cross-product first half
 			0x2E => self.fmac_acc(dest, mul(rotate_yzx(s), rotate_zxy(t))),
-			_ => {}
+			// NOP
+			0x2F => {}
+			_ => self.gaps.record(Gap::VuUpper, 0x100 | op),
 		}
 	}
 
@@ -377,7 +383,7 @@ impl Vu1State {
 			0x2E => return (vs.cast_signed() <= 0).then_some(target),
 			0x2F => return (vs.cast_signed() >= 0).then_some(target),
 			0x40 => return self.exec_lower_special(lower, gs),
-			_ => {}
+			_ => self.gaps.record(Gap::VuLower, top_op),
 		}
 		None
 	}
@@ -482,10 +488,12 @@ impl Vu1State {
 				0x69 => self.set_vi(it, self.itop),
 				// XGKICK: stream GIFtag + data directly from DataMem into the GS
 				0x6C => self.execute_xgkick(vs, gs),
+				// WAITP: `P` is available as soon as it is computed.
+				0x7B => {}
 				op @ 0x70..=0x7E => self.exec_elementary(op, is, fsf),
-				_ => {}
+				op => self.gaps.record(Gap::VuLower, 0x100 | op),
 			},
-			_ => {}
+			funct => self.gaps.record(Gap::VuLower, 0x200 | funct),
 		}
 		None
 	}
@@ -512,7 +520,7 @@ impl Vu1State {
 			0x7C => x.sin(),
 			0x7D => x.atan(),
 			0x7E => (-x).exp(),
-			_ => return,
+			_ => return self.gaps.record(Gap::VuLower, 0x100 | op),
 		};
 		self.p = clamp_ps2(value);
 	}

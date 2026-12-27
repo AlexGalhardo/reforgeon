@@ -61,8 +61,14 @@ fn bench(path: &Path, frames: u64, seconds: u64) {
 		|| "none".to_owned(),
 		|(sid, number, _, _)| format!("0x{sid:08X}#{number}"),
 	);
+	let gaps = machine.ee.gaps();
+	let gaps = if gaps.is_empty() {
+		"none".to_owned()
+	} else {
+		gaps.to_string()
+	};
 	println!(
-		"{label}\n  frames={presented} secs={elapsed:.1} fps={fps:.1} instr={executed_instructions} mips={mips:.0} steps={steps} halt={halted} idle={} pc=0x{:08X} last_rpc={last_rpc} rpc={} disc_reads={} gif_qw={} prims={} vram={} vu1={}",
+		"{label}\n  frames={presented} secs={elapsed:.1} fps={fps:.1} instr={executed_instructions} mips={mips:.0} steps={steps} halt={halted} idle={} pc=0x{:08X} last_rpc={last_rpc} rpc={} disc_reads={} gif_qw={} prims={} vram={} vu1={}\n  gaps={gaps}",
 		machine.ee.kernel.idle,
 		machine.ee.pc,
 		machine.ee.sif.rpc_binds + machine.ee.sif.rpc_calls,

@@ -1,11 +1,13 @@
 //! Clean-room PlayStation 2 Emotion Engine (`EE`) CPU state, 32 MiB Main RAM + 16 KiB Scratchpad,
 //! MIPS R5900 executor, and PS2 Kernel HLE syscall layer.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::dmac::{DmaTargets, DmacState};
 use crate::elf::ElfImage;
 use crate::events::{EventState, STATUS_EIE, STATUS_IE};
+use crate::gaps::{Gap, Gaps};
 use crate::gs::GsState;
 use crate::icache::DecodeCache;
 use crate::idle::MAX_BACK_EDGE;
@@ -909,6 +911,7 @@ impl KernelHle {
 				StepOutcome::Continue
 			}
 			_ => {
+				ee.note_gap(Gap::Syscall, num);
 				ee.set_gpr_u32(2, 0);
 				StepOutcome::Continue
 			}
@@ -952,6 +955,8 @@ pub struct EeState {
 	pub gs: GsState,
 	pub sif: SifState,
 	pub events: EventState,
+	/// What the EE used that is not implemented; a `RefCell` because register reads record too.
+	gaps: RefCell<Gaps>,
 	/// Decoded instructions of the code that runs; holds no guest state.
 	pub(crate) decoded: DecodeCache,
 }
@@ -1000,10 +1005,45 @@ impl EeState {
 			gs: GsState::default(),
 			sif: SifState::new(),
 			events: EventState::default(),
+			gaps: RefCell::new(Gaps::default()),
 			decoded: DecodeCache::new(),
 		};
 		ee.set_gpr_u32(29, 0x01FF_FFF0); // default $sp near top of 32 MiB EE RAM
 		ee
+	}
+
+	/// Counts a use of something that is not implemented.
+	#[cold]
+	#[inline(never)]
+	pub(crate) fn note_gap(&self, gap: Gap, code: u32) {
+		self.gaps.borrow_mut().record(gap, code);
+	}
+
+	/// What the program used that the EE, its kernel and the vector units do not implement.
+	#[must_use]
+	pub fn gaps(&self) -> Gaps {
+		let mut all = self.gaps.borrow().clone();
+		all.merge(&self.vu0.gaps);
+		all.merge(&self.vu1.gaps);
+		all
+	}
+
+	#[cold]
+	fn note_mmi_gap(&self, funct: u8, sub: u8) {
+		self.note_gap(Gap::Mmi, (u32::from(funct) << 8) | u32::from(sub));
+	}
+
+	/// An access that nothing answers: hardware registers by address, anything else by the
+	/// mebibyte it lies in.
+	#[cold]
+	fn note_unmapped(&self, gap: Gap, addr: u32) {
+		let phys = addr & 0x1FFF_FFFF;
+		let code = if (0x1000_0000..0x1400_0000).contains(&phys) {
+			phys
+		} else {
+			addr & 0xFFF0_0000
+		};
+		self.note_gap(gap, code);
 	}
 
 	/// Runs the pending syscall. Kept out of line: inlined, the kernel's unwinding and large
@@ -1161,7 +1201,10 @@ impl EeState {
 				let status = self.gs.csr as u32;
 				status | 0x551B_4000
 			}
-			_ => 0,
+			_ => {
+				self.note_unmapped(Gap::Read, addr);
+				0
+			}
 		}
 	}
 
@@ -1183,7 +1226,10 @@ impl EeState {
 	pub fn write_u8(&mut self, addr: u32, val: u8) {
 		if let Some(m) = self.memory_mut(addr, 1) {
 			m[0] = val;
+			return;
 		}
+		// Hardware registers have write-one-to-clear bits, so a byte cannot be merged blindly.
+		self.note_unmapped(Gap::Write, addr);
 	}
 
 	pub fn write_u16(&mut self, addr: u32, val: u16) {
@@ -1247,7 +1293,9 @@ impl EeState {
 		}
 		if (0x1200_0000..=0x1200_1080).contains(&phys) {
 			self.gs.write_privileged(phys, u64::from(val));
+			return;
 		}
+		self.note_unmapped(Gap::Write, addr);
 	}
 
 	/// Runs a DMA channel that `CHCR.STR` just started and schedules its completion.
@@ -1952,7 +2000,7 @@ impl EeState {
 				match raw & 0x3F {
 					0x38 => self.cop0[12] |= STATUS_EIE,  // EI
 					0x39 => self.cop0[12] &= !STATUS_EIE, // DI
-					_ => {}
+					funct => self.note_gap(Gap::Cop0, funct),
 				}
 				self.pc = next_pc;
 				StepOutcome::Continue
@@ -1962,7 +2010,12 @@ impl EeState {
 				self.enter_kernel()
 			}
 			Instr::Break { .. } => StepOutcome::Halt,
-			_ => {
+			Instr::Nop | Instr::Sync { .. } | Instr::Cache { .. } | Instr::Pref { .. } => {
+				self.pc = next_pc;
+				StepOutcome::Continue
+			}
+			Instr::Unknown { raw } => {
+				self.note_gap(Gap::Instruction, instruction_selector(raw));
 				self.pc = next_pc;
 				StepOutcome::Continue
 			}
@@ -2129,15 +2182,14 @@ impl EeState {
 		let dst = usize::from(fd & 31);
 		let src = usize::from(fs & 31);
 		let rhs = usize::from(ft & 31);
-		if fmt == 20 {
+		if fmt == 20 && funct == 0x20 {
 			// W format: CVT.S.W
-			if funct == 0x20 {
-				let bits = self.fpr[src].to_bits() as i32;
-				self.fpr[dst] = bits as f32;
-			}
+			let bits = self.fpr[src].to_bits() as i32;
+			self.fpr[dst] = bits as f32;
 			return;
 		}
 		if fmt != 16 {
+			self.note_gap(Gap::Fpu, (u32::from(fmt) << 8) | u32::from(funct));
 			return;
 		}
 		let lhs = self.fpr[src];
@@ -2180,7 +2232,7 @@ impl EeState {
 			0x32 => self.set_fpu_cond((lhs - val).abs() == 0.0),
 			0x34 => self.set_fpu_cond(lhs < val),
 			0x36 => self.set_fpu_cond(lhs <= val),
-			_ => {}
+			_ => self.note_gap(Gap::Fpu, (u32::from(fmt) << 8) | u32::from(funct)),
 		}
 	}
 
@@ -2212,7 +2264,7 @@ impl EeState {
 			0x34 | 0x36 | 0x37 | 0x3C | 0x3E | 0x3F => {
 				self.execute_mmi_shift(funct, sub, rd, rt);
 			}
-			_ => {}
+			_ => self.note_mmi_gap(funct, sub),
 		}
 	}
 
@@ -2391,7 +2443,7 @@ impl EeState {
 			0x1B => pack_even_u8(b, a),                                                 // PPACB
 			0x1E => pext5(b),                                                           // PEXT5
 			0x1F => ppac5(b),                                                           // PPAC5
-			_ => return,
+			_ => return self.note_mmi_gap(0x08, sub),
 		};
 		self.set_gpr_u128(rd, res);
 	}
@@ -2440,7 +2492,7 @@ impl EeState {
 					(b >> bits) | (a << (128 - bits))
 				}
 			}
-			_ => return,
+			_ => return self.note_mmi_gap(0x28, sub),
 		};
 		self.set_gpr_u128(rd, res);
 	}
@@ -2459,7 +2511,7 @@ impl EeState {
 			}
 			0x12 => self.set_gpr_u128(rd, a & b), // PAND
 			0x13 => self.set_gpr_u128(rd, a ^ b), // PXOR
-			_ => {}
+			_ => self.note_mmi_gap(0x09, sub),
 		}
 	}
 
@@ -2504,7 +2556,7 @@ impl EeState {
 				let hi64 = hi_h | (hi_h << 16) | (hi_h << 32) | (hi_h << 48);
 				self.set_gpr_u128(rd, lo64 | (hi64 << 64));
 			}
-			_ => {}
+			_ => self.note_mmi_gap(0x29, sub),
 		}
 	}
 
@@ -2520,7 +2572,7 @@ impl EeState {
 			0x3C => map_u32x4(b, 0, |x, _| x.wrapping_shl(sh32)), // PSLLW
 			0x3E => map_u32x4(b, 0, |x, _| x.wrapping_shr(sh32)), // PSRLW
 			0x3F => map_u32x4(b, 0, |x, _| (x as i32).wrapping_shr(sh32) as u32), // PSRAW
-			_ => return,
+			_ => return self.note_mmi_gap(funct, sa),
 		};
 		self.set_gpr_u128(rd, res);
 	}
@@ -2586,12 +2638,14 @@ impl EeState {
 					31 => self
 						.vu1
 						.run_microprogram(value as u16, &mut self.gs, 16_384),
+					// The other registers are read-only, or `FBRST`, which has nothing to stop:
+					// a microprogram finishes when it is started.
 					_ => {}
 				}
 			}
 			// `CO` set: macro-mode arithmetic
 			0x10..=0x1F => self.vu0.execute_macro(raw, &mut self.gs),
-			_ => {}
+			_ => self.note_gap(Gap::Cop2, (u32::from(rs) << 8) | u32::from(rd)),
 		}
 	}
 
@@ -2622,6 +2676,18 @@ impl EeState {
 		}
 		StepOutcome::Continue
 	}
+}
+
+/// The opcode of an encoding in bits 11..6 and the field that selects the operation below it:
+/// the function field, or `rt` for `REGIMM`.
+const fn instruction_selector(word: u32) -> u32 {
+	let opcode = word >> 26;
+	let selector = if opcode == 1 {
+		(word >> 16) & 0x1F
+	} else {
+		word & 0x3F
+	};
+	(opcode << 6) | selector
 }
 
 /// The EE FPU saturates at the largest finite value instead of producing infinities or NaNs.
@@ -2787,6 +2853,37 @@ mod tests {
 		}
 		assert_eq!(ee.fetch(0xA010_0000), 0x1234_5678);
 		assert_eq!(ee.fetch(0x1100_0008), 0xCAFE_BABE);
+	}
+
+	#[test]
+	fn whatever_is_not_implemented_is_counted() {
+		let mut ee = EeState::new();
+		ee.events.next_event = u64::MAX;
+		let base = 0x0010_0000;
+		let program = [
+			0x7400_0000, // opcode 0x1D does not exist
+			0x2403_005B, // addiu v1, zero, 0x5B
+			0x0000_000C, // syscall
+			0x4600_0008, // FPU single format, function 0x08
+			0x3C08_1000, // lui t0, 0x1000
+			0x8D09_3C00, // lw t1, 0x3C00(t0)
+			0xA109_3C00, // sb t1, 0x3C00(t0)
+			0x7000_0028 | (0x0C << 6), // MMI1, sub-operation 0x0C
+		];
+		for (address, word) in (base..).step_by(4).zip(program) {
+			ee.write_u32(address, word);
+		}
+		ee.pc = base;
+		for _ in program {
+			ee.step();
+		}
+		let gaps = ee.gaps();
+		assert_eq!(gaps.count(Gap::Instruction, 0x1D << 6), 1);
+		assert_eq!(gaps.count(Gap::Syscall, 0x5B), 1);
+		assert_eq!(gaps.count(Gap::Fpu, (16 << 8) | 0x08), 1);
+		assert_eq!(gaps.count(Gap::Read, 0x1000_3C00), 1);
+		assert_eq!(gaps.count(Gap::Write, 0x1000_3C00), 1);
+		assert_eq!(gaps.count(Gap::Mmi, (0x28 << 8) | 0x0C), 1);
 	}
 
 	#[test]

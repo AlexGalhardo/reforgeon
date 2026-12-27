@@ -80,7 +80,7 @@ def run(bench: pathlib.Path, disc: pathlib.Path, frames: int, seconds: int) -> d
 
 
 def report(results: list[tuple[str, dict[str, str]]]) -> str:
-	columns = ("fps", "mips", "pc", "last_rpc", "rpc", "disc_reads", "prims")
+	columns = ("fps", "mips", "pc", "last_rpc", "rpc", "disc_reads", "prims", "gaps")
 	rows = sorted(results, key=lambda r: (CLASSES.index(classify(r[1])), r[1].get("last_rpc", ""), r[0]))
 	lines = ["class | " + " | ".join(columns) + " | title"]
 	for title, fields in rows:
