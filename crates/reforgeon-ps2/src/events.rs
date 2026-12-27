@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::ee::{DmacHandler, EeState, IntcHandler, StepOutcome};
 use crate::idle::IdleLoop;
+use crate::iop::EE_CYCLES_PER_CYCLE;
 
 /// EE core clock in Hz.
 pub const EE_CLOCK_HZ: u64 = 294_912_000;
@@ -144,6 +145,8 @@ impl EeState {
 
 		let frame = self.frame_cycles();
 		let vblank_at = self.events.frame_start + frame - frame / VBLANK_DIVISOR;
+		// The IOP catches up first, so a blank finds it where the EE is.
+		self.run_iop();
 		if !self.events.in_vblank && self.cycles >= vblank_at {
 			self.begin_vblank();
 		}
@@ -175,6 +178,16 @@ impl EeState {
 		self.events.next_event = self.next_event_after(self.cycles);
 	}
 
+	/// Runs the IOP up to the current cycle; its packets arrive on `SIF0` (DMAC channel 5).
+	fn run_iop(&mut self) {
+		if self
+			.sif
+			.run_iop(self.cycles / EE_CYCLES_PER_CYCLE, &mut self.ram)
+		{
+			self.raise_dmac(5);
+		}
+	}
+
 	/// Cycle of the next vertical blank start or end.
 	fn vblank_boundary(&self) -> u64 {
 		let frame = self.frame_cycles();
@@ -195,6 +208,9 @@ impl EeState {
 		}
 		if self.events.intc_due > cycle {
 			next = next.min(self.events.intc_due);
+		}
+		if let Some(wake) = self.sif.iop.next_wake() {
+			next = next.min(wake.saturating_mul(EE_CYCLES_PER_CYCLE));
 		}
 		next.max(cycle.saturating_add(1))
 	}
@@ -241,6 +257,10 @@ impl EeState {
 		if self.events.intc_due > self.cycles {
 			horizon = horizon.min(self.events.intc_due);
 		}
+		// A running module may write EE memory at any moment.
+		if let Some(wake) = self.sif.iop.next_wake() {
+			horizon = horizon.min(wake.saturating_mul(EE_CYCLES_PER_CYCLE));
+		}
 		if (self.interrupts_enabled() || self.events.unflagged_dmac != 0)
 			&& let Some(due) = self.events.next_dma_due()
 		{
@@ -267,6 +287,7 @@ impl EeState {
 	fn begin_vblank(&mut self) {
 		self.events.in_vblank = true;
 		self.events.intc_due = self.cycles.saturating_add(INTC_LATENCY);
+		self.sif.iop.vertical_blank(false);
 		self.intc_stat |= 1 << 2; // VBLANK_S
 		self.gs.csr = (self.gs.csr | 0x0008) ^ 0x2000; // VSINT, FIELD
 		if self.kernel.gs_imr & (1 << 11) == 0 {
@@ -288,6 +309,7 @@ impl EeState {
 	fn end_vblank(&mut self) {
 		self.events.in_vblank = false;
 		self.events.intc_due = self.cycles.saturating_add(INTC_LATENCY);
+		self.sif.iop.vertical_blank(true);
 		self.intc_stat |= 1 << 3; // VBLANK_E
 		let frame = self.frame_cycles();
 		self.events.frame_start += frame;

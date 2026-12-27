@@ -1,0 +1,496 @@
+//! Modules assembled by the tests, loaded and driven the way an EE program does it.
+
+use std::collections::BTreeMap;
+
+use super::asm::*;
+use super::test_module::ModuleBuilder;
+use super::{read_u32, write_u32};
+use crate::sif::{SID_LOADFILE, SifState};
+
+const SID: u32 = 0x1234_5678;
+
+/// Byte offset of word `index`.
+fn at(index: usize) -> u32 {
+	u32::try_from(index * 4).unwrap()
+}
+/// Offset of the modules' data, in their `bss`.
+const DATA: u32 = 0x1000;
+/// Where the tests stage a module in IOP memory, as `SifAllocIopHeap` would.
+const STAGE: u32 = 0x0010_0000;
+/// EE addresses the tests use.
+const COMMAND_BUFFER: u32 = 0x0012_0000;
+const CLIENT: u32 = 0x0010_0000;
+const RECEIVE: u32 = 0x0014_0000;
+const SEND: u32 = 0x0015_0000;
+const PACKET: u32 = 0x0016_0000;
+const DESCRIPTORS: u32 = 0x0017_0000;
+
+/// A module under construction: its imports, then its functions, `start` last.
+struct Guest {
+	module: ModuleBuilder,
+	stubs: BTreeMap<(&'static str, u16), u32>,
+}
+
+impl Guest {
+	fn new(imports: &[(&'static str, &[u16])]) -> Self {
+		let mut module = ModuleBuilder::new("guest");
+		let mut stubs = BTreeMap::new();
+		for &(library, ordinals) in imports {
+			let offsets = module.import(library, ordinals);
+			for (&ordinal, offset) in ordinals.iter().zip(offsets) {
+				stubs.insert((library, ordinal), offset);
+			}
+		}
+		module.bss(0x2000);
+		Self { module, stubs }
+	}
+
+	fn emit(&mut self, words: &[u32]) -> u32 {
+		self.module.code(words)
+	}
+
+	/// `register = base + offset`.
+	fn address(&mut self, register: u8, offset: u32) {
+		let at = self.emit(&[
+			lui(register, offset.wrapping_add(0x8000) >> 16),
+			addiu(
+				register,
+				register,
+				i32::from(((offset & 0xFFFF) as u16).cast_signed()),
+			),
+		]);
+		self.module.relocate(at, 5);
+		self.module.relocate(at + 4, 6);
+	}
+
+	/// A call of an imported function, with `delay` in its delay slot.
+	fn call(&mut self, library: &'static str, ordinal: u16, delay: u32) {
+		let target = self.stubs[&(library, ordinal)];
+		let at = self.emit(&[jal(target), delay]);
+		self.module.relocate(at, 4);
+	}
+
+	fn prologue(&mut self) -> u32 {
+		self.emit(&[addiu(SP, SP, -64), sw(RA, SP, 60)])
+	}
+
+	fn epilogue(&mut self, result: i32) {
+		self.emit(&[
+			lw(RA, SP, 60),
+			addiu(V0, 0, result),
+			jr(RA),
+			addiu(SP, SP, 64),
+		]);
+	}
+
+	/// Creates a thread running `function` at `priority` and starts it.
+	fn spawn(&mut self, function: u32, priority: i32) {
+		let parameters = DATA + 0x10;
+		self.address(T0, parameters);
+		self.address(T1, function);
+		self.emit(&[
+			sw(T1, T0, 8),
+			addiu(T1, 0, 0x800),
+			sw(T1, T0, 12),
+			addiu(T1, 0, priority),
+			sw(T1, T0, 16),
+			addu(A0, T0, 0),
+		]);
+		self.call("thbase", 4, NOP);
+		self.emit(&[addu(A0, V0, 0)]);
+		self.call("thbase", 6, addu(A1, 0, 0));
+	}
+
+	/// Appends `tag` to the log at `DATA + 0x100`, whose length is the word before it.
+	fn log(&mut self, tag: i32) {
+		self.address(T0, DATA + 0xFC);
+		self.emit(&[
+			lw(T1, T0, 0),
+			NOP,
+			sll(T2, T1, 2),
+			addu(T2, T2, T0),
+			addiu(T3, 0, tag),
+			sw(T3, T2, 4),
+			addiu(T1, T1, 1),
+			sw(T1, T0, 0),
+		]);
+	}
+
+	fn build(mut self, entry: u32) -> Vec<u8> {
+		self.module.entry(entry);
+		self.module.build()
+	}
+}
+
+/// The two machines seen from the EE: its memory and its side of the `SIF`.
+struct Machine {
+	sif: SifState,
+	ram: Vec<u8>,
+	cycle: u64,
+}
+
+impl Machine {
+	fn new() -> Self {
+		let mut sif = SifState::new();
+		sif.sys_regs[1] = COMMAND_BUFFER;
+		Self {
+			sif,
+			ram: vec![0; 4 * 1024 * 1024],
+			cycle: 0,
+		}
+	}
+
+	fn run(&mut self, cycles: u64) {
+		self.cycle += cycles;
+		self.sif.run_iop(self.cycle, &mut self.ram);
+	}
+
+	fn word(&self, address: u32) -> u32 {
+		read_u32(&self.ram, address)
+	}
+
+	/// Sends an RPC packet the way `SifSetDma` does, with `data` going to `to` first.
+	fn request(&mut self, words: [u32; 14], data: &[u32], to: u32) {
+		for (i, word) in data.iter().enumerate() {
+			write_u32(&mut self.ram, SEND + at(i), *word);
+		}
+		for (i, word) in words.iter().enumerate() {
+			write_u32(&mut self.ram, PACKET + at(i), *word);
+		}
+		let length = at(data.len());
+		let descriptors = [SEND, to, length, 0, PACKET, 0x0001_0000, 64, 0];
+		for (i, word) in descriptors.iter().enumerate() {
+			write_u32(&mut self.ram, DESCRIPTORS + at(i), *word);
+		}
+		let first = u32::from(length == 0);
+		self.sif
+			.execute_sif_set_dma(DESCRIPTORS + first * 16, 2 - first, &mut self.ram);
+	}
+
+	fn call(&mut self, server: u32, number: u32, data: &[u32], to: u32) {
+		let size = at(data.len());
+		let words = [
+			64,
+			0,
+			0x8000_000A,
+			0,
+			7,
+			8,
+			9,
+			CLIENT,
+			number,
+			size,
+			RECEIVE,
+			16,
+			1,
+			server,
+		];
+		self.request(words, data, to);
+	}
+
+	/// Loads and starts `module`; returns `(module id, start result)`.
+	fn load(&mut self, module: &[u8]) -> (u32, u32) {
+		let at = STAGE as usize;
+		self.sif.iop_ram[at..at + module.len()].copy_from_slice(module);
+		write_u32(&mut self.ram, RECEIVE, 0xAAAA_AAAA);
+		self.call(SID_LOADFILE, 6, &[STAGE, 0], 0x0001_1000);
+		for _ in 0..100 {
+			self.run(1000);
+			if self.sif.has_sif0_reply() {
+				break;
+			}
+		}
+		assert!(self.sif.deliver_sif0_reply(&mut self.ram), "no load reply");
+		(self.word(RECEIVE), self.word(RECEIVE + 4))
+	}
+
+	/// Binds `sid`; returns the server and its argument buffer as the reply names them.
+	fn bind(&mut self, sid: u32) -> (u32, u32) {
+		let words = [64, 0, 0x8000_0009, 0, 1, 2, 3, CLIENT, sid, 0, 0, 0, 0, 0];
+		self.request(words, &[], 0);
+		assert!(self.sif.deliver_sif0_reply(&mut self.ram), "no bind reply");
+		(
+			self.word(COMMAND_BUFFER + 36),
+			self.word(COMMAND_BUFFER + 40),
+		)
+	}
+
+	/// Words of the log the module's threads wrote.
+	fn log(&self) -> Vec<u32> {
+		let base = self.module_base();
+		let iop = &self.sif.iop_ram;
+		let length = read_u32(iop, base + DATA + 0xFC);
+		(0..length.min(32))
+			.map(|i| read_u32(iop, base + DATA + 0x100 + i * 4))
+			.collect()
+	}
+
+	fn module_base(&self) -> u32 {
+		self.sif.iop.modules.first().map_or(0, |m| m.base)
+	}
+}
+
+/// A module that serves `SID`: the reply is the first argument plus the function number.
+fn server_module() -> Vec<u8> {
+	const QUEUE: u32 = DATA + 0x200;
+	const SERVER: u32 = DATA + 0x300;
+	const BUFFER: u32 = DATA + 0x400;
+	const REPLY: u32 = DATA + 0x500;
+	let mut guest = Guest::new(&[("thbase", &[4, 6, 20]), ("sifcmd", &[14, 17, 19, 22])]);
+	let function = guest.emit(&[lw(T0, A1, 0), NOP, addu(T0, T0, A0)]);
+	guest.address(V0, REPLY);
+	guest.emit(&[jr(RA), sw(T0, V0, 0)]);
+
+	let thread = guest.prologue();
+	guest.call("sifcmd", 14, addu(A0, 0, 0));
+	guest.call("thbase", 20, NOP);
+	guest.address(A0, QUEUE);
+	guest.call("sifcmd", 19, addu(A1, V0, 0));
+	guest.address(A2, function);
+	guest.address(A3, BUFFER);
+	guest.address(T0, QUEUE);
+	guest.emit(&[sw(0, SP, 16), sw(0, SP, 20), sw(T0, SP, 24)]);
+	guest.address(A0, SERVER);
+	guest.emit(&[lui(A1, SID >> 16)]);
+	guest.call("sifcmd", 17, ori(A1, A1, SID));
+	guest.address(A0, QUEUE);
+	guest.call("sifcmd", 22, NOP);
+	guest.epilogue(0);
+
+	let start = guest.prologue();
+	guest.spawn(thread, 30);
+	guest.epilogue(0);
+	guest.build(start)
+}
+
+#[test]
+fn a_server_registered_by_a_module_answers_the_ee() {
+	let mut machine = Machine::new();
+	let (id, result) = machine.load(&server_module());
+	assert_eq!((id, result), (1, 0));
+	assert_eq!(machine.word(COMMAND_BUFFER + 32), 0x8000_000A, "call reply");
+
+	machine.run(10_000);
+	let (server, buffer) = machine.bind(SID);
+	assert_eq!(server, machine.module_base() + DATA + 0x300);
+	assert_eq!(buffer, machine.module_base() + DATA + 0x400);
+	assert_eq!(machine.word(CLIENT + 0x24), server);
+
+	for (number, argument) in [(3, 100), (5, 200)] {
+		machine.call(server, number, &[argument], buffer);
+		assert!(!machine.sif.has_sif0_reply(), "the module has not run yet");
+		machine.run(10_000);
+		assert!(machine.sif.deliver_sif0_reply(&mut machine.ram));
+		assert_eq!(machine.word(RECEIVE), argument + number);
+		assert_eq!(machine.word(COMMAND_BUFFER + 36), server);
+		assert!(!machine.sif.has_sif0_reply());
+	}
+	assert_eq!(machine.sif.iop.unimplemented(), []);
+}
+
+#[test]
+fn a_bind_before_the_module_registers_asks_again() {
+	let mut machine = Machine::new();
+	let module = server_module();
+	let at = STAGE as usize;
+	machine.sif.iop_ram[at..at + module.len()].copy_from_slice(&module);
+	machine.call(SID_LOADFILE, 6, &[STAGE, 0], 0x0001_1000);
+	let (server, _) = machine.bind(SID);
+	assert_eq!(server, 0);
+	// Services answered in Rust never wait for a module.
+	let (handle, _) = machine.bind(SID_LOADFILE);
+	assert_ne!(handle, 0);
+	// An IOP reboot forgets the module and its server.
+	machine.run(10_000);
+	machine.sif.iop.reset();
+	assert_eq!(machine.sif.iop.module_names(), Vec::<String>::new());
+	let (handle, _) = machine.bind(SID);
+	assert_ne!(handle, 0, "nothing runs, so the answered service takes it");
+}
+
+#[test]
+fn semaphores_and_event_flags_hand_the_processor_to_the_urgent_thread() {
+	let mut guest = Guest::new(&[
+		("thbase", &[4, 6]),
+		("thsemap", &[4, 6, 8]),
+		("thevent", &[4, 6, 10]),
+	]);
+	let semaphore = DATA + 0x40;
+	let event = DATA + 0x44;
+
+	let urgent = guest.prologue();
+	guest.address(T0, semaphore);
+	guest.emit(&[lw(A0, T0, 0), NOP]);
+	guest.call("thsemap", 8, NOP);
+	guest.log(0x0A1);
+	guest.address(T0, event);
+	// Wait for bit 1, clearing: `WaitEventFlag(id, 2, 0x10, &result)`.
+	guest.address(A3, DATA + 0x48);
+	guest.emit(&[lw(A0, T0, 0), addiu(A1, 0, 2)]);
+	guest.call("thevent", 10, addiu(A2, 0, 0x10));
+	guest.log(0x0A2);
+	guest.epilogue(0);
+
+	let lazy = guest.prologue();
+	guest.log(0x0B1);
+	guest.address(T0, semaphore);
+	guest.emit(&[lw(A0, T0, 0), NOP]);
+	guest.call("thsemap", 6, NOP);
+	guest.log(0x0B2);
+	guest.address(T0, event);
+	guest.emit(&[lw(A0, T0, 0), NOP]);
+	guest.call("thevent", 6, addiu(A1, 0, 6));
+	guest.log(0x0B3);
+	guest.epilogue(0);
+
+	let start = guest.prologue();
+	// `{attr, option, initial 0, max 1}` and `{attr, option, bits 0}`.
+	guest.address(A0, DATA + 0x60);
+	guest.emit(&[addiu(T0, 0, 1)]);
+	guest.call("thsemap", 4, sw(T0, A0, 12));
+	guest.address(T0, semaphore);
+	guest.emit(&[sw(V0, T0, 0)]);
+	guest.address(A0, DATA + 0x80);
+	guest.call("thevent", 4, NOP);
+	guest.address(T0, event);
+	guest.emit(&[sw(V0, T0, 0)]);
+	guest.spawn(urgent, 20);
+	guest.spawn(lazy, 30);
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	machine.load(&guest.build(start));
+	machine.run(20_000);
+	assert_eq!(machine.log(), [0x0B1, 0x0A1, 0x0B2, 0x0A2, 0x0B3]);
+	let base = machine.module_base();
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + DATA + 0x48), 6);
+}
+
+#[test]
+fn delays_alarms_and_the_vertical_blank_wake_on_time() {
+	let mut guest = Guest::new(&[
+		("thbase", &[4, 6, 33]),
+		("vblank", &[4, 8]),
+		("sifman", &[7]),
+	]);
+	// The handler copies `{source, destination 0x2000, size 4}` to the EE.
+	let handler = guest.prologue();
+	guest.address(A0, DATA + 0x40);
+	guest.address(T0, DATA + 0x60);
+	guest.emit(&[
+		sw(T0, A0, 0),
+		addiu(T1, 0, 0x2000),
+		sw(T1, A0, 4),
+		addiu(T1, 0, 4),
+		sw(T1, A0, 8),
+		addiu(T1, 0, 0x77),
+		sw(T1, T0, 0),
+	]);
+	guest.call("sifman", 7, addiu(A1, 0, 1));
+	guest.epilogue(1);
+
+	let thread = guest.prologue();
+	// 1000 microseconds are 36 864 cycles.
+	guest.call("thbase", 33, addiu(A0, 0, 1000));
+	guest.log(1);
+	guest.call("vblank", 4, NOP);
+	guest.log(2);
+	guest.epilogue(0);
+
+	let start = guest.prologue();
+	guest.address(A2, handler);
+	guest.emit(&[addiu(A0, 0, 0), addiu(A1, 0, 1)]);
+	guest.call("vblank", 8, addu(A3, 0, 0));
+	guest.spawn(thread, 30);
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	machine.load(&guest.build(start));
+	machine.run(20_000);
+	assert_eq!(machine.log(), [0u32; 0]);
+	assert!(!machine.sif.iop.busy(), "asleep until its delay ends");
+	let wake = machine.sif.iop.next_wake().unwrap();
+	assert!((36_000..45_000).contains(&wake), "{wake}");
+	machine.run(30_000);
+	assert_eq!(machine.log(), [1]);
+	assert_eq!(machine.word(0x2000), 0);
+	assert_eq!(machine.sif.iop.next_wake(), None);
+	machine.sif.iop.vertical_blank(false);
+	machine.run(2_000);
+	assert_eq!(machine.log(), [1, 2]);
+	assert_eq!(machine.word(0x2000), 0x77);
+}
+
+#[test]
+fn a_command_of_the_ee_reaches_its_handler_which_answers() {
+	let mut guest = Guest::new(&[("sifcmd", &[10, 12])]);
+	// Echoes the word after the header, incremented, as command 0x21.
+	let handler = guest.prologue();
+	guest.emit(&[lw(T0, A0, 16), NOP, addiu(T0, T0, 1)]);
+	guest.address(A1, DATA);
+	guest.emit(&[
+		sw(T0, A1, 16),
+		addiu(A0, 0, 0x21),
+		addiu(A2, 0, 20),
+		addu(A3, 0, 0),
+		sw(0, SP, 16),
+	]);
+	guest.call("sifcmd", 12, sw(0, SP, 20));
+	guest.epilogue(0);
+
+	let start = guest.prologue();
+	guest.address(A1, handler);
+	guest.emit(&[addiu(A0, 0, 0x20)]);
+	guest.call("sifcmd", 10, addu(A2, 0, 0));
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	machine.load(&guest.build(start));
+	for (i, word) in [20, 0, 0x20, 0, 41].into_iter().enumerate() {
+		write_u32(&mut machine.ram, SEND + at(i), word);
+	}
+	for (i, word) in [SEND, 0x0001_0000, 20, 0x44].into_iter().enumerate() {
+		write_u32(&mut machine.ram, DESCRIPTORS + at(i), word);
+	}
+	machine
+		.sif
+		.execute_sif_set_dma(DESCRIPTORS, 1, &mut machine.ram);
+	machine.run(1_000);
+	assert!(machine.sif.deliver_sif0_reply(&mut machine.ram));
+	assert_eq!(machine.word(COMMAND_BUFFER), 20);
+	assert_eq!(machine.word(COMMAND_BUFFER + 8), 0x21);
+	assert_eq!(machine.word(COMMAND_BUFFER + 16), 42);
+}
+
+#[test]
+fn an_import_nothing_implements_is_recorded_and_fails() {
+	let mut guest = Guest::new(&[("sysmem", &[99]), ("nothing", &[4])]);
+	let start = guest.prologue();
+	guest.call("sysmem", 99, NOP);
+	guest.address(T0, DATA);
+	guest.emit(&[sw(V0, T0, 0)]);
+	guest.call("nothing", 4, NOP);
+	guest.epilogue(2);
+	let mut machine = Machine::new();
+	let (_, result) = machine.load(&guest.build(start));
+	assert_eq!(result, 2);
+	let base = machine.module_base();
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + DATA), u32::MAX);
+	assert_eq!(
+		machine.sif.iop.unimplemented(),
+		[
+			("nothing".to_owned(), 4, "guest".to_owned(), 1),
+			("sysmem".to_owned(), 99, "guest".to_owned(), 1),
+		]
+	);
+}
+
+#[test]
+fn a_crashing_module_is_stopped_and_still_answered() {
+	let mut guest = Guest::new(&[]);
+	let start = guest.emit(&[lui(T0, 0x7000), lw(T1, T0, 0), NOP]);
+	let mut machine = Machine::new();
+	let (id, result) = machine.load(&guest.build(start));
+	assert_eq!((id, result), (1, 1));
+	assert!(machine.sif.iop.messages()[0].0.starts_with("fault:"));
+}

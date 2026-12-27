@@ -1,0 +1,960 @@
+//! The second processor of the console: the I/O processor that runs a game's own modules.
+//!
+//! The modules' code is interpreted ([`cpu`]); the kernel libraries they import are answered
+//! in Rust, by library name and ordinal. An import nothing implements is recorded and reported
+//! as failed, never silently accepted.
+
+#[cfg(test)]
+pub(crate) mod asm;
+pub(crate) mod bus;
+mod cdvd;
+mod clib;
+pub(crate) mod cpu;
+mod intr;
+pub mod irx;
+pub(crate) mod memory;
+mod sifcmd;
+mod sync;
+#[cfg(test)]
+pub(crate) mod test_module;
+#[cfg(test)]
+mod tests;
+mod thread;
+
+use std::collections::{BTreeMap, VecDeque};
+
+use reforgeon_disc::DiscImage;
+
+use bus::{Bus, Io};
+use cpu::{Cpu, Exit};
+use irx::IrxImage;
+use memory::{Allocator, Placement};
+
+/// EE clock cycles per IOP cycle.
+pub(crate) const EE_CYCLES_PER_CYCLE: u64 = 8;
+/// IOP clock in Hz, the unit of the kernel's system time.
+const CLOCK_HZ: u64 = 36_864_000;
+/// IOP cycles per 48 kHz sample.
+const CYCLES_PER_SAMPLE: u64 = CLOCK_HZ / 48_000;
+/// Cycles a busy IOP is left behind the EE before it runs: about 14 microseconds.
+const SLICE: u64 = 512;
+/// Samples the SPU2 is advanced by at a time.
+const SAMPLE_BATCH: u64 = 64;
+/// Longest a module's start routine may run before the loader stops waiting for it.
+const START_LIMIT: u64 = 4 * CLOCK_HZ;
+const MAX_QUEUED_LOADS: usize = 32;
+const MAX_STUBS: usize = 8192;
+const MAX_MESSAGES: usize = 24;
+const STACK_SIZE: u32 = 0x4000;
+const START_PRIORITY: u32 = 8;
+
+/// Return addresses in kernel memory, each holding one reserved instruction.
+const TRAMPOLINES: u32 = 0x0100;
+const RETURN_THREAD: u32 = 0;
+const RETURN_MODULE: u32 = 1;
+const RETURN_INTERRUPT: u32 = 2;
+const RETURN_RPC: u32 = 3;
+const RETURN_EXEC: u32 = 4;
+const TRAMPOLINE_COUNT: u32 = 5;
+/// Kernel entry numbers from here name a trampoline, not an import.
+const TRAMPOLINE_CODE: u32 = 0x0200_0000;
+
+const fn trampoline(which: u32) -> u32 {
+	TRAMPOLINES + which * 4
+}
+
+/// Modules the runtime answers for itself, so their own code is not started.
+const ANSWERED_MODULES: &[&str] = &[
+	"sio2man",
+	"xsio2man",
+	"freesio2",
+	"sio2d",
+	"padman",
+	"xpadman",
+	"freepad",
+	"mtapman",
+	"xmtapman",
+	"multitap_manager",
+	"mcman",
+	"xmcman",
+	"mcman_cex",
+	"mcserv",
+	"xmcserv",
+	"mc2_d",
+	"dbcman",
+	"dbc_manager",
+	"ds1_d",
+	"ds2_d",
+	"ds1u_d",
+	"ds2u_d",
+	"ds2o_d",
+	"libpad2",
+	"usbd",
+	"usb_driver",
+	"usbkb",
+	"usbmouse",
+	"fileio",
+	"loadfile",
+	"cdvdman",
+	"cdvdfsv",
+	"eesync",
+	"iopheap",
+	"sifman",
+	"sifcmd",
+	"dev9",
+	"atad",
+	"hdd",
+	"pfs",
+	"smap",
+	"inet",
+	"inetctl",
+	"netcnf",
+	"ilink",
+];
+
+/// Whether the runtime's own services stand in for the module with this name or file name.
+pub(crate) fn is_answered(name: &str, path: &str) -> bool {
+	let file = path
+		.rsplit(['\\', '/', ':'])
+		.next()
+		.unwrap_or_default()
+		.split(['.', ';'])
+		.next()
+		.unwrap_or_default();
+	[name, file].iter().any(|candidate| {
+		ANSWERED_MODULES
+			.iter()
+			.any(|known| candidate.eq_ignore_ascii_case(known))
+	})
+}
+
+/// Memory of both processors and the disc, for the duration of one call into the IOP.
+pub(crate) struct Env<'a> {
+	/// IOP RAM.
+	pub ram: &'a mut [u8],
+	/// EE main memory.
+	pub ee: &'a mut [u8],
+	pub disc: Option<&'a DiscImage>,
+}
+
+/// An RPC request of the EE that is waiting for the IOP.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Ticket {
+	/// The request packet, which the completion echoes.
+	pub packet: Vec<u8>,
+	pub client: u32,
+	/// Command id of the request: bind or call.
+	pub command: u32,
+	pub server: u32,
+	pub receive: u32,
+	pub receive_size: u32,
+}
+
+/// Something the IOP sends to the EE.
+#[derive(Debug, Clone)]
+pub(crate) enum Outbound {
+	/// A request is complete; `data` lands in EE memory ahead of the notification.
+	Complete { ticket: Ticket, data: Vec<u8> },
+	/// A `SIF` command packet for the EE's handler.
+	Command {
+		packet: Vec<u8>,
+		data: Option<(u32, Vec<u8>)>,
+	},
+}
+
+/// How a kernel function ends.
+enum Call {
+	/// Sets `v0` and returns to the caller.
+	Return(u32),
+	/// The function already decided where execution continues.
+	Done,
+	/// Nothing implements it.
+	Missing,
+}
+
+/// A placed module.
+#[derive(Debug, Clone)]
+struct Module {
+	id: i32,
+	name: String,
+	base: u32,
+}
+
+/// An import stub answered in Rust.
+#[derive(Debug, Clone)]
+struct Stub {
+	library: String,
+	ordinal: u16,
+	module: String,
+}
+
+/// An import stub in memory, so that a library registered later can take it over.
+#[derive(Debug, Clone)]
+struct Link {
+	address: u32,
+	library: String,
+	ordinal: u16,
+	/// Index in [`Iop::stubs`].
+	stub: u32,
+}
+
+#[derive(Debug, Clone)]
+struct LoadRequest {
+	image: IrxImage,
+	id: i32,
+	path: String,
+	arguments: Vec<u8>,
+	ticket: Option<Ticket>,
+}
+
+#[derive(Debug, Clone)]
+struct Loading {
+	id: i32,
+	name: String,
+	thread: i32,
+	base: u32,
+	arguments: u32,
+	ticket: Option<Ticket>,
+	deadline: u64,
+}
+
+/// State of the emulated I/O processor.
+pub struct Iop {
+	/// The context that runs: the current thread's, or an interrupt handler's.
+	cpu: Cpu,
+	io: Io,
+	cycles: u64,
+	memory: Allocator,
+	modules: Vec<Module>,
+	/// Libraries modules offer: entry addresses by ordinal.
+	libraries: BTreeMap<String, Vec<u32>>,
+	stubs: Vec<Stub>,
+	links: Vec<Link>,
+	threads: thread::Threads,
+	sync: sync::Objects,
+	intr: intr::Interrupts,
+	rpc: sifcmd::Rpc,
+	cdvd: cdvd::Drive,
+	queued: VecDeque<LoadRequest>,
+	loading: Option<Loading>,
+	outbox: Vec<Outbound>,
+	/// Calls nothing implements, by `(library, ordinal, calling module)`.
+	unimplemented: BTreeMap<(String, u16, String), u64>,
+	/// What modules printed, with repeats counted.
+	messages: Vec<(String, u64)>,
+	pub(crate) disc_reads: u64,
+	/// SPU2 samples produced so far.
+	samples: u64,
+	/// A module was loaded, so the processor has something to do.
+	active: bool,
+	/// Cycle before which nothing happens unless the other processor or the blank says so.
+	wake: u64,
+	/// Cycle of the next delay, timer or transfer while running; zero to look again.
+	timed: u64,
+}
+
+impl Default for Iop {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+impl Iop {
+	#[must_use]
+	pub fn new() -> Self {
+		Self {
+			cpu: Cpu::default(),
+			io: Io::default(),
+			cycles: 0,
+			memory: Allocator::default(),
+			modules: Vec::new(),
+			libraries: BTreeMap::new(),
+			stubs: Vec::new(),
+			links: Vec::new(),
+			threads: thread::Threads::default(),
+			sync: sync::Objects::default(),
+			intr: intr::Interrupts::default(),
+			rpc: sifcmd::Rpc::default(),
+			cdvd: cdvd::Drive::default(),
+			queued: VecDeque::new(),
+			loading: None,
+			outbox: Vec::new(),
+			unimplemented: BTreeMap::new(),
+			messages: Vec::new(),
+			disc_reads: 0,
+			samples: 0,
+			active: false,
+			wake: u64::MAX,
+			timed: 0,
+		}
+	}
+
+	/// Restarts the processor, as when the EE reboots it: modules, threads and memory are
+	/// gone. Sound memory and what was recorded for tracing stay.
+	pub(crate) fn reset(&mut self) {
+		let mut fresh = Self::new();
+		std::mem::swap(&mut fresh.io.spu2, &mut self.io.spu2);
+		fresh.cycles = self.cycles;
+		fresh.samples = self.samples;
+		fresh.unimplemented = std::mem::take(&mut self.unimplemented);
+		fresh.messages = std::mem::take(&mut self.messages);
+		fresh.disc_reads = self.disc_reads;
+		*self = fresh;
+	}
+
+	/// The sound processor the IOP drives.
+	#[must_use]
+	pub const fn spu2(&self) -> &crate::spu2::Spu2State {
+		&self.io.spu2
+	}
+
+	#[must_use]
+	pub const fn spu2_mut(&mut self) -> &mut crate::spu2::Spu2State {
+		&mut self.io.spu2
+	}
+
+	/// `sysmem` for the EE's IOP heap service; zero when nothing fits.
+	pub(crate) fn heap_allocate(&mut self, size: u32, placement: Placement) -> u32 {
+		self.memory.allocate(size, placement).unwrap_or(0)
+	}
+
+	pub(crate) fn heap_free(&mut self, address: u32) -> bool {
+		self.memory.free(address)
+	}
+
+	pub(crate) fn take_outbox(&mut self) -> Vec<Outbound> {
+		std::mem::take(&mut self.outbox)
+	}
+
+	/// Names of the modules that are resident.
+	#[must_use]
+	pub fn module_names(&self) -> Vec<String> {
+		self.modules
+			.iter()
+			.map(|m| format!("{}@{:05X}", m.name, m.base))
+			.collect()
+	}
+
+	/// Calls nothing implements: library, ordinal, calling module and count.
+	#[must_use]
+	pub fn unimplemented(&self) -> Vec<(String, u16, String, u64)> {
+		self.unimplemented
+			.iter()
+			.map(|((library, ordinal, module), &count)| {
+				(library.clone(), *ordinal, module.clone(), count)
+			})
+			.collect()
+	}
+
+	/// Distinct lines the modules printed, with their counts.
+	#[must_use]
+	pub fn messages(&self) -> &[(String, u64)] {
+		&self.messages
+	}
+
+	/// Hardware registers touched that nothing implements.
+	#[must_use]
+	pub fn unknown_registers(&self) -> Vec<u32> {
+		self.io.unknown.iter().copied().collect()
+	}
+
+	/// One line per thread: identifier, priority, state and address.
+	#[must_use]
+	pub fn thread_states(&self) -> Vec<String> {
+		self.threads.describe(&self.cpu)
+	}
+
+	fn record_missing(&mut self, library: &str, ordinal: u16, module: &str) {
+		let key = (library.to_owned(), ordinal, module.to_owned());
+		if self.unimplemented.len() < 256 || self.unimplemented.contains_key(&key) {
+			*self.unimplemented.entry(key).or_insert(0) += 1;
+		}
+	}
+
+	fn record_message(&mut self, text: &str) {
+		let text: String = text
+			.trim_end()
+			.chars()
+			.take(96)
+			.map(|c| if c.is_control() { '.' } else { c })
+			.collect();
+		if let Some(entry) = self.messages.iter_mut().find(|m| m.0 == text) {
+			entry.1 += 1;
+		} else if self.messages.len() < MAX_MESSAGES {
+			self.messages.push((text, 1));
+		}
+	}
+
+	/// Queues a module for loading and starting. `ticket` is completed with the module's id
+	/// and the value its start routine returns.
+	pub(crate) fn load(
+		&mut self,
+		image: IrxImage,
+		id: i32,
+		path: String,
+		arguments: Vec<u8>,
+		ticket: Option<Ticket>,
+		env: &mut Env<'_>,
+	) {
+		if !self.active {
+			self.active = true;
+			Self::install_trampolines(env.ram);
+		}
+		self.stir();
+		if self.queued.len() < MAX_QUEUED_LOADS {
+			self.queued.push_back(LoadRequest {
+				image,
+				id,
+				path,
+				arguments,
+				ticket,
+			});
+		} else if let Some(ticket) = ticket {
+			self.complete_load(ticket, id, 1);
+		}
+		self.start_next_module(env);
+	}
+
+	fn install_trampolines(ram: &mut [u8]) {
+		for which in 0..TRAMPOLINE_COUNT {
+			let word = (cpu::HLE_OPCODE << 26) | TRAMPOLINE_CODE | which;
+			write_u32(ram, trampoline(which), word);
+		}
+	}
+
+	fn complete_load(&mut self, ticket: Ticket, id: i32, result: u32) {
+		let mut data = id.to_le_bytes().to_vec();
+		data.extend_from_slice(&result.to_le_bytes());
+		data.truncate(ticket.receive_size as usize);
+		self.outbox.push(Outbound::Complete { ticket, data });
+	}
+
+	fn start_next_module(&mut self, env: &mut Env<'_>) {
+		while self.loading.is_none() {
+			let Some(request) = self.queued.pop_front() else {
+				return;
+			};
+			let id = request.id;
+			let ticket = request.ticket.clone();
+			if let Err(reason) = self.place_and_start(request, env) {
+				self.record_message(&format!("loader: {reason}"));
+				if let Some(ticket) = ticket {
+					// The id is still valid to the caller; the result says the start failed.
+					self.complete_load(ticket, id, 1);
+				}
+			}
+		}
+	}
+
+	fn place_and_start(&mut self, request: LoadRequest, env: &mut Env<'_>) -> Result<(), String> {
+		let LoadRequest {
+			image,
+			id,
+			path,
+			arguments,
+			ticket,
+		} = request;
+		let name = if image.name.is_empty() {
+			path.rsplit(['\\', '/', ':'])
+				.next()
+				.unwrap_or_default()
+				.to_owned()
+		} else {
+			image.name.clone()
+		};
+		let placement = image.fixed_base().map_or(Placement::Low, Placement::At);
+		let base = self
+			.memory
+			.allocate(image.size(), placement)
+			.ok_or_else(|| format!("no memory for {name}"))?;
+		let bytes = match image.relocate(base) {
+			Ok(bytes) => bytes,
+			Err(error) => {
+				self.memory.free(base);
+				return Err(format!("{name}: {error}"));
+			}
+		};
+		write_bytes(env.ram, base, &bytes);
+		self.modules.push(Module {
+			id,
+			name: name.clone(),
+			base,
+		});
+		for table in irx::import_tables(&bytes, base) {
+			for (address, ordinal) in table.stubs {
+				self.link(env.ram, address, &table.library, ordinal, &name);
+			}
+		}
+
+		let argument_block = self
+			.memory
+			.allocate(0x200, Placement::High)
+			.ok_or("no memory for arguments")?;
+		let count = write_arguments(env.ram, argument_block, &path, &arguments);
+		let entry = base.wrapping_add(image.entry);
+		let thread = self
+			.create_thread(
+				entry,
+				STACK_SIZE,
+				START_PRIORITY,
+				base.wrapping_add(image.gp),
+			)
+			.ok_or("no memory for the start thread")?;
+		self.start_thread(
+			thread,
+			&[count, argument_block],
+			trampoline(RETURN_MODULE),
+			env.ram,
+		);
+		self.loading = Some(Loading {
+			id,
+			name,
+			thread,
+			base,
+			arguments: argument_block,
+			ticket,
+			deadline: self.cycles + START_LIMIT,
+		});
+		Ok(())
+	}
+
+	/// The start routine of the module being loaded returned `result`.
+	fn module_started(&mut self, result: u32, env: &mut Env<'_>) {
+		let Some(loading) = self.loading.take() else {
+			return;
+		};
+		self.memory.free(loading.arguments);
+		self.delete_thread_now(loading.thread);
+		// `MODULE_NO_RESIDENT_END`: the module asks to be unloaded.
+		if result & 3 == 1 {
+			self.memory.free(loading.base);
+			self.modules.retain(|m| m.id != loading.id);
+		}
+		if let Some(ticket) = loading.ticket {
+			self.complete_load(ticket, loading.id, result);
+		}
+		self.start_next_module(env);
+	}
+
+	/// Points an import stub at the library that offers the function, or at the kernel.
+	fn link(&mut self, ram: &mut [u8], address: u32, library: &str, ordinal: u16, module: &str) {
+		let stub = u32::try_from(self.stubs.len()).unwrap_or(u32::MAX);
+		if self.stubs.len() >= MAX_STUBS {
+			return;
+		}
+		self.stubs.push(Stub {
+			library: library.to_owned(),
+			ordinal,
+			module: module.to_owned(),
+		});
+		let link = Link {
+			address,
+			library: library.to_owned(),
+			ordinal,
+			stub,
+		};
+		self.patch(ram, &link);
+		self.links.push(link);
+	}
+
+	fn patch(&self, ram: &mut [u8], link: &Link) {
+		let exported = self
+			.libraries
+			.get(&link.library)
+			.and_then(|entries| entries.get(usize::from(link.ordinal)));
+		let word = match exported {
+			// `j entry`; the delay slot of the stub changes nothing.
+			Some(&entry) => (2 << 26) | ((entry >> 2) & 0x03FF_FFFF),
+			None => (cpu::HLE_OPCODE << 26) | link.stub,
+		};
+		write_u32(ram, link.address, word);
+	}
+
+	/// `RegisterLibraryEntries`: a module offers the functions of the table at `address`.
+	fn register_library(&mut self, ram: &mut [u8], address: u32) -> u32 {
+		let Some(table) = irx::export_table(ram, address & 0x001F_FFFF) else {
+			return u32::MAX;
+		};
+		if self.libraries.len() >= 64 {
+			return u32::MAX;
+		}
+		let name = table.library.clone();
+		self.libraries.insert(table.library, table.entries);
+		for link in self.links.iter().filter(|l| l.library == name) {
+			self.patch(ram, link);
+		}
+		0
+	}
+
+	fn release_library(&mut self, ram: &mut [u8], address: u32) -> u32 {
+		let Some(table) = irx::export_table(ram, address & 0x001F_FFFF) else {
+			return u32::MAX;
+		};
+		self.libraries.remove(&table.library);
+		for link in self.links.iter().filter(|l| l.library == table.library) {
+			self.patch(ram, link);
+		}
+		0
+	}
+
+	/// Arguments of the running kernel call: `a0..a3`, then the stack.
+	fn argument(&self, ram: &[u8], index: u32) -> u32 {
+		match index {
+			0..4 => self.cpu.reg(4 + u8::try_from(index).unwrap_or(0)),
+			_ => read_u32(ram, self.cpu.reg(29).wrapping_add(index.saturating_mul(4))),
+		}
+	}
+
+	fn kernel_call(&mut self, code: u32, env: &mut Env<'_>) {
+		self.cpu.settle();
+		if code >= TRAMPOLINE_CODE {
+			self.returned(code - TRAMPOLINE_CODE, env);
+			return;
+		}
+		let Some(stub) = self.stubs.get(code as usize).cloned() else {
+			self.fault(self.cpu.pc.wrapping_sub(4), "a stray kernel entry");
+			return;
+		};
+		// Return first: a function that blocks or calls module code overrides it.
+		let ra = self.cpu.reg(31);
+		self.cpu.jump(ra);
+		let result = match stub.library.as_str() {
+			"sysmem" => self.sysmem(stub.ordinal, env),
+			"loadcore" => self.loadcore(stub.ordinal, env),
+			"intrman" => self.intrman(stub.ordinal, env),
+			"thbase" => self.thbase(stub.ordinal, env),
+			"thsemap" => self.thsemap(stub.ordinal, env),
+			"thevent" => self.thevent(stub.ordinal, env),
+			"thmsgbx" => self.thmsgbx(stub.ordinal, env),
+			"vblank" => self.vblank_library(stub.ordinal, env),
+			"timrman" => self.timrman(stub.ordinal, env),
+			"sysclib" => self.sysclib(stub.ordinal, env),
+			"stdio" => self.stdio(stub.ordinal, env),
+			"sifman" => self.sifman(stub.ordinal, env),
+			"sifcmd" => self.sifcmd(stub.ordinal, env),
+			"cdvdman" => self.cdvdman(stub.ordinal, env),
+			"ioman" | "iomanx" => self.ioman(stub.ordinal, env),
+			_ => Call::Missing,
+		};
+		match result {
+			Call::Return(value) => self.cpu.set(2, value),
+			Call::Done => {}
+			Call::Missing => {
+				self.record_missing(&stub.library, stub.ordinal, &stub.module);
+				// `KE_ERROR`: a caller must not take a function that did nothing as done.
+				self.cpu.set(2, u32::MAX);
+			}
+		}
+	}
+
+	/// Module code returned to one of the kernel's return addresses.
+	fn returned(&mut self, which: u32, env: &mut Env<'_>) {
+		match which {
+			RETURN_THREAD => self.exit_thread(false),
+			RETURN_MODULE => {
+				let result = self.cpu.reg(2);
+				self.module_started(result, env);
+			}
+			RETURN_INTERRUPT => self.leave_interrupt(env),
+			RETURN_RPC => self.rpc_returned(env),
+			RETURN_EXEC => self.exec_returned(env),
+			_ => self.fault(self.cpu.pc, "an unknown return address"),
+		}
+	}
+
+	/// Stops whatever runs: module code did something the processor cannot.
+	fn fault(&mut self, at: u32, what: &str) {
+		let module = self
+			.memory
+			.block_of(at)
+			.and_then(|(base, _)| self.modules.iter().find(|m| m.base == base))
+			.map_or_else(
+				|| format!("{at:08X}"),
+				|m| format!("{}+{:X}", m.name, (at & 0x001F_FFFF) - m.base),
+			);
+		self.record_message(&format!("fault: {what} in {module}"));
+		if self.intr.in_handler() {
+			self.abandon_interrupt();
+		} else {
+			self.abandon_thread();
+		}
+	}
+
+	fn sysmem(&mut self, ordinal: u16, env: &mut Env<'_>) -> Call {
+		let a = [0, 1, 2].map(|i| self.argument(env.ram, i));
+		match ordinal {
+			4 => {
+				let placement = match a[0] {
+					1 => Placement::High,
+					2 => Placement::At(a[2]),
+					_ => Placement::Low,
+				};
+				Call::Return(self.memory.allocate(a[1], placement).unwrap_or(0))
+			}
+			5 => Call::Return(if self.memory.free(a[0]) { 0 } else { u32::MAX }),
+			6 => Call::Return(0x0020_0000),
+			7 => Call::Return(self.memory.largest_free()),
+			8 => Call::Return(self.memory.total_free()),
+			// Top address and size of the block around an address.
+			9 => Call::Return(self.memory.block_of(a[0]).map_or(u32::MAX, |b| b.0)),
+			10 => Call::Return(self.memory.block_of(a[0]).map_or(u32::MAX, |b| b.1)),
+			14 => {
+				let text = self.format(env.ram, a[0], 1);
+				self.record_message(&text);
+				Call::Return(0)
+			}
+			_ => Call::Missing,
+		}
+	}
+
+	fn loadcore(&mut self, ordinal: u16, env: &mut Env<'_>) -> Call {
+		match ordinal {
+			// Cache maintenance: nothing is cached. 27 picks what a reboot does to a library.
+			4 | 5 | 27 => Call::Return(0),
+			6 => {
+				let table = self.argument(env.ram, 0);
+				Call::Return(self.register_library(env.ram, table))
+			}
+			7 => {
+				let table = self.argument(env.ram, 0);
+				Call::Return(self.release_library(env.ram, table))
+			}
+			_ => Call::Missing,
+		}
+	}
+
+	/// Whether the processor has code to run at once.
+	fn runnable(&self) -> bool {
+		self.intr.in_handler() || self.intr.deliverable(&self.cpu) || self.threads.any_ready()
+	}
+
+	/// Cycle at which the processor next does something of its own, or `None` when only the
+	/// other processor or the vertical blank can give it work.
+	pub(crate) const fn next_wake(&self) -> Option<u64> {
+		if self.wake == u64::MAX {
+			None
+		} else {
+			Some(self.wake)
+		}
+	}
+
+	/// Something outside gave the processor work: run it at the next opportunity.
+	fn stir(&mut self) {
+		if self.active {
+			self.wake = 0;
+		}
+	}
+
+	/// Whether modules are still loading or running, so a service may yet appear.
+	pub(crate) fn busy(&self) -> bool {
+		self.active && (self.loading.is_some() || !self.queued.is_empty() || self.runnable())
+	}
+
+	fn next_timed_event(&self) -> Option<u64> {
+		let spu_irq = self.io.spu2.irq_armed() && self.io.spu2.voices_active > 0;
+		[
+			self.threads.next_delay(),
+			self.intr.next_due(),
+			self.cdvd.next_due(),
+			self.loading.as_ref().map(|l| l.deadline),
+			spu_irq.then(|| (self.samples + SAMPLE_BATCH) * CYCLES_PER_SAMPLE),
+		]
+		.into_iter()
+		.flatten()
+		.min()
+	}
+
+	/// Raises everything whose time has come.
+	fn process_timed_events(&mut self, env: &mut Env<'_>) {
+		let now = self.cycles;
+		self.advance_sound(now);
+		self.wake_delayed(now);
+		self.fire_timers(now);
+		self.cdvd_events(now, env);
+		if self.loading.as_ref().is_some_and(|l| l.deadline <= now)
+			&& let Some(loading) = self.loading.as_mut()
+			&& let Some(ticket) = loading.ticket.take()
+		{
+			// The caller stops waiting; the start routine keeps running.
+			loading.deadline = u64::MAX;
+			let (id, name) = (loading.id, loading.name.clone());
+			self.record_message(&format!("loader: {name} did not return in time"));
+			self.complete_load(ticket, id, 0);
+		}
+	}
+
+	fn advance_sound(&mut self, now: u64) {
+		let due = now / CYCLES_PER_SAMPLE;
+		let behind = due.saturating_sub(self.samples);
+		if behind >= SAMPLE_BATCH {
+			// After a long gap only the most recent samples are produced.
+			let count = behind.min(4096);
+			let _ = self.io.spu2.mix_frames(usize::try_from(count).unwrap_or(0));
+			self.samples = due;
+		}
+		if self.io.spu2.take_irq() {
+			self.raise_irq(intr::IRQ_SPU2);
+		}
+	}
+
+	/// Carries out a DMA transfer a module has just started on an SPU2 channel.
+	fn start_dma(&mut self, env: &mut Env<'_>) {
+		for core in 0..2 {
+			let channel = self.io.dma[core];
+			if !channel.started {
+				continue;
+			}
+			self.io.dma[core].started = false;
+			let blocks = (channel.bcr >> 16).max(1);
+			let length = (channel.bcr & 0xFFFF)
+				.saturating_mul(blocks)
+				.saturating_mul(4)
+				.min(0x0020_0000) as usize;
+			let start = (channel.madr as usize & 0x001F_FFFF).min(env.ram.len());
+			let end = start.saturating_add(length).min(env.ram.len());
+			if channel.chcr & bus::CHCR_FROM_MEMORY != 0 {
+				self.io.spu2.dma_write(core, &env.ram[start..end]);
+			} else {
+				self.io.spu2.dma_read(core, &mut env.ram[start..end]);
+			}
+			let length = u64::try_from(length).unwrap_or(0);
+			// An `AutoDMA` block lasts as long as it plays: 256 stereo samples per KiB.
+			let duration = if self.io.spu2.auto_dma(core) {
+				length * CYCLES_PER_SAMPLE / 4
+			} else {
+				length / 4 + 64
+			};
+			self.intr.dma_done_at(core, self.cycles + duration.max(64));
+		}
+	}
+
+	fn dma_finished(&mut self, core: usize) {
+		if let Some(channel) = self.io.dma.get_mut(core) {
+			channel.chcr &= !bus::CHCR_BUSY;
+			channel.madr = channel
+				.madr
+				.wrapping_add((channel.bcr & 0xFFFF) * (channel.bcr >> 16).max(1) * 4);
+		}
+		self.raise_irq(intr::IRQ_DMA_SPU2[core & 1]);
+	}
+
+	/// Runs the processor up to IOP cycle `until`, if it has anything to do by then.
+	pub(crate) fn run(&mut self, until: u64, env: &mut Env<'_>) {
+		if until < self.wake {
+			// The sound processor catches up when it next matters.
+			return;
+		}
+		if !self.runnable() {
+			// Nothing ran since it went to sleep: resume at the time of the event.
+			self.cycles = self.cycles.max(self.wake.min(until));
+			if self.wake == 0 {
+				self.cycles = self.cycles.max(until.saturating_sub(SLICE));
+			}
+		}
+		self.timed = 0;
+		while self.cycles < until {
+			if self.cycles >= self.timed {
+				self.process_timed_events(env);
+				self.timed = self.next_timed_event().unwrap_or(u64::MAX);
+			}
+			if !self.intr.in_handler() {
+				if self.intr.deliverable(&self.cpu) {
+					self.enter_interrupt();
+				} else {
+					self.schedule();
+				}
+			}
+			let limit = self.timed.clamp(self.cycles + 1, until);
+			if !self.intr.in_handler() && self.threads.current().is_none() {
+				self.cycles = limit;
+				continue;
+			}
+			self.interpret(limit, env);
+		}
+		self.process_timed_events(env);
+		self.wake = if self.runnable() {
+			self.cycles + SLICE
+		} else {
+			self.next_timed_event().unwrap_or(u64::MAX)
+		};
+	}
+
+	/// Interprets until `limit` or until the kernel is entered.
+	fn interpret(&mut self, limit: u64, env: &mut Env<'_>) {
+		while self.cycles < limit {
+			self.cycles += 1;
+			let exit = self.cpu.step(&mut Bus {
+				ram: &mut *env.ram,
+				io: &mut self.io,
+			});
+			match exit {
+				Exit::Continue => {
+					if self.io.dma[0].started || self.io.dma[1].started {
+						self.start_dma(env);
+						self.timed = 0;
+						return;
+					}
+				}
+				Exit::Kernel(code) => {
+					self.kernel_call(code, env);
+					// The call may have set a delay, a timer or an alarm.
+					self.timed = 0;
+					return;
+				}
+				Exit::Syscall => return self.fault(self.cpu.pc.wrapping_sub(4), "`syscall`"),
+				Exit::Break => return self.fault(self.cpu.pc.wrapping_sub(4), "`break`"),
+				Exit::Fault(address) => {
+					let at = self.cpu.pc.wrapping_sub(4);
+					return self.fault(at, &format!("a bad access to {address:08X}"));
+				}
+			}
+		}
+	}
+}
+
+/// Writes `path` and the NUL-separated `arguments` with their pointer table into the block at
+/// `block`; returns `argc`.
+fn write_arguments(ram: &mut [u8], block: u32, path: &str, arguments: &[u8]) -> u32 {
+	const TABLE: u32 = 16 * 4;
+	let mut strings = vec![path.as_bytes()];
+	strings.extend(
+		arguments
+			.split(|&b| b == 0)
+			.filter(|s| !s.is_empty())
+			.take(14),
+	);
+	let mut at = block + TABLE;
+	let mut count = 0;
+	for string in strings {
+		let length = u32::try_from(string.len()).unwrap_or(u32::MAX);
+		if at.saturating_add(length) >= block + 0x1FF {
+			break;
+		}
+		write_u32(ram, block + count * 4, at);
+		write_bytes(ram, at, string);
+		write_bytes(ram, at + length, &[0]);
+		at += length + 1;
+		count += 1;
+	}
+	write_u32(ram, block + count * 4, 0);
+	count
+}
+
+/// The little-endian word at IOP address `address`, or zero outside RAM.
+pub(crate) fn read_u32(ram: &[u8], address: u32) -> u32 {
+	let at = address as usize & 0x001F_FFFF;
+	ram.get(at..at + 4)
+		.and_then(|b| b.try_into().ok())
+		.map_or(0, u32::from_le_bytes)
+}
+
+/// Copies `bytes` to IOP address `address`, cut at the end of RAM.
+pub(crate) fn write_bytes(ram: &mut [u8], address: u32, bytes: &[u8]) {
+	let at = (address as usize & 0x001F_FFFF).min(ram.len());
+	let length = bytes.len().min(ram.len() - at);
+	ram[at..at + length].copy_from_slice(&bytes[..length]);
+}
+
+pub(crate) fn write_u32(ram: &mut [u8], address: u32, value: u32) {
+	write_bytes(ram, address, &value.to_le_bytes());
+}

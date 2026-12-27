@@ -30,7 +30,6 @@ const STEPS_PER_CLOCK_CHECK: u32 = 4096;
 /// SPU2 (48-voice ADPCM mixer), 8 MiB Memory Card, and Native Controllers.
 pub struct Ps2Machine {
 	pub ee: crate::ee::EeState,
-	pub spu2: Spu2State,
 	pub pads: PadBank,
 	pub memcard: Vec<u8>,
 }
@@ -46,7 +45,6 @@ impl Ps2Machine {
 	pub fn new() -> Self {
 		Self {
 			ee: crate::ee::EeState::new(),
-			spu2: Spu2State::new(),
 			pads: PadBank::new(),
 			memcard: vec![0xFF; 8 * 1024 * 1024], // 8 MiB PS2 memory card image
 		}
@@ -82,6 +80,12 @@ impl Ps2Machine {
 				return (FrameRun::OutOfTime, steps);
 			}
 		}
+	}
+
+	/// The sound processor, which the IOP drives.
+	#[must_use]
+	pub const fn spu2(&self) -> &Spu2State {
+		self.ee.sif.iop.spu2()
 	}
 
 	/// Borrows the Graphics Synthesizer (`GS`) state.

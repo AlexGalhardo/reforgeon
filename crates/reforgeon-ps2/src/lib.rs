@@ -20,6 +20,7 @@ pub mod gs;
 pub mod hw;
 mod icache;
 mod idle;
+pub mod iop;
 mod mmi;
 pub mod package;
 pub mod r5900;

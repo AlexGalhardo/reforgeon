@@ -8,6 +8,9 @@ use reforgeon_disc::DiscImage;
 use reforgeon_input::DualShock2State;
 
 use crate::elf::ElfImage;
+use crate::iop::irx::IrxImage;
+use crate::iop::memory::Placement;
+use crate::iop::{Env, Iop, Outbound, Ticket, is_answered};
 
 /// Size of PlayStation 2 IOP local RAM (2 MiB).
 pub const IOP_RAM_SIZE: usize = 2 * 1024 * 1024;
@@ -47,6 +50,12 @@ const SIF_CMD_SET_SREG: u32 = 0x8000_0001;
 const SIF_CMD_INIT: u32 = 0x8000_0002;
 const SIF_CMD_RESET: u32 = 0x8000_0003;
 const SIF_CMD_REND: u32 = 0x8000_0008;
+/// `sceSifGetOtherData`: the EE asks for a block of IOP memory.
+const SIF_CMD_RDATA: u32 = 0x8000_000C;
+/// Lowest address the IOP heap service hands out, clear of the RPC receive buffers.
+const IOP_HEAP_START: u32 = 0x0008_0000;
+/// Largest module file read from the disc.
+const MAX_MODULE: u64 = 2 * 1024 * 1024;
 /// Files the IOP's file manager can hold open at once.
 const MAX_OPEN_FILES: i32 = 32;
 /// Completion of an asynchronous `FILEIO` 3.x call.
@@ -56,7 +65,9 @@ const FIO_ASYNC_HEADER: usize = 12;
 /// Synthetic `rom0:ROMVER` text (version, region, type and build date); no BIOS content.
 const ROM_VERSION: &[u8] = b"0160AC20020207\n\0";
 /// A queued `SIF0` packet and the data the IOP writes to EE memory just before it.
-type SifReply = ([u8; 48], Option<(u32, [u8; 20])>);
+type SifReply = (Vec<u8>, Option<(u32, Vec<u8>)>);
+/// Packets that may wait for `SIF0` at once.
+const MAX_REPLIES: usize = 256;
 /// IOP addresses reported as the RPC server's receive buffers.
 const IOP_RPC_BUFFER: u32 = 0x0005_0000;
 const IOP_RPC_CALLBACK_BUFFER: u32 = 0x0005_8000;
@@ -166,7 +177,8 @@ pub struct SifState {
 	pub pad_dma_buffers: Vec<u32>,
 	/// Last non-command DMA payload sent from EE to IOP (`sdd[0]` in `sceSifCallRpc`).
 	last_send_payload: Vec<u8>,
-	iop_heap_cursor: u32,
+	/// The processor that runs the game's own modules.
+	pub iop: Iop,
 	next_mod_id: u32,
 	next_server_handle: u32,
 	/// Maps synthetic IOP `server` pointer handles -> exact 32-bit `sid` (preserving bit 0!).
@@ -175,6 +187,8 @@ pub struct SifState {
 	open_files: BTreeMap<i32, OpenFile>,
 	/// Paths of the most recent `FILEIO` opens, for boot tracing.
 	pub open_trace: Vec<String>,
+	/// Modules the program asked the IOP to load: a path, or `@address` in IOP memory.
+	pub module_loads: Vec<String>,
 }
 
 impl Default for SifState {
@@ -209,13 +223,14 @@ impl SifState {
 			fio_result_buffer: 0,
 			pad_dma_buffers: Vec::new(),
 			last_send_payload: Vec::new(),
-			iop_heap_cursor: 0x0008_0000,
+			iop: Iop::new(),
 			next_mod_id: 1,
 			next_server_handle: 0x0004_0000,
 			server_handles: BTreeMap::new(),
 			disc: None,
 			open_files: BTreeMap::new(),
 			open_trace: Vec::new(),
+			module_loads: Vec::new(),
 		}
 	}
 
@@ -318,6 +333,12 @@ impl SifState {
 			let is_sys_cmd = (0x8000_0000..=0x8000_0020).contains(&cid);
 			if is_sys_cmd {
 				self.process_sif_packet(&payload, ram);
+			} else if dst == self.sys_regs[0]
+				&& payload.len() >= 16
+				&& self.iop.handles_command(cid)
+			{
+				// A module's own command, sent to the IOP's command buffer.
+				self.iop.command(cid, &payload, &mut self.iop_ram);
 			} else {
 				self.last_send_payload = payload;
 			}
@@ -349,15 +370,15 @@ impl SifState {
 		true
 	}
 
-	fn queue_sif0(&mut self, packet: [u8; 48]) {
-		self.queue_sif0_with_data(packet, None);
+	fn queue_sif0(&mut self, packet: &[u8]) {
+		self.queue_sif0_with_data(packet.to_vec(), None);
 	}
 
 	/// Queues a command together with the data the IOP transfers ahead of it.
-	fn queue_sif0_with_data(&mut self, packet: [u8; 48], data: Option<(u32, [u8; 20])>) {
+	fn queue_sif0_with_data(&mut self, packet: Vec<u8>, data: Option<(u32, Vec<u8>)>) {
 		let main_addr = self.sys_regs[1];
 		if (0x0001_0000..0x0200_0000).contains(&(main_addr & 0x01FF_FFFF))
-			&& self.sif0_queue.len() < 64
+			&& self.sif0_queue.len() < MAX_REPLIES
 		{
 			self.sif0_queue.push_back((packet, data));
 		}
@@ -369,25 +390,69 @@ impl SifState {
 	/// Layout: 16-byte command header, then `rec_id`, `pkt_addr`, `rpc_id`, `client`, `cid`,
 	/// `server`, `buf`, `cbuf`.
 	fn post_sif0_rend(&mut self, pkt: &[u8], client_ptr: u32, orig_cid: u32, server_handle: u32) {
-		let words = [
-			48,
-			0,
-			SIF_CMD_REND,
-			0,
-			read_le_u32(pkt, 16),
-			read_le_u32(pkt, 20),
-			read_le_u32(pkt, 24),
+		let buffers = [IOP_RPC_BUFFER, IOP_RPC_CALLBACK_BUFFER];
+		self.queue_sif0(&rend_packet(
+			pkt,
 			client_ptr,
 			orig_cid,
 			server_handle,
-			IOP_RPC_BUFFER,
-			IOP_RPC_CALLBACK_BUFFER,
-		];
-		let mut rend = [0u8; 48];
-		for (slot, word) in rend.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-			*slot = word.to_le_bytes();
+			buffers,
+		));
+	}
+
+	/// Runs the IOP up to `cycle` of its own clock and queues what it sends to the EE.
+	/// Returns whether a new packet waits for `SIF0`.
+	pub(crate) fn run_iop(&mut self, cycle: u64, ram: &mut [u8]) -> bool {
+		self.iop.run(
+			cycle,
+			&mut Env {
+				ram: &mut self.iop_ram,
+				ee: ram,
+				disc: self.disc.as_ref(),
+			},
+		);
+		self.disc_reads = self
+			.disc_reads
+			.saturating_add(std::mem::take(&mut self.iop.disc_reads));
+		self.drain_iop(ram)
+	}
+
+	fn drain_iop(&mut self, ram: &mut [u8]) -> bool {
+		let before = self.sif0_queue.len();
+		for outbound in self.iop.take_outbox() {
+			match outbound {
+				Outbound::Complete { ticket, data } => {
+					let buffers = self
+						.iop
+						.server_buffers(ticket.server, &self.iop_ram)
+						.unwrap_or([IOP_RPC_BUFFER, IOP_RPC_CALLBACK_BUFFER]);
+					let packet = rend_packet(
+						&ticket.packet,
+						ticket.client,
+						ticket.command,
+						ticket.server,
+						buffers,
+					);
+					self.queue_callback(ticket.client, ram);
+					let data = (!data.is_empty()).then_some((ticket.receive, data));
+					self.queue_sif0_with_data(packet.to_vec(), data);
+				}
+				Outbound::Command { packet, data } => self.queue_sif0_with_data(packet, data),
+			}
 		}
-		self.queue_sif0(rend);
+		self.sif0_queue.len() > before
+	}
+
+	/// Remembers the client's `end_function` for programs without a kernel handler.
+	fn queue_callback(&mut self, client_ptr: u32, ram: &[u8]) {
+		let at = (client_ptr & 0x01FF_FFFF) as usize;
+		if at + 0x24 <= ram.len() {
+			let end_fn = read_le_u32(ram, at + 0x1C);
+			let end_arg = read_le_u32(ram, at + 0x20);
+			if end_fn >= 0x0001_0000 && self.pending_callbacks.len() < 16 {
+				self.pending_callbacks.push((end_fn, end_arg));
+			}
+		}
 	}
 
 	/// Queues `SIF_CMD_SET_SREG (0x8000_0001)` so the guest handler updates `sreg[index]`
@@ -398,7 +463,7 @@ impl SifState {
 		for (slot, word) in packet.as_chunks_mut::<4>().0.iter_mut().zip(words) {
 			*slot = word.to_le_bytes();
 		}
-		self.queue_sif0(packet);
+		self.queue_sif0(&packet);
 	}
 
 	/// Handles a burst of 128-bit quadwords sent over DMAC Channel 6 (`SIF1`, EE -> IOP).
@@ -453,7 +518,9 @@ impl SifState {
 				// IOP rebooted cleanly: keep SMFLAG ready bits raised so sceSifSyncIop completes
 				self.smflag |= 0x0006_0000;
 				self.sys_regs[2] = 1;
+				self.iop.reset();
 			}
+			SIF_CMD_RDATA => self.handle_rdata(bytes, ram),
 			SIF_CMD_BIND => self.handle_rpc_bind(bytes, ram),
 			SIF_CMD_CALL => self.handle_rpc_call(bytes, ram),
 			_ => {}
@@ -470,21 +537,41 @@ impl SifState {
 		if !self.seen_sids.contains(&sid) && self.seen_sids.len() < 32 {
 			self.seen_sids.push(sid);
 		}
-		let server_handle = self.next_server_handle;
-		self.next_server_handle = self.next_server_handle.wrapping_add(0x0100);
-		self.server_handles.insert(server_handle, sid);
-		write_ram_u32(ram, client_ptr.wrapping_add(0x24), server_handle);
-		self.post_sif0_rend(pkt, client_ptr, SIF_CMD_BIND, server_handle);
-		let cphys = (client_ptr & 0x01FF_FFFF) as usize;
-		if cphys + 0x24 <= ram.len() {
-			let end_fn = read_le_u32(ram, cphys + 0x1C);
-			let end_arg = read_le_u32(ram, cphys + 0x20);
-			if end_fn >= 0x0001_0000 && self.pending_callbacks.len() < 16 {
-				self.pending_callbacks.push((end_fn, end_arg));
-			}
+		if let Some((server, buffer, cancel)) = self.iop.server(sid, &self.iop_ram) {
+			write_ram_u32(ram, client_ptr.wrapping_add(0x24), server);
+			let packet = rend_packet(pkt, client_ptr, SIF_CMD_BIND, server, [buffer, cancel]);
+			self.queue_sif0(&packet);
+		} else if self.iop.busy() && !is_known_service(sid) {
+			// A module still starting may register it: the caller binds again.
+			write_ram_u32(ram, client_ptr.wrapping_add(0x24), 0);
+			self.post_sif0_rend(pkt, client_ptr, SIF_CMD_BIND, 0);
+		} else {
+			let server_handle = self.next_server_handle;
+			self.next_server_handle = self.next_server_handle.wrapping_add(0x0100);
+			self.server_handles.insert(server_handle, sid);
+			write_ram_u32(ram, client_ptr.wrapping_add(0x24), server_handle);
+			self.post_sif0_rend(pkt, client_ptr, SIF_CMD_BIND, server_handle);
 		}
+		self.queue_callback(client_ptr, ram);
 	}
 
+	/// Copies the IOP memory `sceSifGetOtherData` asks for.
+	fn handle_rdata(&mut self, pkt: &[u8], ram: &mut [u8]) {
+		if pkt.len() < 44 {
+			return;
+		}
+		let client_ptr = read_le_u32(pkt, 28);
+		let source = read_le_u32(pkt, 32) as usize & (IOP_RAM_SIZE - 1);
+		let destination = read_le_u32(pkt, 36);
+		let size = (read_le_u32(pkt, 40) as usize).min(IOP_RAM_SIZE - source);
+		let data = self.iop_ram[source..source + size].to_vec();
+		let buffers = [IOP_RPC_BUFFER, IOP_RPC_CALLBACK_BUFFER];
+		let packet = rend_packet(pkt, client_ptr, SIF_CMD_RDATA, 0, buffers);
+		self.queue_sif0_with_data(packet.to_vec(), Some((destination, data)));
+		self.queue_callback(client_ptr, ram);
+	}
+
+	#[expect(clippy::too_many_lines, reason = "one arm per service")]
 	fn handle_rpc_call(&mut self, pkt: &[u8], ram: &mut [u8]) {
 		if pkt.len() < 56 {
 			return;
@@ -507,19 +594,19 @@ impl SifState {
 			.server_handles
 			.get(&raw_server)
 			.copied()
+			.or_else(|| self.iop.server_id(raw_server))
 			.unwrap_or(raw_server);
 		if sid != 0 && !self.seen_sids.contains(&sid) && self.seen_sids.len() < 32 {
 			self.seen_sids.push(sid);
 		}
-		self.post_sif0_rend(pkt, client_ptr, SIF_CMD_CALL, raw_server);
-		if client_phys + 0x24 <= ram.len() {
-			let end_fn = read_le_u32(ram, client_phys + 0x1C);
-			let end_arg = read_le_u32(ram, client_phys + 0x20);
-			if end_fn >= 0x0001_0000 && self.pending_callbacks.len() < 16 {
-				self.pending_callbacks.push((end_fn, end_arg));
-			}
-		}
-
+		let ticket = Ticket {
+			packet: pkt[..pkt.len().min(64)].to_vec(),
+			client: client_ptr,
+			command: SIF_CMD_CALL,
+			server: raw_server,
+			receive: recv_ptr,
+			receive_size: recv_size,
+		};
 		// Prefer the dedicated `sdd[0]` send payload if present, otherwise inline bytes after 64B header.
 		let args = if !self.last_send_payload.is_empty() {
 			std::mem::take(&mut self.last_send_payload)
@@ -535,6 +622,30 @@ impl SifState {
 		#[allow(clippy::cast_possible_truncation)]
 		self.rpc_trace
 			.push((sid, rpc_number, args.len() as u32, recv_size));
+
+		// A module answers its own services, and replies when its function returns.
+		if self.iop.server_id(raw_server).is_some() {
+			self.iop.call(
+				raw_server,
+				ticket,
+				rpc_number,
+				read_le_u32(pkt, 36),
+				&mut Env {
+					ram: &mut self.iop_ram,
+					ee: ram,
+					disc: self.disc.as_ref(),
+				},
+			);
+			return;
+		}
+		if sid == SID_LOADFILE && matches!(rpc_number, 0 | 6) {
+			self.record_module_load(rpc_number, &args);
+			if self.start_module(rpc_number, &args, &ticket, ram) {
+				return;
+			}
+		}
+		self.post_sif0_rend(pkt, client_ptr, SIF_CMD_CALL, raw_server);
+		self.queue_callback(client_ptr, ram);
 
 		match sid {
 			SID_LOADFILE | SID_FILEIO if rpc_number == 0xFF => {
@@ -617,17 +728,31 @@ impl SifState {
 		if recv_size < 4 {
 			return;
 		}
-		let ret = if matches!(rpc_number, 1 | 4) {
-			let req_size = read_le_u32(args, 0).clamp(0x1000, 0x0008_0000);
-			let aligned = (req_size + 0xFF) & !0xFF;
-			let addr = self.iop_heap_cursor;
-			self.iop_heap_cursor = self.iop_heap_cursor.wrapping_add(aligned);
-			if self.iop_heap_cursor >= 0x001E_0000 {
-				self.iop_heap_cursor = 0x0008_0000;
+		let ret = match rpc_number {
+			1 | 4 => self
+				.iop
+				.heap_allocate(read_le_u32(args, 0), Placement::Above(IOP_HEAP_START)),
+			2 => {
+				if self.iop.heap_free(read_le_u32(args, 0)) {
+					0
+				} else {
+					u32::MAX
+				}
 			}
-			addr
-		} else {
-			0
+			// `SifLoadIopHeap`: `{address, path}`.
+			3 => {
+				let at = read_le_u32(args, 0) as usize & (IOP_RAM_SIZE - 1);
+				match self.read_module(&extract_cstr(args, 4)) {
+					Some(bytes) => {
+						let length = bytes.len().min(IOP_RAM_SIZE - at);
+						self.iop_ram[at..at + length].copy_from_slice(&bytes[..length]);
+						self.disc_reads = self.disc_reads.saturating_add(1);
+						0
+					}
+					None => u32::MAX,
+				}
+			}
+			_ => 0,
 		};
 		write_ram_u32(ram, recv_ptr, ret);
 	}
@@ -683,6 +808,69 @@ impl SifState {
 				write_ram_u32(ram, recv_ptr.wrapping_add(4), 0);
 			}
 		}
+	}
+
+	fn record_module_load(&mut self, rpc_number: u32, args: &[u8]) {
+		if self.module_loads.len() < 64 {
+			self.module_loads.push(if rpc_number == 0 {
+				extract_cstr(args, 8)
+			} else {
+				format!("@{:08X}", read_le_u32(args, 0))
+			});
+		}
+	}
+
+	/// A file of the disc small enough to be a module.
+	fn read_module(&self, path: &str) -> Option<Vec<u8>> {
+		let disc = self.disc.as_ref()?;
+		disc.read_file(&normalize_cdrom_path(path), MAX_MODULE).ok()
+	}
+
+	/// `SifLoadModule` (function 0) and `SifLoadModuleBuffer` (6): loads and starts a game's
+	/// own module on the IOP. Returns `false` for the modules the runtime stands in for and
+	/// for whatever cannot be read, which keep the answered reply.
+	fn start_module(
+		&mut self,
+		rpc_number: u32,
+		args: &[u8],
+		ticket: &Ticket,
+		ram: &mut [u8],
+	) -> bool {
+		// `{address or result, argument length, path[252], arguments[252]}`; a buffer load
+		// keeps the length in the second word, a file load in the first.
+		let (bytes, path, length) = if rpc_number == 0 {
+			let path = extract_cstr(args, 8);
+			(self.read_module(&path), path, read_le_u32(args, 0))
+		} else {
+			let at = read_le_u32(args, 0) as usize & (IOP_RAM_SIZE - 1);
+			let bytes = Some(self.iop_ram[at..].to_vec());
+			(bytes, String::new(), read_le_u32(args, 4))
+		};
+		let Some(Ok(image)) = bytes.as_deref().map(IrxImage::parse) else {
+			return false;
+		};
+		if is_answered(&image.name, &path) {
+			return false;
+		}
+		let from = args.len().min(260);
+		let to = from
+			.saturating_add(length.min(252) as usize)
+			.min(args.len());
+		let id = self.next_mod_id.cast_signed();
+		self.next_mod_id = self.next_mod_id.saturating_add(1);
+		self.iop.load(
+			image,
+			id,
+			path,
+			args[from..to].to_vec(),
+			Some(ticket.clone()),
+			&mut Env {
+				ram: &mut self.iop_ram,
+				ee: ram,
+				disc: self.disc.as_ref(),
+			},
+		);
+		true
 	}
 
 	fn handle_padman(&mut self, args: &[u8], recv_ptr: u32, recv_size: u32, ram: &mut [u8]) {
@@ -789,7 +977,10 @@ impl SifState {
 			let mut command = [0u8; 48];
 			command[0..4].copy_from_slice(&24u32.to_le_bytes());
 			command[8..12].copy_from_slice(&SIF_CMD_FILEIO_DONE.to_le_bytes());
-			self.queue_sif0_with_data(command, Some((self.fio_result_buffer, data)));
+			self.queue_sif0_with_data(
+				command.to_vec(),
+				Some((self.fio_result_buffer, data.to_vec())),
+			);
 		}
 	}
 
@@ -907,6 +1098,59 @@ impl SifState {
 		let clean = normalize_cdrom_path(raw_path);
 		disc.locate_file(&clean).ok()
 	}
+}
+
+/// The `SIF_CMD_REND` packet that completes `request`.
+///
+/// Layout: 16-byte command header, then `rec_id`, `pkt_addr`, `rpc_id`, `client`, `cid`,
+/// `server`, `buf`, `cbuf`.
+fn rend_packet(
+	request: &[u8],
+	client_ptr: u32,
+	command: u32,
+	server: u32,
+	[buffer, cancel]: [u32; 2],
+) -> [u8; 48] {
+	let words = [
+		48,
+		0,
+		SIF_CMD_REND,
+		0,
+		read_le_u32(request, 16),
+		read_le_u32(request, 20),
+		read_le_u32(request, 24),
+		client_ptr,
+		command,
+		server,
+		buffer,
+		cancel,
+	];
+	let mut rend = [0u8; 48];
+	for (slot, word) in rend.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+		*slot = word.to_le_bytes();
+	}
+	rend
+}
+
+/// Services the runtime answers itself, so a bind to one never has to wait for a module.
+const fn is_known_service(sid: u32) -> bool {
+	matches!(
+		sid,
+		SID_FILEIO
+			| SID_IOPHEAP
+			| SID_LOADFILE
+			| SID_PADMAN
+			| SID_PADMAN_OLD
+			| 0x8000_0101
+			| SID_MCMAN
+			| SID_CDVD_INIT
+			| SID_CDVD_SCMD
+			| SID_CDVD_NCMD
+			| SID_CDVD_SEARCHFILE
+			| SID_CDVD_DISKREADY
+			| SID_CDVD_DISKREADY_EXT
+			| SID_DBCMAN
+	)
 }
 
 /// `sceCdSearchFile` request: the caller's `sceCdlFILE` (`lsn`, `size`, `name[16]`, `date[8]` and,
