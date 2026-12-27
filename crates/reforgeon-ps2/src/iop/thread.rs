@@ -333,13 +333,16 @@ impl Iop {
 		}
 	}
 
+	/// Whether the current thread runs the start routine of the module being loaded.
+	fn starting_thread(&self) -> bool {
+		self.loading
+			.as_ref()
+			.is_some_and(|l| Some(l.thread) == self.threads.current)
+	}
+
 	/// Retires the current thread after it did something impossible.
 	pub(super) fn abandon_thread(&mut self) {
-		let loading = self
-			.loading
-			.as_ref()
-			.is_some_and(|l| Some(l.thread) == self.threads.current);
-		if loading {
+		if self.starting_thread() {
 			// Treated as a start that asked to stay, so the module's memory is not reused.
 			if let Some(l) = self.loading.take() {
 				self.delete_current();
@@ -451,6 +454,10 @@ impl Iop {
 			8 | 9 => {
 				if self.intr.in_handler() {
 					KE_ILLEGAL_CONTEXT
+				} else if self.starting_thread() {
+					// A start routine that exits its thread leaves the module resident.
+					self.module_started(0, env);
+					return Call::Done;
 				} else {
 					self.exit_thread(ordinal == 9);
 					return Call::Done;

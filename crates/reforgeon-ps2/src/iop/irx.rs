@@ -283,6 +283,8 @@ impl IrxImage {
 			return Ok(out);
 		}
 		let delta = base.wrapping_sub(self.link_base);
+		// Position of the next `LO16`, moved forward only, so that pairing stays linear.
+		let mut next_low = 0;
 		for (index, &(offset, kind)) in self.relocations.iter().enumerate() {
 			let at = offset as usize;
 			let word = u32_at(&out, at).ok_or(IrxError::RelocationRange)?;
@@ -295,12 +297,18 @@ impl IrxImage {
 				}
 				R_MIPS_HI16 => {
 					// The addend is split with the `LO16` that follows.
+					if next_low <= index {
+						next_low = self
+							.relocations
+							.iter()
+							.enumerate()
+							.skip(index + 1)
+							.find(|(_, r)| r.1 == R_MIPS_LO16)
+							.map_or(self.relocations.len(), |(i, _)| i);
+					}
 					let partner = self
 						.relocations
-						.get(index + 1..)
-						.unwrap_or_default()
-						.iter()
-						.find(|r| r.1 == R_MIPS_LO16)
+						.get(next_low)
 						.and_then(|r| u32_at(&out, r.0 as usize))
 						.ok_or(IrxError::RelocationRange)?;
 					let addend = (low << 16).wrapping_add(sign_extend(partner));

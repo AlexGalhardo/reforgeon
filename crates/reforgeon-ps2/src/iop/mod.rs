@@ -42,6 +42,8 @@ const SLICE: u64 = 512;
 const SAMPLE_BATCH: u64 = 64;
 /// Longest a module's start routine may run before the loader stops waiting for it.
 const START_LIMIT: u64 = 4 * CLOCK_HZ;
+/// How long after a start the module's threads may still be registering their services.
+const SETTLE_TIME: u64 = CLOCK_HZ / 4;
 const MAX_QUEUED_LOADS: usize = 32;
 const MAX_STUBS: usize = 8192;
 const MAX_MESSAGES: usize = 24;
@@ -251,6 +253,10 @@ pub struct Iop {
 	wake: u64,
 	/// Cycle of the next delay, timer or transfer while running; zero to look again.
 	timed: u64,
+	/// Nothing was runnable when the last run ended, so its cycle count stood still.
+	asleep: bool,
+	/// Until this cycle a freshly started module may still register services.
+	settling: u64,
 }
 
 impl Default for Iop {
@@ -286,6 +292,8 @@ impl Iop {
 			active: false,
 			wake: u64::MAX,
 			timed: 0,
+			asleep: true,
+			settling: 0,
 		}
 	}
 
@@ -513,7 +521,8 @@ impl Iop {
 			base,
 			arguments: argument_block,
 			ticket,
-			deadline: self.cycles + START_LIMIT,
+			// Set once the processor runs: its clock may have stood still.
+			deadline: 0,
 		});
 		Ok(())
 	}
@@ -523,6 +532,7 @@ impl Iop {
 		let Some(loading) = self.loading.take() else {
 			return;
 		};
+		self.settling = self.cycles + SETTLE_TIME;
 		self.memory.free(loading.arguments);
 		self.delete_thread_now(loading.thread);
 		// `MODULE_NO_RESIDENT_END`: the module asks to be unloaded.
@@ -747,7 +757,9 @@ impl Iop {
 
 	/// Whether modules are still loading or running, so a service may yet appear.
 	pub(crate) fn busy(&self) -> bool {
-		self.active && (self.loading.is_some() || !self.queued.is_empty() || self.runnable())
+		let registering =
+			self.cycles < self.settling && (self.runnable() || self.threads.next_delay().is_some());
+		self.active && (self.loading.is_some() || !self.queued.is_empty() || registering)
 	}
 
 	fn next_timed_event(&self) -> Option<u64> {
@@ -756,7 +768,10 @@ impl Iop {
 			self.threads.next_delay(),
 			self.intr.next_due(),
 			self.cdvd.next_due(),
-			self.loading.as_ref().map(|l| l.deadline),
+			self.loading
+				.as_ref()
+				.map(|l| l.deadline)
+				.filter(|&d| d != 0),
 			spu_irq.then(|| (self.samples + SAMPLE_BATCH) * CYCLES_PER_SAMPLE),
 		]
 		.into_iter()
@@ -771,7 +786,10 @@ impl Iop {
 		self.wake_delayed(now);
 		self.fire_timers(now);
 		self.cdvd_events(now, env);
-		if self.loading.as_ref().is_some_and(|l| l.deadline <= now)
+		if self
+			.loading
+			.as_ref()
+			.is_some_and(|l| l.deadline != 0 && l.deadline <= now)
 			&& let Some(loading) = self.loading.as_mut()
 			&& let Some(ticket) = loading.ticket.take()
 		{
@@ -844,12 +862,19 @@ impl Iop {
 			// The sound processor catches up when it next matters.
 			return;
 		}
-		if !self.runnable() {
-			// Nothing ran since it went to sleep: resume at the time of the event.
-			self.cycles = self.cycles.max(self.wake.min(until));
-			if self.wake == 0 {
-				self.cycles = self.cycles.max(until.saturating_sub(SLICE));
-			}
+		if self.asleep {
+			// Resume at the time of the event, or just behind the EE for work it sent.
+			let resume = if self.wake == 0 {
+				until.saturating_sub(SLICE)
+			} else {
+				self.wake.min(until)
+			};
+			self.cycles = self.cycles.max(resume);
+		}
+		if let Some(loading) = self.loading.as_mut()
+			&& loading.deadline == 0
+		{
+			loading.deadline = self.cycles + START_LIMIT;
 		}
 		self.timed = 0;
 		while self.cycles < until {
@@ -872,10 +897,11 @@ impl Iop {
 			self.interpret(limit, env);
 		}
 		self.process_timed_events(env);
-		self.wake = if self.runnable() {
-			self.cycles + SLICE
-		} else {
+		self.asleep = !self.runnable();
+		self.wake = if self.asleep {
 			self.next_timed_event().unwrap_or(u64::MAX)
+		} else {
+			self.cycles + SLICE
 		};
 	}
 

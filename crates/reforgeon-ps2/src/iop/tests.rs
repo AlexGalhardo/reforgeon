@@ -408,7 +408,8 @@ fn delays_alarms_and_the_vertical_blank_wake_on_time() {
 	machine.load(&guest.build(start));
 	machine.run(20_000);
 	assert_eq!(machine.log(), [0u32; 0]);
-	assert!(!machine.sif.iop.busy(), "asleep until its delay ends");
+	// A thread of a fresh module that only delays may still register a service.
+	assert!(machine.sif.iop.busy());
 	let wake = machine.sif.iop.next_wake().unwrap();
 	assert!((36_000..45_000).contains(&wake), "{wake}");
 	machine.run(30_000);
@@ -483,6 +484,37 @@ fn an_import_nothing_implements_is_recorded_and_fails() {
 			("sysmem".to_owned(), 99, "guest".to_owned(), 1),
 		]
 	);
+}
+
+#[test]
+fn a_module_loaded_long_after_boot_still_gets_its_start_time() {
+	let mut machine = Machine::new();
+	machine.cycle = 10 * 36_864_000;
+	// The start routine sleeps a millisecond before returning.
+	let mut guest = Guest::new(&[("thbase", &[33])]);
+	let start = guest.prologue();
+	guest.call("thbase", 33, addiu(A0, 0, 1000));
+	guest.epilogue(2);
+	let module = guest.build(start);
+	let at = STAGE as usize;
+	machine.sif.iop_ram[at..at + module.len()].copy_from_slice(&module);
+	machine.call(SID_LOADFILE, 6, &[STAGE, 0], 0x0001_1000);
+	machine.run(1_000);
+	assert!(!machine.sif.has_sif0_reply(), "still starting");
+	machine.run(50_000);
+	assert!(machine.sif.deliver_sif0_reply(&mut machine.ram));
+	assert_eq!(machine.word(RECEIVE + 4), 2);
+	assert_eq!(machine.sif.iop.messages(), []);
+}
+
+#[test]
+fn a_start_routine_that_exits_its_thread_leaves_the_module_loaded() {
+	let mut guest = Guest::new(&[("thbase", &[8])]);
+	let start = guest.prologue();
+	guest.call("thbase", 8, NOP);
+	let mut machine = Machine::new();
+	assert_eq!(machine.load(&guest.build(start)), (1, 0));
+	assert_eq!(machine.sif.iop.module_names().len(), 1);
 }
 
 #[test]
