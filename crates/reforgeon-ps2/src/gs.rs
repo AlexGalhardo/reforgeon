@@ -85,6 +85,13 @@ pub struct GsState {
 	pub alpha_2: u64,
 	pub test_1: u64,
 	pub test_2: u64,
+	// Frame write options
+	pabe: u64,
+	fba_1: u64,
+	fba_2: u64,
+	colclamp: u64,
+	dthe: u64,
+	dimx: u64,
 	/// Buffer width and offset of a `CSM2` palette.
 	pub texclut: u64,
 	/// Alpha of 24-bit and 16-bit texels.
@@ -166,6 +173,12 @@ impl GsState {
 			alpha_2: 0,
 			test_1: 0,
 			test_2: 0,
+			pabe: 0,
+			fba_1: 0,
+			fba_2: 0,
+			colclamp: 1,
+			dthe: 0,
+			dimx: 0,
 			texclut: 0,
 			texa: 0,
 			bitbltbuf: 0,
@@ -397,6 +410,12 @@ impl GsState {
 			0x40 => self.scissor_1 = val,
 			0x41 => self.scissor_2 = val,
 			0x42 => self.alpha_1 = val,
+			0x44 => self.dimx = val,
+			0x45 => self.dthe = val,
+			0x46 => self.colclamp = val,
+			0x49 => self.pabe = val,
+			0x4A => self.fba_1 = val,
+			0x4B => self.fba_2 = val,
 			0x43 => self.alpha_2 = val,
 			0x47 => self.test_1 = val,
 			0x48 => self.test_2 = val,
@@ -647,12 +666,27 @@ impl GsState {
 			}
 		});
 
+		// A 24-bit buffer has no destination alpha to test.
+		let destination_alpha = ((test >> 14) & 1 != 0
+			&& !matches!(frame.psm, PixelFormat::Psmct24 | PixelFormat::Psmz24))
+		.then_some(if (test >> 15) & 1 != 0 {
+			0x8000_0000
+		} else {
+			0
+		});
+
 		Some(State {
 			frame,
 			scissor,
 			depth,
 			alpha_test,
 			blend: ((attrs >> 6) & 1 != 0).then(|| pick(self.alpha_1, self.alpha_2)),
+			per_pixel_blend: self.pabe & 1 != 0,
+			clamp_colour: self.colclamp & 1 != 0,
+			mask: (frame_reg >> 32) as u32,
+			alpha_bit: (pick(self.fba_1, self.fba_2) as u32 & 1) << 31,
+			destination_alpha,
+			dither: (self.dthe & 1 != 0 && raster::is_16_bit(frame.psm)).then_some(self.dimx),
 			texture,
 			gouraud: (attrs >> 3) & 1 != 0,
 			perspective: (attrs >> 8) & 1 == 0,
@@ -1492,5 +1526,97 @@ mod tests {
 		gs.write_internal_reg(0x00, 6);
 		sprite(&mut gs, (0, 0), (1, 1), 0x0012_0000);
 		assert_eq!(depth_at(&gs, 0x32, 0, 0), 0xFFFF);
+	}
+
+	/// Draws one pixel at the origin with the colour `rgba`, over `old` in a 32-bit buffer.
+	fn draw_over(gs: &mut GsState, old: u32, rgba: u32) -> u32 {
+		gs.vram[..4].copy_from_slice(&old.to_le_bytes());
+		gs.write_internal_reg(0x01, u64::from(rgba));
+		sprite(gs, (0, 0), (1, 1), 0);
+		frame_word(gs, 0, 0)
+	}
+
+	#[test]
+	fn the_frame_mask_keeps_its_bits() {
+		let mut gs = GsState::new(64, 64);
+		gs.write_internal_reg(0x00, 6);
+		gs.write_internal_reg(0x4C, (1 << 16) | (0xFF00_FF00 << 32));
+		assert_eq!(draw_over(&mut gs, 0x1122_3344, 0xAABB_CCDD), 0x11BB_33DD);
+	}
+
+	#[test]
+	fn the_frame_mask_of_a_16_bit_buffer_names_the_bits_of_a_32_bit_pixel() {
+		let mut gs = GsState::new(64, 64);
+		gs.write_internal_reg(0x00, 6);
+		// PSMCT16 with red (bits 3..8 of the mask) protected.
+		gs.write_internal_reg(0x4C, (1 << 16) | (2 << 24) | (0xF8 << 32));
+		gs.vram[..2].copy_from_slice(&0x0015u16.to_le_bytes());
+		gs.write_internal_reg(0x01, 0x80FF_FFFF);
+		sprite(&mut gs, (0, 0), (1, 1), 0);
+		assert_eq!(u16::from_le_bytes([gs.vram[0], gs.vram[1]]), 0xFFF5);
+	}
+
+	#[test]
+	fn fba_sets_the_alpha_bit_of_written_pixels() {
+		let mut gs = GsState::new(64, 64);
+		gs.write_internal_reg(0x00, 6);
+		gs.write_internal_reg(0x4A, 1);
+		assert_eq!(draw_over(&mut gs, 0, 0x2000_0001), 0xA000_0001);
+	}
+
+	#[test]
+	fn pabe_blends_only_pixels_with_the_alpha_top_bit() {
+		let mut gs = GsState::new(64, 64);
+		// (Cs - 0) * FIX(0x80) >> 7 + Cd adds the two.
+		gs.write_internal_reg(0x42, (2 << 2) | (2 << 4) | (1 << 6) | (0x80 << 32));
+		gs.write_internal_reg(0x00, 6 | (1 << 6));
+		gs.write_internal_reg(0x49, 1);
+		assert_eq!(draw_over(&mut gs, 0x10, 0x7F00_0020), 0x7F00_0020);
+		assert_eq!(draw_over(&mut gs, 0x10, 0x8000_0020), 0x8000_0030);
+	}
+
+	#[test]
+	fn without_colclamp_blended_channels_wrap() {
+		let mut gs = GsState::new(64, 64);
+		gs.write_internal_reg(0x42, (2 << 2) | (2 << 4) | (1 << 6) | (0x80 << 32));
+		gs.write_internal_reg(0x00, 6 | (1 << 6));
+		assert_eq!(draw_over(&mut gs, 200, 100) & 0xFF, 255);
+		gs.write_internal_reg(0x46, 0);
+		assert_eq!(draw_over(&mut gs, 200, 100) & 0xFF, 44);
+	}
+
+	#[test]
+	fn the_destination_alpha_test_selects_by_the_alpha_bit() {
+		let mut gs = GsState::new(64, 64);
+		gs.write_internal_reg(0x00, 6);
+		// DATE = 1, DATM = 1.
+		gs.write_internal_reg(0x47, (1 << 14) | (1 << 15));
+		assert_eq!(draw_over(&mut gs, 0x7F00_0000, 1), 0x7F00_0000);
+		assert_eq!(draw_over(&mut gs, 0x8000_0000, 1), 1);
+		gs.write_internal_reg(0x47, 1 << 14);
+		assert_eq!(draw_over(&mut gs, 0x7F00_0000, 2), 2);
+		assert_eq!(draw_over(&mut gs, 0x8000_0000, 2), 0x8000_0000);
+	}
+
+	#[test]
+	fn dithering_adds_the_matrix_entry_before_truncating_to_16_bits() {
+		let mut gs = GsState::new(64, 64);
+		gs.write_internal_reg(0x4C, (1 << 16) | (2 << 24));
+		gs.write_internal_reg(0x00, 6);
+		// DM00 = 3, DM01 = -4 (binary 100).
+		gs.write_internal_reg(0x44, 3 | (4 << 4));
+		gs.write_internal_reg(0x45, 1);
+		gs.write_internal_reg(0x01, 70);
+		sprite(&mut gs, (0, 0), (2, 1), 0);
+		let red = |x| {
+			Buffer {
+				block: 0,
+				width: 1,
+				psm: PixelFormat::Psmct16,
+			}
+			.read(&gs.vram, x, 0)
+				& 0x1F
+		};
+		assert_eq!((red(0), red(1)), (9, 8));
 	}
 }

@@ -139,6 +139,17 @@ fn random_state(random: &mut Random) -> State {
 		blend: random
 			.flag()
 			.then(|| random.below(256) | (random.below(256) << 32)),
+		per_pixel_blend: random.below(4) == 0,
+		clamp_colour: random.flag(),
+		mask: if random.below(4) == 0 {
+			random.number(u64::from(u32::MAX))
+		} else {
+			0
+		},
+		alpha_bit: if random.below(4) == 0 { 0x8000_0000 } else { 0 },
+		destination_alpha: (random.below(4) == 0 && frame.psm != P::Psmct24)
+			.then(|| if random.flag() { 0x8000_0000 } else { 0 }),
+		dither: (random.flag() && is_16_bit(frame.psm)).then(|| random.next()),
 		texture,
 		gouraud: random.flag(),
 		perspective: random.flag(),
@@ -198,6 +209,17 @@ fn reference_pixel(
 	texel: (f64, f64),
 ) {
 	let mut colour = colour;
+	let old = state.frame.read(memory, x, y);
+	let destination = match state.frame.psm {
+		PixelFormat::Psmct32 => old,
+		PixelFormat::Psmct24 => old | 0x8000_0000,
+		_ => expand16(old),
+	};
+	if let Some(wanted) = state.destination_alpha
+		&& destination & 0x8000_0000 != wanted
+	{
+		return;
+	}
 	if let Some(texture) = &state.texture {
 		let sampled = reference_texel(memory, palette, texture, texel.0, texel.1);
 		colour = texture_function(sampled, colour, texture.function, texture.has_alpha);
@@ -235,21 +257,26 @@ fn reference_pixel(
 		}
 	}
 	if write_colour {
-		let old = state.frame.read(memory, x, y);
-		let destination = match state.frame.psm {
-			PixelFormat::Psmct32 => old,
-			PixelFormat::Psmct24 => old | 0x8000_0000,
-			_ => expand16(old),
-		};
-		if let Some(alpha) = state.blend {
-			colour = blend(colour, destination, alpha);
+		if let Some(alpha) = state.blend
+			&& (!state.per_pixel_blend || colour >> 31 == 1)
+		{
+			colour = blend(colour, destination, alpha, state.clamp_colour);
 		}
+		if let Some(matrix) = state.dither {
+			colour = dithered(colour, matrix, x.cast_signed(), y.cast_signed());
+		}
+		colour |= state.alpha_bit;
+		// The destination as a 32-bit pixel supplies every protected bit.
+		let mut keep = state.mask;
 		if keep_alpha {
-			colour = (colour & 0x00FF_FFFF) | (destination & 0xFF00_0000);
+			keep |= 0xFF00_0000;
 		}
 		let stored = match state.frame.psm {
-			PixelFormat::Psmct16 | PixelFormat::Psmct16s => pack16(colour),
-			_ => colour,
+			PixelFormat::Psmct16 | PixelFormat::Psmct16s => {
+				(pack16(colour) & !pack16(keep)) | (old & pack16(keep))
+			}
+			PixelFormat::Psmct24 => (colour & !keep) | (old & keep),
+			_ => (colour & !keep) | (destination & keep),
 		};
 		state.frame.write(memory, x, y, stored);
 	}

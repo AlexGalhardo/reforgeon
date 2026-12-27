@@ -105,6 +105,10 @@ pub(crate) struct Texture {
 
 /// Everything about a primitive that does not change from pixel to pixel.
 #[derive(Debug, Clone, Copy)]
+#[expect(
+	clippy::struct_excessive_bools,
+	reason = "each is an independent register bit"
+)]
 pub(crate) struct State {
 	pub(crate) frame: Buffer,
 	/// `SCISSOR` as `(x0, y0, x1, y1)`, all inside.
@@ -113,6 +117,18 @@ pub(crate) struct State {
 	pub(crate) alpha_test: Option<AlphaTest>,
 	/// The `ALPHA` register when `PRIM.ABE` asks for blending.
 	pub(crate) blend: Option<u64>,
+	/// `PABE`: only pixels whose source alpha has its top bit set are blended.
+	pub(crate) per_pixel_blend: bool,
+	/// `COLCLAMP`: blended channels saturate instead of wrapping.
+	pub(crate) clamp_colour: bool,
+	/// `FRAME.FBMSK`: bits of the pixel that drawing leaves alone.
+	pub(crate) mask: u32,
+	/// `FBA`: the alpha bit that written pixels get on top of their own.
+	pub(crate) alpha_bit: u32,
+	/// `TEST.DATE`: the destination alpha bit, in the top bit, that a pixel needs to be drawn.
+	pub(crate) destination_alpha: Option<u32>,
+	/// `DIMX` when `DTHE` dithers a 16-bit frame buffer.
+	pub(crate) dither: Option<u64>,
 	pub(crate) texture: Option<Texture>,
 	pub(crate) gouraud: bool,
 	/// `PRIM.FST` clear: texel positions are `S / Q` and `T / Q` of the texture size.
@@ -441,11 +457,11 @@ pub(crate) const fn passes_alpha_test(alpha: u8, method: u8, reference: u8) -> b
 	}
 }
 
-/// `((A - B) * C >> 7) + D` on each colour channel, as `ALPHA` selects. The alpha of the result is
-/// the source alpha.
+/// `((A - B) * C >> 7) + D` on each colour channel, as `ALPHA` selects, saturated with `clamp`
+/// and truncated to eight bits without it. The alpha of the result is the source alpha.
 #[inline]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub(crate) fn blend(source: u32, destination: u32, alpha: u64) -> u32 {
+pub(crate) fn blend(source: u32, destination: u32, alpha: u64, clamp: bool) -> u32 {
 	let factor = match (alpha >> 4) & 3 {
 		0 => (source >> 24).cast_signed(),
 		1 => (destination >> 24).cast_signed(),
@@ -460,9 +476,31 @@ pub(crate) fn blend(source: u32, destination: u32, alpha: u64) -> u32 {
 		let a = pick(alpha, shift);
 		let b = pick(alpha >> 2, shift);
 		let d = pick(alpha >> 6, shift);
-		((((a - b) * factor) >> 7) + d).clamp(0, 255) as u32
+		let value = (((a - b) * factor) >> 7) + d;
+		if clamp {
+			value.clamp(0, 255) as u32
+		} else {
+			value.cast_unsigned() & 0xFF
+		}
 	};
 	channel(0) | (channel(8) << 8) | (channel(16) << 16) | (source & 0xFF00_0000)
+}
+
+/// Adds the `DIMX` entry of pixel `(x, y)`, three signed bits, to each colour channel.
+#[inline]
+pub(crate) fn dithered(rgba: u32, matrix: u64, x: i32, y: i32) -> u32 {
+	let entry = (y & 3) * 4 + (x & 3);
+	let raw = (matrix >> (entry * 4)) & 7;
+	#[allow(clippy::cast_possible_truncation, reason = "three bits")]
+	let offset = if raw >= 4 { raw as i32 - 8 } else { raw as i32 };
+	let [red, green, blue, alpha] = rgba.to_le_bytes();
+	#[allow(
+		clippy::cast_possible_truncation,
+		clippy::cast_sign_loss,
+		reason = "clamped to a byte"
+	)]
+	let add = |channel: u8| (i32::from(channel) + offset).clamp(0, 255) as u8;
+	u32::from_le_bytes([add(red), add(green), add(blue), alpha])
 }
 
 /// Bits of a chunk that each later stage applies to.
@@ -537,7 +575,7 @@ fn store_colours<F: Frame>(
 	memory: &mut Memory,
 	state: &State,
 	row: Row,
-	x: i32,
+	(x, y): (i32, i32),
 	writes: Writes,
 	colours: &[u32; CHUNK],
 ) {
@@ -546,18 +584,47 @@ fn store_colours<F: Frame>(
 		let index = remaining.trailing_zeros() as usize & (CHUNK - 1);
 		remaining &= remaining - 1;
 		#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-		let nibble = row.nibble((x + index as i32).cast_unsigned());
+		let column = x + index as i32;
+		let nibble = row.nibble(column.cast_unsigned());
 		let mut colour = colours[index];
-		if let Some(alpha) = state.blend {
-			colour = blend(colour, F::load(memory, nibble), alpha);
+		if let Some(alpha) = state.blend
+			&& !(state.per_pixel_blend && colour & 0x8000_0000 == 0)
+		{
+			colour = blend(colour, F::load(memory, nibble), alpha, state.clamp_colour);
+		}
+		if let Some(matrix) = state.dither {
+			colour = dithered(colour, matrix, column, y);
 		}
 		let keep = if writes.keep_alpha >> index & 1 != 0 {
-			0xFF00_0000
+			state.mask | 0xFF00_0000
 		} else {
-			0
+			state.mask
 		};
-		F::store(memory, nibble, colour, keep);
+		F::store(memory, nibble, colour | state.alpha_bit, keep);
 	}
+}
+
+/// Drops the pixels of a chunk whose destination alpha bit is not the wanted one.
+fn destination_test<F: Frame>(memory: &Memory, row: Row, x: i32, live: u64, wanted: u32) -> u64 {
+	let mut passed = 0;
+	let mut remaining = live;
+	while remaining != 0 {
+		let index = remaining.trailing_zeros() as usize & (CHUNK - 1);
+		remaining &= remaining - 1;
+		#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+		let nibble = row.nibble((x + index as i32).cast_unsigned());
+		let pass = F::load(memory, nibble) & 0x8000_0000 == wanted;
+		passed |= u64::from(pass) << index;
+	}
+	passed
+}
+
+/// Whether the frame buffer holds 16-bit pixels.
+pub(crate) const fn is_16_bit(psm: PixelFormat) -> bool {
+	matches!(
+		psm,
+		PixelFormat::Psmct16 | PixelFormat::Psmct16s | PixelFormat::Psmz16 | PixelFormat::Psmz16s
+	)
 }
 
 /// Draws the pixels `x0..x1` of row `y`.
@@ -572,11 +639,18 @@ fn span(canvas: &mut Canvas<'_>, state: &State, y: i32, x0: i32, x1: i32, attrs:
 		let count = ((x1 - x) as usize).min(CHUNK);
 		let mut live = u64::MAX >> (CHUNK - count);
 		let mut z = [0; CHUNK];
+		if let Some(wanted) = state.destination_alpha {
+			live = if is_16_bit(state.frame.psm) {
+				destination_test::<Frame16>(canvas.memory, frame_row, x, live, wanted)
+			} else {
+				destination_test::<Frame32>(canvas.memory, frame_row, x, live, wanted)
+			};
+		}
 		if let Some((depth, row)) = &depth {
 			live = depth_test(canvas.memory, depth, *row, x, live, attrs.z, &mut z);
 		}
 		if live != 0 {
-			let writes = shade(canvas, state, x, count, live, attrs, frame_row);
+			let writes = shade(canvas, state, (x, y), count, live, attrs, frame_row);
 			if let Some((depth, row)) = &depth
 				&& depth.write
 			{
@@ -599,7 +673,7 @@ fn span(canvas: &mut Canvas<'_>, state: &State, y: i32, x0: i32, x1: i32, attrs:
 fn shade(
 	canvas: &mut Canvas<'_>,
 	state: &State,
-	x: i32,
+	(x, y): (i32, i32),
 	count: usize,
 	live: u64,
 	attrs: &RowAttrs,
@@ -676,17 +750,15 @@ fn shade(
 		}
 	}
 
+	let at = (x, y);
 	match state.frame.psm {
 		PixelFormat::Psmct24 | PixelFormat::Psmz24 => {
-			store_colours::<Frame24>(canvas.memory, state, frame_row, x, writes, &colours);
+			store_colours::<Frame24>(canvas.memory, state, frame_row, at, writes, &colours);
 		}
-		PixelFormat::Psmct16
-		| PixelFormat::Psmct16s
-		| PixelFormat::Psmz16
-		| PixelFormat::Psmz16s => {
-			store_colours::<Frame16>(canvas.memory, state, frame_row, x, writes, &colours);
+		psm if is_16_bit(psm) => {
+			store_colours::<Frame16>(canvas.memory, state, frame_row, at, writes, &colours);
 		}
-		_ => store_colours::<Frame32>(canvas.memory, state, frame_row, x, writes, &colours),
+		_ => store_colours::<Frame32>(canvas.memory, state, frame_row, at, writes, &colours),
 	}
 	writes
 }
