@@ -1030,6 +1030,9 @@ mod tests {
 		ee.write_u32(0x1000_F590, 0x1201);
 		assert_eq!(ee.read_u32(0x1000_A000) & 0x100, 0);
 		assert_eq!(ee.gs.alpha_1, 7);
+		// Completion flag appears once the scheduled DMA transfer latency elapses.
+		ee.cycles += 512;
+		ee.process_events();
 		assert_eq!(ee.read_u32(0x1000_E010) & 4, 4, "D_STAT.CIS2");
 	}
 

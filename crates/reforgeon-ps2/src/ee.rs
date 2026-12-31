@@ -1383,7 +1383,6 @@ impl EeState {
 		if !self.run_dma_channel(ch) {
 			return;
 		}
-		}
 		// The data has moved, but the completion flag appears when the transfer would end:
 		// programs clear it right after starting one.
 		if flagged_before == 0 {
@@ -2942,8 +2941,8 @@ mod tests {
 			0x0000_000C,               // syscall
 			0x4600_0008,               // FPU single format, function 0x08
 			0x3C08_1000,               // lui t0, 0x1000
-			0x8D09_3C20,               // lw t1, 0x3C20(t0)
-			0xA109_3C20,               // sb t1, 0x3C20(t0)
+			0x8D09_2020,               // lw t1, 0x2020(t0) (IPU_BP, unimplemented)
+			0xA109_2020,               // sb t1, 0x2020(t0)
 			0x7000_0028 | (0x0C << 6), // MMI1, sub-operation 0x0C
 		];
 		for (address, word) in (base..).step_by(4).zip(program) {
@@ -2957,8 +2956,8 @@ mod tests {
 		assert_eq!(gaps.count(Gap::Instruction, 0x1D << 6), 1);
 		assert_eq!(gaps.count(Gap::Syscall, 0x5B), 1);
 		assert_eq!(gaps.count(Gap::Fpu, (16 << 8) | 0x08), 1);
-		assert_eq!(gaps.count(Gap::Read, 0x1000_3C20), 1);
-		assert_eq!(gaps.count(Gap::Write, 0x1000_3C20), 1);
+		assert_eq!(gaps.count(Gap::Read, 0x1000_2020), 1);
+		assert_eq!(gaps.count(Gap::Write, 0x1000_2020), 1);
 		assert_eq!(gaps.count(Gap::Mmi, (0x28 << 8) | 0x0C), 1);
 	}
 
