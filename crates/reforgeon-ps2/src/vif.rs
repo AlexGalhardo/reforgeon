@@ -11,8 +11,13 @@
 //!
 //! The same unit serves as VIF0, which feeds VU0 and has no double buffer and no GIF.
 
+use std::collections::VecDeque;
+
 use crate::gs::GsState;
 use crate::vu::Vu1State;
+
+/// Maximum words buffered behind an `i`-bit stall.
+const MAX_STALLED_WORDS: usize = 64;
 
 /// `VIFn_STAT` bits.
 const STAT_WAITING: u32 = 1;
@@ -78,6 +83,10 @@ pub struct Vif1State {
 	pub irq: bool,
 	/// `VIFn_STAT.INT`: set when an `i`-bit interrupt fires, cleared by `FBRST.STC` or `RST`.
 	pub int_stat: bool,
+	/// A multi-word VIFcode with its `i` bit set is transferring its payload and stalls once idle.
+	pending_irq_stall: bool,
+	/// Words already fetched from a quadword/tag/FIFO while stalled on `STAT.INT`.
+	stalled_words: VecDeque<u32>,
 	/// `VIFn_CODE`: the last `VIFcode`, held while its interrupt is pending as the stall that
 	/// follows the `i` bit would hold it.
 	pub code: u32,
@@ -120,6 +129,8 @@ impl Vif1State {
 			mark: 0,
 			irq: false,
 			int_stat: false,
+			pending_irq_stall: false,
+			stalled_words: VecDeque::new(),
 			code: 0,
 			mask: 0,
 			row: [0; 4],
@@ -164,15 +175,90 @@ impl Vif1State {
 		}
 	}
 
-	/// Feeds whole words of a DMA transfer. `DIRECT` payload goes to the GIF a quadword at a time.
-	pub(crate) fn write_words(&mut self, data: &[u8], vu1: &mut Vu1State, gs: &mut GsState) {
-		let mut words = data.as_chunks::<4>().0;
-		while let Some((&first, rest)) = words.split_first() {
+	/// True while VIF is stalled on an `i`-bit interrupt waiting for `FBRST.STC`.
+	#[must_use]
+	pub const fn is_stalled(&self) -> bool {
+		self.int_stat
+	}
+
+	/// True when leftover words from a stalled quadword or tag still wait for `FBRST.STC`.
+	#[must_use]
+	pub fn has_buffered_words(&self) -> bool {
+		!self.stalled_words.is_empty()
+	}
+
+	/// Feeds whole quadwords of a DMA transfer, stopping before the next quadword if an `i`-bit
+	/// stalls VIF. Returns the number of quadwords consumed.
+	pub(crate) fn feed_dma_quadwords(
+		&mut self,
+		data: &[u8],
+		vu1: &mut Vu1State,
+		gs: &mut GsState,
+	) -> usize {
+		let mut taken = 0;
+		for &qw in data.as_chunks::<16>().0 {
+			if self.int_stat {
+				break;
+			}
 			if let VifTransfer::Direct {
 				rem_words,
 				buf,
 				fill: 0,
 			} = self.transfer
+				&& rem_words >= 4
+			{
+				gs.write_gif_path2(u128::from_le_bytes(qw));
+				self.direct_qwords = self.direct_qwords.saturating_add(1);
+				let rem_words = rem_words - 4;
+				self.transfer = if rem_words == 0 {
+					VifTransfer::Idle
+				} else {
+					VifTransfer::Direct {
+						rem_words,
+						buf,
+						fill: 0,
+					}
+				};
+				self.finish_pending_irq_stall();
+				taken += 1;
+				continue;
+			}
+			for &word in qw.as_chunks::<4>().0 {
+				self.write_word(u32::from_le_bytes(word), vu1, gs);
+			}
+			taken += 1;
+		}
+		taken
+	}
+
+	/// Drains words buffered behind an `i`-bit stall after `FBRST.STC` clears `STAT.INT`.
+	pub(crate) fn resume_after_stc(&mut self, vu1: &mut Vu1State, gs: &mut GsState) {
+		while !self.int_stat {
+			let Some(word) = self.stalled_words.pop_front() else {
+				break;
+			};
+			self.write_word(word, vu1, gs);
+		}
+	}
+
+	fn finish_pending_irq_stall(&mut self) {
+		if self.pending_irq_stall && matches!(self.transfer, VifTransfer::Idle) {
+			self.pending_irq_stall = false;
+			self.irq = true;
+			self.int_stat = true;
+		}
+	}
+
+	/// Feeds whole words of a DMA transfer. `DIRECT` payload goes to the GIF a quadword at a time.
+	pub(crate) fn write_words(&mut self, data: &[u8], vu1: &mut Vu1State, gs: &mut GsState) {
+		let mut words = data.as_chunks::<4>().0;
+		while let Some((&first, rest)) = words.split_first() {
+			if !self.int_stat
+				&& let VifTransfer::Direct {
+					rem_words,
+					buf,
+					fill: 0,
+				} = self.transfer
 				&& rem_words.min(words.len()) >= 4
 			{
 				let whole = rem_words.min(words.len()) / 4;
@@ -191,6 +277,7 @@ impl Vif1State {
 						fill: 0,
 					}
 				};
+				self.finish_pending_irq_stall();
 				words = after;
 				continue;
 			}
@@ -202,6 +289,12 @@ impl Vif1State {
 	/// Feeds one 32-bit word into the VIF1 FIFO.
 	#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
 	pub fn write_word(&mut self, word: u32, vu1: &mut Vu1State, gs: &mut GsState) {
+		if self.int_stat {
+			if self.stalled_words.len() < MAX_STALLED_WORDS {
+				self.stalled_words.push_back(word);
+			}
+			return;
+		}
 		match self.transfer {
 			VifTransfer::Idle => {
 				// Any code but `NOP` and `MSKPATH3` gives an unmasked PATH3 time to finish.
@@ -290,6 +383,7 @@ impl Vif1State {
 				self.pump_unpack(unpack, vu1);
 			}
 		}
+		self.finish_pending_irq_stall();
 	}
 
 	/// Performs every `UNPACK` write whose data has arrived.
@@ -379,12 +473,11 @@ impl Vif1State {
 		let cmd = ((word >> 24) & 0x7F) as u8;
 		let num = ((word >> 16) & 0xFF) as usize;
 		let imm = (word & 0xFFFF) as u16;
-		// Transfers are instantaneous here, so the stall that follows an `i` bit is not modelled.
 		let triggers_irq = word & 0x8000_0000 != 0 && self.err & 1 == 0;
-		if !self.irq && !self.int_stat {
-			self.code = word;
+		self.code = word;
+		if triggers_irq {
+			self.pending_irq_stall = true;
 		}
-		self.irq |= triggers_irq;
 
 		match cmd {
 			0x01 => {

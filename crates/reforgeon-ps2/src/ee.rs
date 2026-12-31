@@ -1387,6 +1387,9 @@ impl EeState {
 		let flag = 1u32 << ch;
 		let flagged_before = self.dmac.d_stat & flag;
 		if !self.run_dma_channel(ch) {
+			if self.vif0.irq || self.vif1.irq {
+				self.events.next_event = self.events.next_event.min(self.cycles.saturating_add(16));
+			}
 			return;
 		}
 		// The data has moved, but the completion flag appears when the transfer would end:
@@ -3268,7 +3271,7 @@ mod tests {
 		}
 		ee.write_u32(0x0010_0000, 0x1000_FFFF); // beq zero, zero, -1
 		ee.pc = 0x0010_0000;
-		// VIF1 FIFO: `NOP` with the `i` bit, then a plain `MARK` the stall would have held back.
+		// VIF1 FIFO: `NOP` with the `i` bit stalls VIF1, holding back the following `MARK`.
 		ee.write_u32(0x1000_5000, 0x8000_0000);
 		ee.write_u32(0x1000_5000, 0x0700_1234);
 		for _ in 0..1024 {
@@ -3276,6 +3279,9 @@ mod tests {
 		}
 		assert_eq!(ee.kernel.intc_irqs_fired, 1);
 		assert_eq!(ee.read_u32(0x0020_0000), 0x8000_0000);
+		assert_eq!(ee.read_u32(0x1000_3C30), 0);
+		// Writing `FBRST.STC` releases the stall and executes the buffered `MARK`.
+		ee.write_u32(0x1000_3C10, 0x08);
 		assert_eq!(ee.read_u32(0x1000_3C30), 0x1234);
 	}
 

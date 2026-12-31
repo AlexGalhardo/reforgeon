@@ -64,6 +64,8 @@ pub(crate) enum Chunk<'a> {
 	Tag(u128),
 	/// Whole quadwords, contiguous in memory.
 	Data(&'a [u8]),
+	/// Checks whether the sink can accept the next tag (`1`) or is stalled (`0`).
+	CanContinue,
 }
 
 /// The ring buffer of the memory FIFO.
@@ -102,15 +104,13 @@ impl Ring {
 )]
 fn feed_vif(chunk: &Chunk<'_>, vif: &mut Vif1State, vu: &mut Vu1State, gs: &mut GsState) -> usize {
 	match *chunk {
+		Chunk::CanContinue => usize::from(!vif.is_stalled()),
 		Chunk::Tag(tag) => {
 			vif.write_word((tag >> 64) as u32, vu, gs);
 			vif.write_word((tag >> 96) as u32, vu, gs);
 			0
 		}
-		Chunk::Data(data) => {
-			vif.write_words(data, vu, gs);
-			data.len() / 16
-		}
+		Chunk::Data(data) => vif.feed_dma_quadwords(data, vu, gs),
 	}
 }
 
@@ -373,8 +373,9 @@ impl DmacState {
 				true
 			}
 			1 => {
-				let ended =
-					self.walk_source(ch, ram, scratchpad, |chunk| feed_vif(&chunk, vif1, vu1, gs));
+				let ended = self
+					.walk_source(ch, ram, scratchpad, |chunk| feed_vif(&chunk, vif1, vu1, gs))
+					&& !vif1.has_buffered_words();
 				// The end of the VIF1 transfer is the last chance of a released PATH3.
 				gs.path3_sync();
 				ended
@@ -384,6 +385,7 @@ impl DmacState {
 				// the packet, which may continue across tags.
 				let walked = self.walk_source(ch, ram, scratchpad, |chunk| match chunk {
 					Chunk::Tag(_) => 0,
+					Chunk::CanContinue => 1,
 					Chunk::Data(data) => gs.feed_path3(data),
 				});
 				walked && !gs.path3_pending()
@@ -395,6 +397,7 @@ impl DmacState {
 						qws.push(tag >> 64);
 						0
 					}
+					Chunk::CanContinue => 1,
 					Chunk::Data(data) => {
 						let (words, _) = data.as_chunks::<16>();
 						qws.extend(words.iter().map(|&bytes| u128::from_le_bytes(bytes)));
@@ -421,7 +424,8 @@ impl DmacState {
 		vu0: &mut Vu1State,
 		gs: &mut GsState,
 	) -> bool {
-		let ended = self.walk_source(0, ram, scratchpad, |chunk| feed_vif(&chunk, vif0, vu0, gs));
+		let ended = self.walk_source(0, ram, scratchpad, |chunk| feed_vif(&chunk, vif0, vu0, gs))
+			&& !vif0.has_buffered_words();
 		if ended {
 			self.finish(0);
 		}
@@ -571,6 +575,7 @@ impl DmacState {
 					put(&tag.to_le_bytes());
 					0
 				}
+				Chunk::CanContinue => 1,
 				Chunk::Data(data) => {
 					data.as_chunks::<16>().0.iter().for_each(|qw| put(qw));
 					data.len() / 16
@@ -644,6 +649,9 @@ impl DmacState {
 			}
 			if self.ending & (1 << ch) != 0 || !chain || tags == 0 {
 				return true;
+			}
+			if sink(Chunk::CanContinue) == 0 {
+				return false;
 			}
 			tags -= 1;
 			let Some(tag) = self.next_tag(ch, ring, ram, scratchpad) else {
@@ -812,8 +820,31 @@ impl EeState {
 				self.gs.write_gif_register(phys - 0x1000_3000, value);
 				self.finish_released_path3();
 			}
-			0x1000_3800..0x1000_3A00 => self.vif0.write_register(phys - 0x1000_3800, value),
-			0x1000_3C00..0x1000_3E00 => self.vif1.write_register(phys - 0x1000_3C00, value),
+			0x1000_3800..0x1000_3A00 => {
+				let reg = phys - 0x1000_3800;
+				self.vif0.write_register(reg, value);
+				if reg == 0x10 && value & 0x08 != 0 {
+					self.vif0.resume_after_stc(&mut self.vu0, &mut self.gs);
+					self.resume_dma();
+					if self.vif0.irq {
+						self.events.next_event =
+							self.events.next_event.min(self.cycles.saturating_add(16));
+					}
+				}
+			}
+			0x1000_3C00..0x1000_3E00 => {
+				let reg = phys - 0x1000_3C00;
+				self.vif1.write_register(reg, value);
+				if reg == 0x10 && value & 0x08 != 0 {
+					self.vif1.resume_after_stc(&mut self.vu1, &mut self.gs);
+					self.finish_released_path3();
+					self.resume_dma();
+					if self.vif1.irq {
+						self.events.next_event =
+							self.events.next_event.min(self.cycles.saturating_add(16));
+					}
+				}
+			}
 			// `D_CTRL`, `D_SQWC` to `D_STADR` and `D_ENABLEW`
 			0x1000_E000 | 0x1000_E030..=0x1000_E060 | 0x1000_F590 => {
 				self.dmac.write_u32(phys, value);
@@ -1119,6 +1150,7 @@ mod tests {
 		let mut seen = Vec::new();
 		let ended = dmac.walk_source(ch, ram, &[], |chunk| match chunk {
 			Chunk::Tag(_) => 0,
+			Chunk::CanContinue => 1,
 			Chunk::Data(data) => {
 				seen.extend(
 					data.as_chunks::<16>()
@@ -1300,5 +1332,47 @@ mod tests {
 			(1u128 | (2 << 32) | (3 << 64) | (4 << 96)).to_le_bytes()
 		);
 		assert_eq!(dmac.read_u32(0x1000_9000) & 0x100, 0);
+	}
+
+	#[test]
+	fn vif1_i_bit_stalls_dma_until_fbrst_stc_resumes_each_segment() {
+		let mut ee = EeState::new();
+		// Single END chain on VIF1 with two i-bit NOPs separating MARK(1), MARK(2), MARK(3).
+		let base = 0x0010_0000u32;
+		let qwords: [u128; 3] = [
+			tag(2, 7, 0),
+			u128::from(0x0700_0001u32)
+				| (u128::from(0x8000_0000u32) << 32)
+				| (u128::from(0x0700_0002u32) << 64)
+				| (u128::from(0x8000_0000u32) << 96),
+			u128::from(0x0700_0003u32),
+		];
+		for (i, qw) in qwords.into_iter().enumerate() {
+			ee.write_u128(base + u32::try_from(i).unwrap() * 16, qw);
+		}
+		ee.write_u32(0x1000_9030, base); // D1_TADR
+		ee.write_u32(0x1000_9000, 0x0000_0105); // Chain + STR + DIR=1
+
+		// Stalled after MARK(1) + first i-bit NOP; DMA channel 1 stays active.
+		assert_eq!(ee.vif1.mark, 1);
+		assert!(ee.vif1.is_stalled());
+		assert!(ee.vif1.irq);
+		assert_ne!(ee.read_u32(0x1000_9000) & 0x100, 0);
+		assert_ne!(ee.read_u32(0x1000_3C00) & (1 << 11), 0);
+
+		// First FBRST.STC runs MARK(2) and stalls again on the second i-bit NOP.
+		ee.vif1.irq = false;
+		ee.write_u32(0x1000_3C10, 0x08);
+		assert_eq!(ee.vif1.mark, 2);
+		assert!(ee.vif1.is_stalled());
+		assert!(ee.vif1.irq);
+		assert_ne!(ee.read_u32(0x1000_9000) & 0x100, 0);
+
+		// Second FBRST.STC runs MARK(3) and completes the DMA transfer.
+		ee.vif1.irq = false;
+		ee.write_u32(0x1000_3C10, 0x08);
+		assert_eq!(ee.vif1.mark, 3);
+		assert!(!ee.vif1.is_stalled());
+		assert_eq!(ee.read_u32(0x1000_9000) & 0x100, 0);
 	}
 }

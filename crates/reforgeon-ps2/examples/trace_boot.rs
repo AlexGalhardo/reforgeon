@@ -409,6 +409,51 @@ fn trace_one(iso_path: &Path, budget: u64) {
 			);
 		}
 	}
+	if env::var_os("REFORGEON_TRACE_HW").is_some() {
+		println!(
+			"  hw d_ctrl=0x{:08X} d_stat=0x{:08X} d_pcr=0x{:08X} vif1_stat=0x{:08X} vif1_code=0x{:08X} vif1_mark=0x{:04X} vif1_ops=(dir={},unp={},mscal={}) gif_stat=0x{:08X} gs_csr=0x{:08X} gs_imr=0x{:04X}",
+			machine.ee.dmac.d_ctrl,
+			machine.ee.dmac.d_stat,
+			machine.ee.dmac.d_pcr,
+			machine.ee.read_u32(0x1000_3C00),
+			machine.ee.vif1.code,
+			machine.ee.vif1.mark,
+			machine.ee.vif1.direct_qwords,
+			machine.ee.vif1.unpack_ops,
+			machine.ee.vif1.mscal_ops,
+			machine.ee.read_u32(0x1000_3020),
+			machine.ee.read_u32(0x1200_1000),
+			machine.ee.kernel.gs_imr,
+		);
+		for ch in [0usize, 1, 2, 5, 6, 8, 9] {
+			let c = machine.ee.dmac.channels[ch];
+			if c.chcr != 0 || c.qwc != 0 || c.tadr != 0 || c.madr != 0 {
+				println!(
+					"  dma ch{ch}: chcr=0x{:08X} madr=0x{:08X} qwc=0x{:04X} tadr=0x{:08X}",
+					c.chcr, c.madr, c.qwc, c.tadr
+				);
+			}
+		}
+		let intc_h: Vec<String> = machine
+			.ee
+			.kernel
+			.intc_handlers
+			.iter()
+			.map(|h| format!("c{}=0x{:08X}", h.cause, h.func))
+			.collect();
+		let dmac_h: Vec<String> = machine
+			.ee
+			.kernel
+			.dmac_handlers
+			.iter()
+			.map(|h| format!("ch{}=0x{:08X}", h.channel, h.func))
+			.collect();
+		println!(
+			"  handlers intc=[{}] dmac=[{}]",
+			intc_h.join(", "),
+			dmac_h.join(", ")
+		);
+	}
 	if env::var_os("REFORGEON_TRACE_CALLS").is_some() {
 		let mut polled: Vec<((u32, u32), u64)> = loads.into_iter().collect();
 		polled.sort_by_key(|p| std::cmp::Reverse(p.1));
