@@ -19,5 +19,13 @@ jobs:
       pull-requests: read
     steps:
       - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        if: ${{ !startsWith(github.head_ref, 'release/') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Release pull requests are named like their release (.agents/workflows/release-pr.md).
+      - name: Release title is vX.Y.Z
+        if: ${{ startsWith(github.head_ref, 'release/') }}
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          [[ "$TITLE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release pull requests are titled vX.Y.Z"; exit 1; }

@@ -3,7 +3,6 @@
 
 use std::path::Path;
 
-use reforgeon_core::engine::EngineStatus;
 use reforgeon_core::{
 	BuildManifest, Core, CoreError, GameId, GameRef, IdentityRecord, JobHandle, KeyInfo,
 	LibraryEntry, OpenReport, RemoveReport, RemoveScope, ResolvedValue, Subscription, registry,
@@ -40,9 +39,6 @@ pub trait Backend: Send + Sync {
 	/// # Errors
 	/// As `Core::scan_library`.
 	fn scan_library(&self) -> Result<JobHandle, CoreError>;
-	/// # Errors
-	/// As `Core::engine_status`.
-	fn engine_status(&self) -> Result<EngineStatus, CoreError>;
 	/// True when `--offline` or `REFORGEON_OFFLINE` forces the network off.
 	fn is_offline(&self) -> bool;
 	fn settings_registry(&self) -> Vec<KeyInfo>;
@@ -143,10 +139,6 @@ impl Backend for CoreBackend {
 
 	fn scan_library(&self) -> Result<JobHandle, CoreError> {
 		self.core.scan_library()
-	}
-
-	fn engine_status(&self) -> Result<EngineStatus, CoreError> {
-		self.core.engine_status()
 	}
 
 	fn is_offline(&self) -> bool {

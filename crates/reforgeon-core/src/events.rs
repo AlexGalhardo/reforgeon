@@ -1,4 +1,4 @@
-//! Events of SDD-000 section 7: the envelope, the ten bodies and the JSON Lines form.
+//! Events of SDD-000 section 7: the envelope, the event bodies and the JSON Lines form.
 
 use serde_json::{Map, Value, json};
 
@@ -33,7 +33,6 @@ impl LogLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogSource {
 	Reforgeon,
-	Engine,
 }
 
 impl LogSource {
@@ -41,7 +40,6 @@ impl LogSource {
 	pub fn as_str(self) -> &'static str {
 		match self {
 			Self::Reforgeon => "reforge",
-			Self::Engine => "engine",
 		}
 	}
 }
@@ -112,27 +110,11 @@ pub enum EventBody {
 		duration_ms: u64,
 		detail: Option<Value>,
 	},
-	EngineDownloadProgress {
-		artifact: String,
-		bytes_done: u64,
-		bytes_total: Option<u64>,
-		index: u64,
-		count: u64,
-	},
-	EngineVerifyResult {
-		artifact: String,
-		ok: bool,
-		expected_sha256: String,
-		actual_sha256: String,
-		index: u64,
-		count: u64,
-	},
 	BuildStage {
 		stage: u8,
 		name: String,
 		status: StageStatus,
 		duration_ms: Option<u64>,
-		engine_line: String,
 	},
 	RunStarted {
 		build_id: String,
@@ -144,16 +126,6 @@ pub enum EventBody {
 		exit_status: Option<i32>,
 		signal: Option<String>,
 		duration_ms: u64,
-	},
-	/// In-game menu events were dropped during a run; once, at its end.
-	RunOverlayDropped {
-		build_id: String,
-		dropped: u64,
-		reasons: std::collections::BTreeMap<String, u64>,
-	},
-	/// Settings were stored on behalf of the in-game menu.
-	ConfigChanged {
-		keys: Vec<String>,
 	},
 }
 
@@ -167,13 +139,9 @@ impl EventBody {
 			Self::JobLog { .. } => "job.log",
 			Self::JobFinished { .. } => "job.finished",
 			Self::JobFailed { .. } => "job.failed",
-			Self::EngineDownloadProgress { .. } => "engine.download.progress",
-			Self::EngineVerifyResult { .. } => "engine.verify.result",
 			Self::BuildStage { .. } => "build.stage",
 			Self::RunStarted { .. } => "run.started",
 			Self::RunExited { .. } => "run.exited",
-			Self::RunOverlayDropped { .. } => "run.overlay_dropped",
-			Self::ConfigChanged { .. } => "config.changed",
 		}
 	}
 
@@ -183,10 +151,6 @@ impl EventBody {
 		matches!(self, Self::JobFinished { .. } | Self::JobFailed { .. })
 	}
 
-	#[expect(
-		clippy::too_many_lines,
-		reason = "one arm per event of SDD-000 section 7.2"
-	)]
 	fn add_fields(&self, out: &mut Map<String, Value>) {
 		let mut put = |key: &str, value: Value| {
 			out.insert(key.to_owned(), value);
@@ -238,46 +202,16 @@ impl EventBody {
 				put("duration_ms", json!(duration_ms));
 				put("detail", json!(detail));
 			}
-			Self::EngineDownloadProgress {
-				artifact,
-				bytes_done,
-				bytes_total,
-				index,
-				count,
-			} => {
-				put("artifact", json!(artifact));
-				put("bytes_done", json!(bytes_done));
-				put("bytes_total", json!(bytes_total));
-				put("index", json!(index));
-				put("count", json!(count));
-			}
-			Self::EngineVerifyResult {
-				artifact,
-				ok,
-				expected_sha256,
-				actual_sha256,
-				index,
-				count,
-			} => {
-				put("artifact", json!(artifact));
-				put("ok", json!(ok));
-				put("expected_sha256", json!(expected_sha256));
-				put("actual_sha256", json!(actual_sha256));
-				put("index", json!(index));
-				put("count", json!(count));
-			}
 			Self::BuildStage {
 				stage,
 				name,
 				status,
 				duration_ms,
-				engine_line,
 			} => {
 				put("stage", json!(stage));
 				put("name", json!(name));
 				put("status", json!(status.as_str()));
 				put("duration_ms", json!(duration_ms));
-				put("engine_line", json!(engine_line));
 			}
 			Self::RunStarted {
 				build_id,
@@ -298,18 +232,6 @@ impl EventBody {
 				put("exit_status", json!(exit_status));
 				put("signal", json!(signal));
 				put("duration_ms", json!(duration_ms));
-			}
-			Self::RunOverlayDropped {
-				build_id,
-				dropped,
-				reasons,
-			} => {
-				put("build_id", json!(build_id));
-				put("dropped", json!(dropped));
-				put("reasons", json!(reasons));
-			}
-			Self::ConfigChanged { keys } => {
-				put("keys", json!(keys));
 			}
 		}
 	}
@@ -433,11 +355,11 @@ mod tests {
 				EventBody::JobLog {
 					level: LogLevel::Warn,
 					message: "m".into(),
-					source: LogSource::Engine,
+					source: LogSource::Reforgeon,
 				},
 				expect(
 					"job.log",
-					json!({"level": "warn", "message": "m", "source": "engine"}),
+					json!({"level": "warn", "message": "m", "source": "reforge"}),
 				),
 			),
 			(
@@ -478,48 +400,16 @@ mod tests {
 				),
 			),
 			(
-				EventBody::EngineDownloadProgress {
-					artifact: "a.tar".into(),
-					bytes_done: 5,
-					bytes_total: None,
-					index: 1,
-					count: 2,
-				},
-				expect(
-					"engine.download.progress",
-					json!({
-						"artifact": "a.tar", "bytes_done": 5, "bytes_total": null, "index": 1, "count": 2
-					}),
-				),
-			),
-			(
-				EventBody::EngineVerifyResult {
-					artifact: "a.tar".into(),
-					ok: false,
-					expected_sha256: "e".into(),
-					actual_sha256: "a".into(),
-					index: 1,
-					count: 2,
-				},
-				expect(
-					"engine.verify.result",
-					json!({
-						"artifact": "a.tar", "ok": false, "expected_sha256": "e", "actual_sha256": "a", "index": 1, "count": 2
-					}),
-				),
-			),
-			(
 				EventBody::BuildStage {
 					stage: 3,
-					name: "translate".into(),
+					name: "check".into(),
 					status: StageStatus::Ok,
 					duration_ms: Some(12),
-					engine_line: "== [3/6]".into(),
 				},
 				expect(
 					"build.stage",
 					json!({
-						"stage": 3, "name": "translate", "status": "ok", "duration_ms": 12, "engine_line": "== [3/6]"
+						"stage": 3, "name": "check", "status": "ok", "duration_ms": 12
 					}),
 				),
 			),
@@ -544,28 +434,6 @@ mod tests {
 				expect(
 					"run.exited",
 					json!({"build_id": "bld-1", "exit_status": null, "signal": "SIGKILL", "duration_ms": 4}),
-				),
-			),
-			(
-				EventBody::RunOverlayDropped {
-					build_id: "bld-1".into(),
-					dropped: 3,
-					reasons: [("wrong-token".to_owned(), 2), ("rate".to_owned(), 1)]
-						.into_iter()
-						.collect(),
-				},
-				expect(
-					"run.overlay_dropped",
-					json!({"build_id": "bld-1", "dropped": 3, "reasons": {"rate": 1, "wrong-token": 2}}),
-				),
-			),
-			(
-				EventBody::ConfigChanged {
-					keys: vec!["audio.volume".into(), "video.vsync".into()],
-				},
-				expect(
-					"config.changed",
-					json!({"keys": ["audio.volume", "video.vsync"]}),
 				),
 			),
 		];
@@ -605,7 +473,7 @@ mod tests {
 		let ev = event(EventBody::JobLog {
 			level: LogLevel::Error,
 			message: nasty.to_owned(),
-			source: LogSource::Engine,
+			source: LogSource::Reforgeon,
 		});
 		let line = ev.to_json_line();
 		assert!(!line.chars().any(char::is_control), "{line:?}");

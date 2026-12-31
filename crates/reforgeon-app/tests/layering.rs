@@ -57,16 +57,19 @@ fn deps_of(package: &Value) -> Vec<(String, Option<String>)> {
 }
 
 #[test]
-fn no_other_workspace_crate_depends_on_the_app_or_gpui() {
+fn only_the_two_window_programs_depend_on_gpui_and_nothing_on_the_app() {
 	let meta = metadata();
 	for package in members(&meta) {
 		let name = package["name"].as_str().unwrap_or_default();
 		if name == "reforgeon-app" {
 			continue;
 		}
+		// The game window is the other leaf program: it draws, and no crate builds on it.
 		for (dep, _) in deps_of(package) {
 			assert!(
-				dep != "reforgeon-app" && !dep.starts_with("gpui"),
+				dep != "reforgeon-app"
+					&& dep != "reforgeon-player"
+					&& (name == "reforgeon-player" || !dep.starts_with("gpui")),
 				"{name} depends on {dep}"
 			);
 		}

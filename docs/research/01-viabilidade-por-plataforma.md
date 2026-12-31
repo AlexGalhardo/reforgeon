@@ -83,7 +83,7 @@ Consequências:
 - **O fallback em runtime tem de ser um interpretador.** Tradução no momento com compilador externo não existe. Um JIT em memória não é proibido pela documentação que encontrei, mas também não achei regra oficial que o garanta; emuladores com JIT existem na plataforma [inferência].
 - **Não há processos filhos.** O runtime vira uma biblioteca dentro de uma `NativeActivity`, não um executável iniciado pelo launcher.
 - **Assinatura:** todo APK precisa ser assinado. Para uso próprio, uma chave gerada localmente basta. Distribuir APKs de jogos está fora de questão pela regra de legalidade.
-- **Ferramentas:** NDK, `cargo-ndk`, Gradle com Android Gradle Plugin 8.5.1 ou superior (exigido para 16 KB), `apksigner`, `adb`. API mínima: 26 se o shell usar Slint, 21 se usar SDL3 ([documentação do Slint](https://docs.slint.dev/latest/docs/slint/guide/platforms/mobile/android/), [README-android do SDL](https://github.com/libsdl-org/SDL/blob/main/docs/README-android.md)).
+- **Ferramentas:** NDK, `cargo-ndk`, Gradle com Android Gradle Plugin 8.5.1 ou superior (exigido para 16 KB), `apksigner`, `adb`. API mínima: 21 se o shell usar SDL3 ([README-android do SDL](https://github.com/libsdl-org/SDL/blob/main/docs/README-android.md)).
 - **Rust:** `aarch64-linux-android` é Tier 2 sem ferramentas de host: compila-se para ele, não nele.
 - **Gráficos:** Vulkan via wgpu, com GLES como melhor esforço. Drivers de celular variam muito; é o maior risco de desempenho.
 - **Teste:** exige aparelhos reais. O emulador do Android não representa GPU nem térmica.

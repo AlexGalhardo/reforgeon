@@ -2,7 +2,7 @@
 
 Status: **experimental, untested on real hardware.** A GitHub-hosted Apple Silicon runner builds and checks these programs. Nobody has used them on a real Mac yet, so nothing here is a promise. macOS is not listed as a supported platform until the owner's session on an M1 Mac passes (`docs/release/macos-test-checklist.md`).
 
-Two things are separate and must not be confused. This page is about the **project's own programs**: the command line `reforgeon` and the desktop launcher `reforgeon-app`. The **recompilation engine** (`reforgeon engine prepare`, `build`, `run`) is not available on macOS: its toolchain is pinned for Windows only. A launcher that opens does not mean that games can be built.
+Two things are separate and must not be confused. This page is about the **project's own programs**: the command line `reforgeon` and the desktop launcher `reforgeon-app`. **Building games** is not available on macOS: the archive does not include `reforgeon-player`, the program a build copies. A launcher that opens does not mean that games can be built.
 
 ## 1. What you get
 

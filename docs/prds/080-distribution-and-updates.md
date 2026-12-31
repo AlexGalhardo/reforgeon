@@ -7,6 +7,7 @@
 - The installer, signing, checksums and application updates belong to the public phase (Phase 9); a fully offline installer is decided then.
 - Nothing proprietary is distributed; every release is checked against a content allow-list.
 - This PRD holds 17 requirements (`FR-DIST-001` to `012`, `FR-UPD-001` to `005`).
+- Since 2026-12-22 the PlayStation 2 engine is part of the repository (`reforgeon-ps2`); what `FR-DIST-012` says about pinning an engine fork applies only while the external adapter is in use.
 
 ## Scope
 

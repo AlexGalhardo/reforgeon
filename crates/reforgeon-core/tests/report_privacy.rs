@@ -33,9 +33,9 @@ struct Fixture {
 
 fn engine() -> ManifestEngine {
 	ManifestEngine {
-		kind: "native-recomp".into(),
-		commit: "a".repeat(40),
-		toolchain_manifest_sha256: "b".repeat(64),
+		kind: "reforgeon-ps2".into(),
+		version: "0.0.0".into(),
+		player_sha256: "b".repeat(64),
 	}
 }
 
@@ -77,25 +77,20 @@ impl Fixture {
 			})
 			.collect();
 		let mut extra = Extra::new();
-		extra.insert(
-			"artifacts".into(),
-			json!({"executable": format!("{}/native/ps2run", self.host_dir)}),
-		);
 		extra.insert("log".into(), json!(format!("{}/build.log", self.host_dir)));
 		BuildManifest {
-			schema_version: 1,
+			schema_version: 2,
 			build_id: BUILD.into(),
 			game_id: "SLUS-21672".into(),
 			image_sha256: HASH.into(),
 			engine: engine(),
-			engine_contract_version: 1,
 			started_at: "2026-11-28T12:00:00Z".into(),
 			finished_at: "2026-11-28T12:00:07Z".into(),
 			duration_ms: 7000,
 			stages,
 			fallback_kind: fallback.into(),
+			executable: format!("{}/Game.exe", self.host_dir),
 			outcome: "succeeded".into(),
-			error_code: None,
 			extra,
 		}
 	}
@@ -203,7 +198,7 @@ fn poison(fx: &Fixture) -> Vec<String> {
 		"POISON_VOLUME".to_owned(),
 		"SLUS_216".to_owned(),
 		"cdrom0".to_owned(),
-		"ps2run".to_owned(),
+		"Game.exe".to_owned(),
 		"build.log".to_owned(),
 		".irx".to_owned(),
 		".IRX".to_owned(),
@@ -275,7 +270,7 @@ fn the_scan_is_able_to_fail() {
 	let text = format!("{:?}", scenarios(&fx));
 	assert!(text.contains("POISON_VOLUME"));
 	assert!(text.contains(HASH));
-	assert!(text.contains("ps2run"));
+	assert!(text.contains("Game.exe"));
 	assert!(text.contains("build.log"));
 	let leaky = format!("{text} leaked");
 	let caught =

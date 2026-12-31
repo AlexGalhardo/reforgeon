@@ -19,18 +19,19 @@ root_pattern = '^reforgeon-[0-9]+\.[0-9]+\.[0-9]+$'
 files = [
 	"reforgeon.exe",
 	"reforgeon-app.exe",
+	"reforgeon-player.exe",
 	"README-PORTABLE.txt",
 	"LICENSE.md",
 	"LICENSE-MIT",
 	"LICENSE-APACHE",
-	"LICENSE-GPL-3.0",
+	"LICENSE-AGPL-3.0",
 	"THIRD_PARTY_NOTICES.md",
 	"THIRD_PARTY_LICENSES.txt",
 	"SBOM.cdx.json",
 	"MANIFEST.json",
 ]
 # The only files allowed to be PE executables (must start with "MZ").
-executables = ["reforgeon.exe", "reforgeon-app.exe"]
+executables = ["reforgeon.exe", "reforgeon-app.exe", "reforgeon-player.exe"]
 
 [deny]
 # Game, disc, save, patch and BIOS file extensions.
@@ -42,7 +43,7 @@ extensions = [
 # Substrings of any path component.
 name_substrings = [
 	"bios", "scph", "rom0", "rom1", "erom",
-	# toolchain and engine pieces that are downloaded on the user's machine, never shipped
+	# build tools and engine pieces that a release never ships
 	"llvm-mingw", "mingit", "busybox", "cmake", "ninja", "python", "reforge-base",
 ]
 

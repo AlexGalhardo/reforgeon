@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use reforgeon_analysis::test_support::ElfBuilder;
@@ -13,7 +12,7 @@ use reforgeon_disc::test_support::IsoBuilder;
 use tempfile::TempDir;
 
 use crate::bounded::WaitBounded;
-use crate::fake_engine::FakeEngine;
+use crate::player;
 
 /// A disc image with a valid boot executable; `serial` is a boot file name such as
 /// `SLUS_216.72` (game id `SLUS-21672`).
@@ -31,7 +30,6 @@ pub fn iso_bytes(serial: &str) -> Vec<u8> {
 pub struct Games {
 	pub dir: TempDir,
 	pub core: Core,
-	pub engine: Arc<FakeEngine>,
 }
 
 impl Games {
@@ -42,12 +40,7 @@ impl Games {
 	/// Like [`Games::new`], with `adjust` applied to the collaborators of the core.
 	pub fn with_deps(adjust: impl FnOnce(CoreDeps) -> CoreDeps) -> Self {
 		let dir = tempfile::tempdir().expect("temp dir");
-		let engine = Arc::new(FakeEngine::new(true));
-		let deps = adjust(
-			CoreDeps::default()
-				.with_engine(engine.clone())
-				.with_lock_timeout(Duration::from_millis(300)),
-		);
+		let deps = adjust(CoreDeps::default().with_lock_timeout(Duration::from_millis(300)));
 		let core = Core::open_with(
 			CoreOptions {
 				data_dir: dir.path().join("data"),
@@ -56,7 +49,7 @@ impl Games {
 			deps,
 		)
 		.expect("open");
-		Self { dir, core, engine }
+		Self { dir, core }
 	}
 
 	/// Writes an image under `user files/` and adds it to the library.
@@ -75,7 +68,7 @@ impl Games {
 
 	pub fn build(&self, id: &GameId) {
 		self.core
-			.build(&GameRef::Id(id.clone()), None)
+			.build(&GameRef::Id(id.clone()), player::options())
 			.expect("submit")
 			.wait_bounded()
 			.expect("built");
@@ -87,6 +80,14 @@ impl Games {
 			.expect("submit")
 			.wait_bounded()
 			.expect("ran");
+	}
+
+	/// The image [`Games::add`] wrote for `id`.
+	pub fn image(&self, id: &GameId) -> PathBuf {
+		self.dir
+			.path()
+			.join("user files")
+			.join(format!("{}.iso", id.as_str()))
 	}
 
 	pub fn data(&self) -> &Path {

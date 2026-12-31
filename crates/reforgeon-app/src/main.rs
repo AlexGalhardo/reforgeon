@@ -63,6 +63,6 @@ fn main() -> ExitCode {
 		}
 	};
 
-	run_launcher(core, data_dir);
+	run_launcher(core, data_dir, args.offline);
 	ExitCode::SUCCESS
 }

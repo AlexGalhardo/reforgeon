@@ -1,37 +1,54 @@
-//! The run job: start a built game on its private disc copy and wait for it to exit.
+//! The run job: start a built game and wait for it to exit.
 //!
 //! A run holds the game lock for its whole length, so removal, build and a second run of the
-//! same game are refused while it lasts. The game's `run.*` events come from the engine; the
-//! pid of the game process is recorded for crash recovery.
+//! same game are refused while it lasts. The game reads the user's image and never writes to it.
+//! Its pid is recorded for crash recovery.
 
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use reforgeon_disc::GameId;
-use reforgeon_engine::{
-	Backend, BuildId, Engine, EngineDirs, EngineError, RunCtx, RunOptions, RunRequest,
-};
 use serde_json::{Value, json};
 
-use crate::adapters::from_engine;
 use crate::analyze::GameRef;
-use crate::build::{BuildManifest, private_disc};
+use crate::build::{BuildManifest, verified_image};
+use crate::build_id::BuildId;
 use crate::core::{Core, Services};
-use crate::engine_service::{JobSink, require_prepared};
 use crate::error::{CoreError, ErrorCode, HasErrorCode};
-use crate::events::LogLevel;
+use crate::events::{EventBody, LogLevel};
 use crate::layout::create_private_dir;
 use crate::locks::{LockGuard, LockName};
-use crate::overlay_events::OverlayHandler;
-use crate::runtime_settings::{SnapshotGuard, write_snapshot};
 use crate::scheduler::{JobCtx, JobHandle};
 use crate::state::{GameEvent, JobKind};
 use crate::time::utc_now;
 
-/// The pre-launch card check (FR-SAVE-007): an invalid card stops the run before the engine
-/// can touch it, and the error names the newest backup to restore from.
+/// How often the running game is checked for its end and the job for a cancellation.
+const POLL: Duration = Duration::from_millis(50);
+
+/// How a built game is started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunOptions {
+	/// Resolution scale, exported as `PS2_SCALE`; the player stops at 4.
+	pub scale: u32,
+	pub fullscreen: bool,
+}
+
+impl Default for RunOptions {
+	fn default() -> Self {
+		Self {
+			scale: 1,
+			fullscreen: false,
+		}
+	}
+}
+
+/// The pre-launch card check (FR-SAVE-007): an invalid card stops the run before the game can
+/// touch it, and the error names the newest backup to restore from.
 fn refuse_a_bad_card(svc: &Services, game: &GameId) -> Result<(), CoreError> {
 	let card = crate::saves::card::check_card(svc, game)?;
 	if !card.present || card.valid {
@@ -55,28 +72,23 @@ fn no_build() -> CoreError {
 	CoreError::library(ErrorCode::LIB_NO_BUILD, "no successful build to run")
 }
 
-fn backend_of(name: &str) -> Backend {
-	match name {
-		"dx12" => Backend::Dx12,
-		"vulkan" => Backend::Vulkan,
-		"metal" => Backend::Metal,
-		_ => Backend::Auto,
-	}
+fn run_failed(detail: impl Into<String>) -> CoreError {
+	CoreError::lower(
+		ErrorCode::parse("RF-ENGINE-006").unwrap_or(ErrorCode::IO_GENERIC),
+		"the built game exited abnormally or could not be started",
+	)
+	.with_detail(detail)
 }
 
 impl Core {
 	/// The run options the settings give for `game`.
 	///
 	/// # Errors
-	/// `RF-LIB-001` when the game directory is gone; `RF-CFG-002` when `run.backend` is not
-	/// available on this platform; `RF-CFG-003` when a settings file is bad.
+	/// `RF-LIB-001` when the game directory is gone; `RF-CFG-003` when a settings file is bad.
 	pub fn run_options(&self, game: &GameId) -> Result<RunOptions, CoreError> {
 		let settings = &self.services.settings;
 		let get = |key: &str| settings.get(key, Some(game)).map(|v| v.value);
-		let backend = settings.get("run.backend", Some(game))?;
-		settings.require_backend_available(&backend)?;
 		Ok(RunOptions {
-			backend: backend_of(backend.value.as_str().unwrap_or("auto")),
 			scale: get("run.scale")?
 				.as_u64()
 				.and_then(|n| u32::try_from(n).ok())
@@ -91,8 +103,8 @@ impl Core {
 	/// # Errors
 	/// `RF-LIB-001` for an unknown game; `RF-LIB-004` when there is no successful build to
 	/// run; `RF-LIB-006` when the game's state does not allow a run. The job fails with
-	/// `RF-ENGINE-001` (engine not prepared), `RF-ENGINE-006` (the game exited abnormally),
-	/// `RF-LIB-007` (the image changed) or `RF-LIB-006` (the game is busy in another process).
+	/// `RF-ENGINE-006` (the game exited abnormally or did not start), `RF-LIB-007` (the image
+	/// changed) or `RF-LIB-006` (the game is busy in another process).
 	pub fn run(&self, game: &GameRef, build: Option<&BuildId>) -> Result<JobHandle, CoreError> {
 		let svc = Arc::clone(&self.services);
 		let entry = crate::analyze::resolve_entry(&svc, game)?;
@@ -107,27 +119,22 @@ impl Core {
 				.and_then(|b| BuildId::parse(b).ok())
 				.ok_or_else(no_build)?,
 		};
-		let manifest_path = svc
-			.layout
-			.builds_dir(&id)
-			.join(build_id.as_str())
-			.join("build-manifest.json");
-		let manifest = BuildManifest::read(&manifest_path).map_err(|_| no_build())?;
+		let dir = svc.layout.builds_dir(&id).join(build_id.as_str());
+		let manifest =
+			BuildManifest::read(&dir.join("build-manifest.json")).map_err(|_| no_build())?;
 		if !manifest.succeeded() {
 			return Err(no_build());
 		}
+		let executable = manifest.executable_in(&dir).map_err(|_| no_build())?;
 
-		let engine = svc.engine()?;
-		let dirs = svc.engine_dirs(&engine.reference(), Some(&id))?;
 		// Validates the transition without storing it: `running` is never persisted.
 		svc.library.set_state(&id, GameEvent::RunStarted)?;
 		let options = self.run_options(&id)?;
 		let job = RunJob {
 			svc,
-			engine,
-			dirs,
 			id: id.clone(),
 			build_id,
+			executable,
 			options,
 		};
 		let args = json!({ "build_id": job.build_id.as_str() });
@@ -136,28 +143,16 @@ impl Core {
 	}
 }
 
-/// The paused time comes from the game process, so it is never more than the run lasted.
-fn believable_pause(reported_ms: u64, duration_ms: u64) -> u64 {
-	reported_ms.min(duration_ms)
-}
-
 struct RunJob {
 	svc: Arc<Services>,
-	engine: Arc<dyn Engine>,
-	dirs: EngineDirs,
 	id: GameId,
 	build_id: BuildId,
+	executable: PathBuf,
 	options: RunOptions,
 }
 
 impl RunJob {
 	fn run(&self, ctx: &JobCtx<'_>) -> Result<Value, CoreError> {
-		let status = self
-			.engine
-			.status(&self.dirs)
-			.map_err(|e| from_engine(&e))?;
-		require_prepared(&status)?;
-
 		let mut started = false;
 		let result = self.run_locked(ctx, &mut started);
 		if started {
@@ -181,78 +176,42 @@ impl RunJob {
 		let entry = svc.library.get(&self.id)?;
 		refuse_a_bad_card(svc, &self.id)?;
 		self.auto_backup(ctx, &game_lock);
-		let disc = private_disc(svc, &entry, ctx)?;
-		let saves = svc.layout.saves_dir(&self.id);
-		create_private_dir(&saves)
-			.map_err(|e| CoreError::from_io(&e, "create the saves folder"))?;
+		let image = verified_image(svc, &entry, ctx)?;
 		ctx.check_cancelled()?;
 
-		// The snapshot of the in-game menu: written for this run, removed when this function
-		// ends, whatever the result. A failure only costs the menu its channel.
-		let (overlay, _snapshot_guard) = match write_snapshot(&svc.layout, &svc.settings, &self.id)
-		{
-			Ok((path, token)) => (
-				Some((
-					path.clone(),
-					OverlayHandler::new(token, self.id.clone(), &svc.settings),
-				)),
-				Some(SnapshotGuard::new(path)),
-			),
-			Err(e) => {
-				ctx.log(
-					LogLevel::Warn,
-					format!(
-						"the in-game menu has no settings snapshot: {}",
-						e.code().unwrap_or("RF-IO-001")
-					),
-				);
-				(None, None)
-			}
-		};
-		let request = RunRequest {
-			game_id: self.id.clone(),
-			build_id: self.build_id.clone(),
-			disc,
-			memory_card: saves.join(crate::saves::CARD_FILE),
-			options: self.options,
-			settings_snapshot: overlay.as_ref().map(|(path, _)| path.clone()),
-		};
-		let command_id = format!(
-			"scale{}-{:?}-{}",
-			self.options.scale,
-			self.options.backend,
-			if self.options.fullscreen {
-				"fullscreen"
-			} else {
-				"windowed"
-			}
-		)
-		.to_lowercase();
-		let record_pid = |pid: u32| ctx.record_child(pid);
-		let mut sink = JobSink::new(ctx).for_run(self.build_id.as_str(), command_id, &record_pid);
-		if let Some((_, handler)) = &overlay {
-			sink = sink.with_overlay(handler);
-		}
-		let mut run = RunCtx {
-			sink: &sink,
-			cancel: ctx.cancel_flag(),
-			offline: svc.settings.toolchain_download_blocked()?,
-		};
-		*started = true;
 		let began = utc_now();
 		let clock = Instant::now();
-		let outcome = self.engine.run(&request, &self.dirs, &mut run);
+		let mut child = self
+			.spawn(&image)
+			.map_err(|e| run_failed(format!("could not be started: {}", e.kind())))?;
+		*started = true;
+		ctx.record_child(child.id());
+		let _ = ctx.emit(EventBody::RunStarted {
+			build_id: self.build_id.as_str().to_owned(),
+			pid: child.id(),
+			command_id: format!(
+				"scale{}-{}",
+				self.options.scale,
+				if self.options.fullscreen {
+					"fullscreen"
+				} else {
+					"windowed"
+				}
+			),
+		});
+		let status = wait(ctx, &mut child)?;
 		let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+		let exit_code = status.code();
+		let _ = ctx.emit(EventBody::RunExited {
+			build_id: self.build_id.as_str().to_owned(),
+			exit_status: exit_code,
+			signal: None,
+			duration_ms,
+		});
 
 		// The line is written while the game lock is held, in one call (SDD-040 section 10).
-		let exit_code = outcome.as_ref().ok().and_then(|o| o.exit_code);
-		let paused_ms = sink
-			.take_overlay_report()
-			.map_or(0, |r| believable_pause(r.paused_ms, duration_ms));
-		if !matches!(outcome, Err(EngineError::Cancelled))
-			&& let Err(e) = self.append_run_record(&began, duration_ms, exit_code, paused_ms)
-		{
-			// The engine's outcome is what the caller needs; a lost history line is not.
+		if let Err(e) = self.append_run_record(&began, duration_ms, exit_code) {
+			// How the run ended is what the caller needs; a lost history line is not.
 			ctx.log(
 				LogLevel::Warn,
 				format!(
@@ -261,12 +220,41 @@ impl RunJob {
 				),
 			);
 		}
-		let outcome = outcome.map_err(|e| from_engine(&e))?;
+		if !status.success() {
+			return Err(run_failed(exit_code.map_or_else(
+				|| "stopped by a signal".to_owned(),
+				|code| format!("exit code {code}"),
+			)));
+		}
 		Ok(json!({
 			"build_id": self.build_id.as_str(),
-			"exit_code": outcome.exit_code,
-			"duration_ms": outcome.duration_ms,
+			"exit_code": exit_code,
+			"duration_ms": duration_ms,
 		}))
+	}
+
+	fn spawn(&self, image: &Path) -> std::io::Result<Child> {
+		let mut command = Command::new(&self.executable);
+		command
+			.arg("--disc")
+			.arg(image)
+			.env("PS2_SCALE", self.options.scale.to_string())
+			.stdin(Stdio::null())
+			.stdout(Stdio::null())
+			.stderr(Stdio::null());
+		if let Some(dir) = self.executable.parent() {
+			command.current_dir(dir);
+		}
+		if self.options.fullscreen {
+			command.arg("--fullscreen");
+		}
+		#[cfg(windows)]
+		{
+			use std::os::windows::process::CommandExt;
+			const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+			command.creation_flags(CREATE_NO_WINDOW);
+		}
+		command.spawn()
 	}
 
 	/// The automatic backup before the first launch of a build (D-11). A failure only warns:
@@ -317,7 +305,6 @@ impl RunJob {
 		started_at: &str,
 		duration_ms: u64,
 		exit_code: Option<i32>,
-		paused_ms: u64,
 	) -> Result<(), CoreError> {
 		let reports = self.svc.layout.reports_dir(&self.id);
 		create_private_dir(&reports)
@@ -327,9 +314,7 @@ impl RunJob {
 			"started_at": started_at,
 			"duration_ms": duration_ms,
 			"exit_code": exit_code,
-			"paused_ms": paused_ms,
 			"scale": self.options.scale,
-			"backend": format!("{:?}", self.options.backend).to_lowercase(),
 		})
 		.to_string();
 		line.push('\n');
@@ -342,13 +327,22 @@ impl RunJob {
 	}
 }
 
-#[cfg(test)]
-mod tests {
-	use super::believable_pause;
-
-	#[test]
-	fn a_reported_pause_never_exceeds_the_run() {
-		assert_eq!(believable_pause(1200, 60_000), 1200);
-		assert_eq!(believable_pause(u64::MAX, 60_000), 60_000);
+/// Waits for the game to end. A cancelled job stops the game first.
+fn wait(ctx: &JobCtx<'_>, child: &mut Child) -> Result<ExitStatus, CoreError> {
+	loop {
+		let ended = child
+			.try_wait()
+			.map_err(|e| CoreError::from_io(&e, "wait for the game"))?;
+		if let Some(status) = ended {
+			return Ok(status);
+		}
+		if let Err(cancelled) = ctx.check_cancelled() {
+			// A game that ended on its own between the two calls refuses the kill; either way
+			// the wait reaps it.
+			let _ = child.kill();
+			let _ = child.wait();
+			return Err(cancelled);
+		}
+		thread::sleep(POLL);
 	}
 }

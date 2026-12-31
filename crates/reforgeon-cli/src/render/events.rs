@@ -305,8 +305,6 @@ mod tests {
 			"job.started",
 			"job.progress",
 			"job.log",
-			"engine.download.progress",
-			"engine.verify.result",
 			"build.stage",
 			"run.started",
 			"run.exited",

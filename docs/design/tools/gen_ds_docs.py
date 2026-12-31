@@ -104,7 +104,7 @@ def doc(key):
     L += ["Status: proposal for the GUI design gate. Nothing here is implemented. Token values are generated from `tools/tokens.py`, which also writes the W3C DTCG files under `tokens/" + key + "/`.", ""]
     L += ["## Summary", ""]
     L += [f"- {n['intro']}", f"- Voice: {n['voice']}", f"- Colour modes: {', '.join(modes)} (`ui.theme`).",
-          f"- Fonts: display {d['fonts']['display']}, body {d['fonts']['body']}, mono {d['fonts']['mono']} (all SIL OFL, bundled with FigCraft; Slint embeds them with `import` of font files).",
+          f"- Fonts: display {d['fonts']['display']}, body {d['fonts']['body']}, mono {d['fonts']['mono']} (all SIL OFL, bundled with FigCraft).",
           "- Every text pair below meets WCAG 2.x AA (4.5:1); focus rings and control outlines meet 3:1. Disabled labels are below 4.5:1 on purpose (WCAG 1.4.3 exempts inactive controls) and are never the only cue.",
           f"- FigCraft: `development/launcher-ui/ds-{key}/ds-{key}.figcraft` (variables, styles, components) with its PNG exports in the same folder (local only, git-ignored).", ""]
     L += ["## Colour", ""]
@@ -145,13 +145,13 @@ def doc(key):
     L += ["## Component states", ""]
     L += [table(["State", "Treatment"], n["states"]), ""]
     L += ["## Components", "",
-          "Names are the Slint component names to use. Each is a FigCraft component set whose variant properties map to Slint `in` properties (for example `Button { variant: primary; state: focus; }` becomes `variant` and the focus state comes from `has-focus`).", ""]
+          "Names are the component names to use. Each is a FigCraft component set whose variant properties are the parameters of the component (for example `variant: primary`); the focus state comes from the focus of the component, not from a parameter.", ""]
     comps = COMPONENTS
     if key == "b":
         comps = [COMPONENTS_B2_CHANGED.get(c[0], c) for c in COMPONENTS] + COMPONENTS_B2_ADDED
     L += [table(["Component", "Variants", "Overridable parts"], comps), ""]
     if key == "b":
-        L += ["The Dialog is one component with its content as children in Slint: the download consent, the stop confirmation and the key-file prompt of `launcher-reforgeon.md` are dialogs with other content. The compatibility-level badge (CBadge) is kept, but only behind \"Details\".", ""]
+        L += ["The Dialog is one component with its content as children: the download consent, the stop confirmation and the key-file prompt of `launcher-reforgeon.md` are dialogs with other content. The compatibility-level badge (CBadge) is kept, but only behind \"Details\".", ""]
     L += ["## Contrast", "", "Computed by `tools/tokens.py` with the WCAG 2.x relative-luminance formula. Alpha tokens (`scrim`, `scanline`, `overlay/*`) are not text and are excluded here; the worst case of text over the translucent F1-menu layers is checked in `f1-menu.md`.", ""]
     rows = contrast_report(key)
     byp = {}
@@ -169,7 +169,7 @@ def doc(key):
     if key == "b":
         L += version2(d, rows)
     L += ["## Not verified", "",
-          "- Rendering in Slint (font hinting, shadow-based focus rings, gradient covers): FigCraft renders only.",
+          "- Rendering in the launcher (font hinting, shadow-based focus rings, gradient covers): FigCraft renders only.",
           "- Contrast of text over user-supplied cover images: the title is always printed below or beside the cover, never on it.",
           "- Colour-vision simulation of the compatibility palette; the glyph and text cues are the safeguard.", ""]
     return "\n".join(L)
@@ -188,7 +188,7 @@ def version2(d, rows):
              ["Components", "Eight are added and two are changed: see Components above and `launcher-reforgeon.md`."],
              ["Contrast", "The report covers the surfaces the flow adds (sunken, raised, selected, hover) and the status colours on the page background."],
          ]), "",
-         "The added tokens live in `tokens/b/typography.v2.json` and `tokens/b/dimension.v2.json`, not in the version 1 files, so the Slint token test keeps passing until delivery 2 merges them and regenerates the Slint tokens.", "",
+         "The added tokens live in `tokens/b/typography.v2.json` and `tokens/b/dimension.v2.json`, not in the version 1 files, so the token test of that delivery keeps passing until delivery 2 merges them.", "",
          "### Added typography", "",
          table(["Style", "Family", "Weight", "Size/line (px)", "Tracking (px)"],
                [[f"`{k}`", d["fonts"][f], w, f"{s}/{lh}", ls] for k, (f, w, s, lh, ls) in v2["type"].items()]), "",

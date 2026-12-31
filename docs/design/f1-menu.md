@@ -105,7 +105,7 @@ All 160 checked overlay pairs pass (4.5:1 for text, 3:1 for the focus ring). Two
 - **Open.** The game is paused, so the budget is responsiveness: input to visual change under 50 ms. The blur (design 2) runs once on the paused frame and is cached, not recomputed each frame.
 - **Not paused (engine cannot pause).** Drop the blur and use the solid scrim, keeping the menu under 0.5 ms per frame.
 - **Measurement.** The HUD shows the frame time of the game frame, excluding the overlay's own draw. The overlay's cost is reported separately in the "Full" detail level.
-- Hosting the menu inside the game window (the Slint software renderer over the game's wgpu surface, or a separate always-on-top window) is an implementation question for EPIC-021. These numbers are budgets, not measurements.
+- Hosting the menu inside the game window (drawn over the game's wgpu surface, or a separate always-on-top window) is an implementation question for EPIC-021. These numbers are budgets, not measurements.
 
 ## Recommendation
 

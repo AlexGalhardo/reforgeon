@@ -1,5 +1,7 @@
 # Export smoke check without a disc
 
+> A record made with the C++ engine, which is not the PlayStation 2 runtime since 2026-12-22. It says nothing about the Rust engine.
+
 A run of a copied runner, started by a hand-written start file, with a synthetic program and a synthetic disc image. It answers the questions of `EPIC-025` section 6.1 before any export code exists (`TASK-470`). It uses no game, no BIOS and no real disc, and it proves nothing about any game.
 
 Recorded on 2026-11-28 and 2026-11-29 on Windows 11 x86-64, against the engine prepared for the pin of `docs/engine/pin-record.md` (commit `955a12562134`), with the debug build of `reforgeon` from the `epic/029-runner-options` branch. Aggregates only; durations vary by machine. Every result below is a locally proven result of one machine, one run per row (confidence: medium); a statement about a cause is marked as an inference.

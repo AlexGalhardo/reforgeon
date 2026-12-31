@@ -115,8 +115,6 @@ string_enum! {
 		Identify => "identify",
 		/// Analyses a game.
 		Analyze => "analyze",
-		/// Prepares the engine.
-		EnginePrepare => "engine-prepare",
 		/// Builds a game.
 		Build => "build",
 		/// Runs a built game.
@@ -591,19 +589,7 @@ mod transition_tests {
 		let names: Vec<&str> = JobKind::ALL.iter().map(|k| k.as_str()).collect();
 		assert_eq!(
 			names,
-			[
-				"identify",
-				"analyze",
-				"engine-prepare",
-				"build",
-				"run",
-				"report",
-				"scan"
-			]
-		);
-		assert_eq!(
-			"engine-prepare".parse::<JobKind>(),
-			Ok(JobKind::EnginePrepare)
+			["identify", "analyze", "build", "run", "report", "scan"]
 		);
 	}
 

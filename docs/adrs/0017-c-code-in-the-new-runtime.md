@@ -10,6 +10,10 @@
 
 ## Status
 
+**Note of 2026-12-22:** the imported PlayStation 2 engine in C++, the first exception below, is no longer planned ([ADR-0015, amendment](0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)). The other two exceptions stand.
+
+**Amendment of 2026-12-27 (maintainer):** the desktop player reads controllers with `gilrs` and plays sound with `cpal`, two Rust crates with a safe API, instead of SDL3. No `unsafe` enters the project's own code and no C library is built or shipped. SDL3 stays approved for the Android target, where these crates cover less.
+
 **Accepted** on 2026-11-28 (maintainer, planning interview). The Proposed part of ADR-0006 that covers `unsafe` in runtime crates must be accepted before the first FFI crate merges.
 
 **Deciders:** the maintainers.

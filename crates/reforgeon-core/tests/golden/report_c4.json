@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "game_id": "SLUS-21672",
   "generated_at": "2026-11-28T14:00:00Z",
   "tool_version": "0.0.0-golden",
@@ -10,9 +10,9 @@
   },
   "build_id": "bld-20261128T120000Z-a1b2c3d4",
   "engine": {
-    "kind": "native-recomp",
-    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "toolchain_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    "kind": "reforgeon-ps2",
+    "version": "0.0.0",
+    "player_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   },
   "level": "C4",
   "levels": [

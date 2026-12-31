@@ -35,8 +35,6 @@ CHANGELOG = f"""# Changelog
 - Old thing {LINK}
 """
 SECTION = CHANGELOG[CHANGELOG.index("## [1.2.3]"):CHANGELOG.index("## [1.2.2]")].rstrip("\n")
-COMMIT = "0123456789abcdef0123456789abcdef01234567"
-MANIFEST = "b" * 64
 ROOT = "reforgeon-1.2.3"
 PE = b"MZ" + b"\x90\x00" * 20
 
@@ -63,11 +61,6 @@ class NotesCase(unittest.TestCase):
 		args = dict(version="1.2.3", changelog_text=CHANGELOG, dist=self.dist, records=self.dir / "records")
 		args.update(kw)
 		return nt.build_notes(**args)
-
-	def status(self, payload):
-		path = self.dir / "status.json"
-		path.write_text(json.dumps(payload), encoding="utf-8")
-		return path
 
 
 class Changelog(NotesCase):
@@ -106,47 +99,6 @@ class Changelog(NotesCase):
 		section = nt.changelog_section(text, "0.4.0")
 		nt.check_section_shape(section)
 		self.assertTrue(section.startswith("## [0.4.0] - "))
-
-
-class Engine(NotesCase):
-	def test_without_status_file(self):
-		self.assertIn("engine reference not recorded in these notes", self.notes())
-
-	def test_with_status_file(self):
-		path = self.status({"state": "prepared", "engine": {"kind": "fork", "commit": COMMIT, "toolchain_manifest_sha256": MANIFEST}})
-		out = self.notes(engine_status=path)
-		for needle in ("| Kind | `fork` |", f"| Commit | `{COMMIT}` |", f"| Toolchain manifest SHA-256 | `{MANIFEST}` |"):
-			self.assertIn(needle, out)
-		self.assertNotIn("not pinned", out)
-
-	def test_status_wrapped_in_data(self):
-		path = self.status({"ok": True, "data": {"engine": {"kind": "fork", "commit": COMMIT, "toolchain_manifest_sha256": MANIFEST}}})
-		self.assertIn(COMMIT, self.notes(engine_status=path))
-
-	def test_unpinned_error_means_not_pinned(self):
-		path = self.status({"ok": False, "error": {"code": "RF-ENGINE-008"}})
-		self.assertIn("engine not pinned in this release", self.notes(engine_status=path))
-
-	def test_other_error_and_bad_values_fail(self):
-		good = {"kind": "fork", "commit": COMMIT, "toolchain_manifest_sha256": MANIFEST}
-		cases = [
-			{"ok": False, "error": {"code": "RF-ENGINE-001"}},
-			[],
-			{"state": "x"},
-			{"engine": dict(good, commit="abc")},
-			{"engine": dict(good, toolchain_manifest_sha256="zz")},
-			{"engine": dict(good, kind="")},
-			{"engine": dict(good, commit=COMMIT.upper())},
-		]
-		for case in cases:
-			with self.assertRaises(nt.NotesError, msg=str(case)):
-				self.notes(engine_status=self.status(case))
-		bad = self.dir / "bad.json"
-		bad.write_text("{not json", encoding="utf-8")
-		with self.assertRaises(nt.NotesError):
-			self.notes(engine_status=bad)
-		with self.assertRaises(nt.NotesError):
-			self.notes(engine_status=self.dir / "none.json")
 
 
 class Tables(NotesCase):
@@ -227,7 +179,7 @@ class Tables(NotesCase):
 				continue
 			self.fail(f"unexpected prose: {line!r}")
 		headings = [ln for ln in after if ln.startswith("## ")]
-		self.assertEqual(headings, ["## Engine", "## Artefacts", "## Provenance", "## Platforms", "## Content check"])
+		self.assertEqual(headings, ["## Artefacts", "## Provenance", "## Platforms", "## Content check"])
 
 
 class Cli(NotesCase):

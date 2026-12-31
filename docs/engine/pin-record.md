@@ -1,5 +1,7 @@
 # Engine pin record
 
+> Record of the C++ engine fork. It is not the PlayStation 2 runtime since 2026-12-22 ([ADR-0015, amendment](../adrs/0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)); it applies only while the external adapter is in the code.
+
 Record of what the built-in engine pin names, how each value was produced and how anyone can recompute it. Commands are for a POSIX shell (Git Bash on Windows). `<out>` is any empty directory outside both repositories.
 
 ## 1. The pinned fork commit

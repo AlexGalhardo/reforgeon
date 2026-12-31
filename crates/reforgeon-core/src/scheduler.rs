@@ -2,13 +2,13 @@
 //!
 //! Three classes share one FIFO queue that is scanned in order:
 //!
-//! - heavy (`engine-prepare`, `build`): one at a time in this process;
+//! - heavy (`build`): one at a time in this process;
 //! - light (`identify`, `analyze`, `report`): up to two at a time;
 //! - interactive (`run`): no class limit.
 //!
 //! On top of the class limits, at most one job runs per game, and a job never overtakes an
-//! earlier queued job of the same game. Cross-process exclusion of heavy work is the job's
-//! own business: it takes the `engine` lock from [`crate::LockManager`].
+//! earlier queued job of the same game. Cross-process exclusion is the job's own business: it
+//! takes the game lock from [`crate::LockManager`].
 //!
 //! Every job emits `job.started` first and exactly one of `job.finished` or `job.failed`
 //! last, and writes the same lines to `logs/<JobId>.jsonl`. A job cancelled while queued
@@ -65,7 +65,7 @@ enum Class {
 
 fn class_of(kind: JobKind) -> Class {
 	match kind {
-		JobKind::EnginePrepare | JobKind::Build => Class::Heavy,
+		JobKind::Build => Class::Heavy,
 		JobKind::Identify | JobKind::Analyze | JobKind::Report | JobKind::Scan => Class::Light,
 		JobKind::Run => Class::Interactive,
 	}
@@ -601,29 +601,13 @@ where
 		}
 		let emitter = Emitter::new(shared, &id, game.as_ref());
 		emitter.emit(EventBody::JobStarted { kind, args });
-		finish_failed(&emitter, kind, &err, 0);
+		finish_failed(&emitter, &err, 0);
 		shared.lock().jobs.remove(&id);
 		let _ = tx.send(Err(err));
 	}
 }
 
-/// The exit code of a failed job. It comes from the error code and the kind of the job, never
-/// from a message: SDD-000 section 6.3 gives `RF-ENGINE-007` the code 21 for a build and 22 for a
-/// run. Every other kind and code keeps the value of the table.
-fn exit_code_of(kind: JobKind, err: &CoreError) -> i32 {
-	if kind == JobKind::Run && err.code() == Some(ENGINE_LIMIT_CODE) {
-		EXIT_RUN_FAILED
-	} else {
-		err.exit_code()
-	}
-}
-
-/// `RF-ENGINE-007`: a child process was stopped at a time or output limit.
-const ENGINE_LIMIT_CODE: &str = "RF-ENGINE-007";
-/// SDD-000 section 6.3: the run failed.
-const EXIT_RUN_FAILED: i32 = 22;
-
-fn finish_failed(emitter: &Emitter, kind: JobKind, err: &CoreError, duration_ms: u64) {
+fn finish_failed(emitter: &Emitter, err: &CoreError, duration_ms: u64) {
 	let message = err.body().map_or_else(String::new, |b| b.message.clone());
 	emitter.emit(EventBody::JobFailed {
 		code: err
@@ -631,7 +615,7 @@ fn finish_failed(emitter: &Emitter, kind: JobKind, err: &CoreError, duration_ms:
 			.unwrap_or(ErrorCode::LIB_CONFLICT.as_str())
 			.to_owned(),
 		message,
-		exit_code: exit_code_of(kind, err),
+		exit_code: err.exit_code(),
 		duration_ms,
 		detail: err.detail().map(|d| json!({ "detail": d })),
 	});
@@ -670,7 +654,7 @@ fn run_job(shared: &Arc<Shared>, job: Queued) {
 				settle(&err);
 			}
 			emitter.emit(EventBody::JobStarted { kind, args });
-			finish_failed(&emitter, kind, &err, millis_since(start));
+			finish_failed(&emitter, &err, millis_since(start));
 			shared.lock().jobs.remove(&id);
 			dispatch(shared);
 			let _ = tx.send(Err(err));
@@ -711,7 +695,7 @@ fn run_job(shared: &Arc<Shared>, job: Queued) {
 			Err(CoreError::Cancelled)
 		}
 		Ok(Err(err)) => {
-			finish_failed(&emitter, kind, &err, duration_ms);
+			finish_failed(&emitter, &err, duration_ms);
 			Err(err)
 		}
 		Err(_) => {
@@ -720,7 +704,7 @@ fn run_job(shared: &Arc<Shared>, job: Queued) {
 			if let Some(settle) = &settle {
 				settle(&err);
 			}
-			finish_failed(&emitter, kind, &err, duration_ms);
+			finish_failed(&emitter, &err, duration_ms);
 			Err(err)
 		}
 	};
@@ -851,7 +835,7 @@ mod tests {
 		assert_eq!(rx.recv_timeout(LONG).expect("first"), 1);
 		let h2 = rig
 			.scheduler
-			.submit(JobKind::EnginePrepare, None, w2)
+			.submit(JobKind::Build, Some(game(2)), w2)
 			.expect("submit");
 		no_start(&rx);
 		r1.send(()).expect("release");
@@ -1423,38 +1407,6 @@ mod tests {
 				.join(format!("{}.alive", id.as_str()))
 				.exists()
 		);
-	}
-
-	#[test]
-	fn only_a_run_stopped_at_a_limit_exits_22_and_every_other_kind_and_code_keeps_its_value() {
-		use reforgeon_engine::EngineError;
-
-		let limit = crate::adapters::from_engine(&EngineError::LimitExceeded("x".into()));
-		assert_eq!(limit.code(), Some("RF-ENGINE-007"));
-		for kind in JobKind::ALL {
-			let expected = if *kind == JobKind::Run { 22 } else { 21 };
-			assert_eq!(exit_code_of(*kind, &limit), expected, "{kind:?}");
-		}
-		let others = [
-			crate::adapters::from_engine(&EngineError::RunFailed("x".into())),
-			crate::adapters::from_engine(&EngineError::NotPrepared("x".into())),
-			crate::adapters::from_engine(&EngineError::BuildFailed {
-				stage: Some(3),
-				detail: "x".into(),
-			}),
-			CoreError::storage(ErrorCode::IO_GENERIC, "x"),
-			CoreError::scheduler(ErrorCode::LIB_NO_BUILD, "x"),
-			CoreError::Cancelled,
-		];
-		for kind in JobKind::ALL {
-			for err in &others {
-				assert_eq!(
-					exit_code_of(*kind, err),
-					err.exit_code(),
-					"{kind:?} {err:?}"
-				);
-			}
-		}
 	}
 
 	#[test]

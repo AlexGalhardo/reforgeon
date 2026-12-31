@@ -84,8 +84,8 @@ fn write_report(out: &mut String, r: &CompatReport) -> std::fmt::Result {
 	writeln!(out, "| Build | {} |", r.build_id)?;
 	writeln!(
 		out,
-		"| Engine | {} {} (toolchain {}) |",
-		r.engine.kind, r.engine.commit, r.engine.toolchain_manifest_sha256
+		"| Engine | {} {} (player {}) |",
+		r.engine.kind, r.engine.version, r.engine.player_sha256
 	)?;
 	writeln!(out, "| Region | {} |", r.disc.region)?;
 	writeln!(
@@ -294,7 +294,7 @@ Generated at 2026-11-28T12:00:00Z by version 0.0.0.
 | Highest evidenced level | C3 |
 | First failing level | none |
 | Build | bld-20261128T120000Z-a1b2c3d4 |
-| Engine | native-recomp aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (toolchain bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) |
+| Engine | reforgeon-ps2 0.0.0 (player bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) |
 | Region | NTSC-U |
 | Disc version | none |
 | Media | dvd |
@@ -336,7 +336,7 @@ Generated at 2026-11-28T12:00:00Z by version 0.0.0.
 | Highest evidenced level | C4 |
 | First failing level | none |
 | Build | bld-20261128T120000Z-a1b2c3d4 |
-| Engine | native-recomp aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (toolchain bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) |
+| Engine | reforgeon-ps2 0.0.0 (player bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) |
 | Region | NTSC-U |
 | Disc version | none |
 | Media | dvd |

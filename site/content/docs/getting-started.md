@@ -1,7 +1,7 @@
 ---
 title: Getting started
-description: The path from a disc image you own to a rebuilt program, step by step, with the commands to use.
-updated: 2026-11-29
+description: The path from a disc image you own to a built program, step by step, with the commands to use.
+updated: 2026-12-22
 ---
 
 This page shows the full flow with the command line. You need a disc image of a game you own and a copy of the program ([Install](../install/) explains how to get one today).
@@ -39,23 +39,16 @@ reforgeon analyze SCUS-97481
 
 Use the game's serial as printed by `library list`. The result is a metadata file stored in your data directory. It never holds instructions or game content.
 
-## Step 4: prepare the engine
-
-```bash
-reforgeon engine prepare
-reforgeon engine status
-```
-
-You do not need to choose an engine: the program already knows which one to use. Preparing it works on Windows x64 for now; expect about 2 GB on disk and several minutes. The engine and its tools are downloaded once, checked against pinned checksums, and kept in your data directory. This is the only step that needs the network. Add `--offline` to any command to forbid network use.
-
-## Step 5: build and run
+## Step 4: build and run
 
 ```bash
 reforgeon build SCUS-97481
 reforgeon run SCUS-97481
 ```
 
-A build can take several minutes. If it fails, the command prints the stage that failed and where the log is.
+A build takes a moment. It copies `reforgeon-player`, the program that holds the recompilation engine, under the game's title and writes a small settings file next to it. No compiler and no download are needed. The player ships in the Windows x64 installer and portable archive. The built game reads your disc image from where it is, so keep the image there.
+
+## Step 5: write a report
 
 ## Step 6: write a report
 
@@ -81,14 +74,12 @@ The report records the compatibility level reached and the evidence for it. Read
 | macOS | `~/Library/Application Support/ps2-reforge` | `~/Library/Application Support/reforgeon` |
 
 - A folder that you chose yourself (with `--data-dir` or an environment variable) is not renamed.
-- **If the folder cannot be renamed safely, the program keeps using the old one and tells you why.** This happens, for example, when something in the engine folder is a link or cannot be read. If both folders exist, the program uses the new one and leaves the old one alone.
+- **If the folder cannot be renamed safely, the program keeps using the old one and tells you why.** This happens, for example, when another program is using it. If both folders exist, the program uses the new one and leaves the old one alone.
 - **Environment variables now start with `REFORGEON_`.** The old `REFORGE_` names still work in this version, with a warning.
 
-### Prepare the engine again
+### Build your games again
 
-Run `reforgeon engine prepare` once after the update. The launcher has no button for this yet. Games that you built before may have to be built again.
-
-You do not have to set `engine.commit` any more. If you set it before, the program keeps your choice. To use the engine that comes with each version, run `reforgeon config unset engine.commit`.
+There is no engine to prepare any more, and games that were built before have to be built again with `reforgeon build <serial>`. Old `engine` settings in your files are ignored.
 
 ### If the program cannot read its files
 

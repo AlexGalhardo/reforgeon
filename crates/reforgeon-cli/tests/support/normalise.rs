@@ -105,6 +105,41 @@ fn duration(b: &[u8]) -> Option<(usize, String)> {
 	})
 }
 
+/// The hash of the player a build copied, which differs on every machine.
+fn player_hash(b: &[u8]) -> Option<(usize, String)> {
+	const KEY: &str = "player_sha256\":\"";
+	let rest = b.strip_prefix(KEY.as_bytes())?;
+	let hex = rest.iter().take_while(|c| c.is_ascii_hexdigit()).count();
+	(hex == 64).then(|| (KEY.len() + hex, format!("{KEY}<SHA>")))
+}
+
+/// The name of the built program, `game` with the platform's suffix, after the word
+/// `executable` and either `":"` (JSON) or spaces (human table).
+fn executable(b: &[u8]) -> Option<(usize, String)> {
+	const KEY: &[u8] = b"executable";
+	let rest = b.strip_prefix(KEY)?;
+	let sep = if rest.starts_with(b"\":\"") {
+		3
+	} else {
+		rest.iter().take_while(|c| **c == b' ').count()
+	};
+	if sep == 0 {
+		return None;
+	}
+	let name = rest[sep..].strip_prefix(b"game")?;
+	let suffix = if name.starts_with(b".exe") { 4 } else { 0 };
+	let kept = String::from_utf8_lossy(&b[..KEY.len() + sep]).into_owned();
+	Some((KEY.len() + sep + 4 + suffix, format!("{kept}<EXE>")))
+}
+
+/// The process id of the started game.
+fn pid(b: &[u8]) -> Option<(usize, String)> {
+	const KEY: &str = "\"pid\":";
+	let rest = b.strip_prefix(KEY.as_bytes())?;
+	let n = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+	(n > 0).then(|| (KEY.len() + n, format!("{KEY}<PID>")))
+}
+
 /// The platform line of `doctor`.
 fn platform(b: &[u8]) -> Option<(usize, String)> {
 	let rest = b.strip_prefix(b"os=")?;
@@ -157,7 +192,8 @@ pub fn path_forms(path: &Path) -> Vec<String> {
 	forms
 }
 
-/// `raw` with the temporary directory, the ids, timestamps and durations replaced.
+/// `raw` with the temporary directory, the ids, timestamps, durations and what else differs
+/// between runs replaced.
 pub fn text(rig: &Rig, raw: &str) -> String {
 	let mut out = raw.to_owned();
 	let image = rig.dir.path().join("game.iso");
@@ -169,6 +205,16 @@ pub fn text(rig: &Rig, raw: &str) -> String {
 	let out = out.replace(env!("CARGO_PKG_VERSION"), "<VERSION>");
 	scan(
 		&out,
-		&[timestamp, job_id, build_id, backup_id, duration, platform],
+		&[
+			timestamp,
+			job_id,
+			build_id,
+			backup_id,
+			duration,
+			platform,
+			player_hash,
+			executable,
+			pid,
+		],
 	)
 }

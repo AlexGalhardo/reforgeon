@@ -10,8 +10,7 @@ COMMANDS:
     identify <image>                      Print serial, region, version, boot executable and image hash
     analyze <image|GameId>                Produce analysis.json (level C2 evidence)
     library add|list|show|remove|scan     Manage the library
-    engine status|prepare|verify          Show, prepare or re-verify the pinned engine and toolchain
-    build <GameId>                        Recompile through the engine
+    build <GameId> [--player <path>]      Make the executable of a game
     run <GameId> [--build <BuildId>]      Start the built game
     report <GameId>                       Write the compatibility report
     config get|set|unset|list             Settings
@@ -26,6 +25,8 @@ COMMAND FLAGS:
         Confirm the removal; the CLI never prompts
     library remove --everything
         Also delete the game's saves, patches, mods, settings and reports; needs --yes
+    build --player <path>
+        Copy this game player instead of the one next to reforgeon
     run --build <BuildId>
         Run this build instead of the latest successful one
     config get --game <GameId>
@@ -62,6 +63,6 @@ GLOBAL FLAGS:
 
 EXIT CODES:
     0 success, 1 failure, 2 usage error, 10 invalid image, 11 unsupported image format,
-    12 not a PS2 disc, 20 engine not prepared, 21 engine build failed, 22 engine run failed,
+    12 not a PS2 disc, 20 game player missing, 21 game build failed, 22 game run failed,
     30 I/O error, 40 cancelled, 50 network needed but disabled
 --- stderr ---

@@ -231,7 +231,7 @@ def build_manifest(zip_path, sums_path, tag, minimum_version, platform, epoch, r
 	wanted = sorted(expected_files(allowlist or HERE / "allowlist.toml"))
 	if sorted(measured) != wanted:
 		raise ManifestError(f"the archive files differ from the layout: {sorted(set(measured) ^ set(wanted))}")
-	for exe in ("reforgeon.exe", "reforgeon-app.exe"):
+	for exe in ("reforgeon.exe", "reforgeon-app.exe", "reforgeon-player.exe"):
 		if measured[exe][0] == 0:
 			raise ManifestError(f"{exe} is empty")
 	check_inner_manifest(measured["MANIFEST.json"][2], measured, version)

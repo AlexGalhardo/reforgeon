@@ -1,5 +1,7 @@
 # SDD-040: Application logic (`reforgeon-core`)
 
+> **Note of 2026-12-22:** the external engine and `reforgeon-engine` were removed (ADR-0021, ADR-0022). What this document says about engine preparation, its lock, its jobs and the private copy of the disc image no longer applies. A build packages the prebuilt player; see [SDD-000](000-shared-definitions.md), which is up to date.
+
 ## Summary
 
 - Status: Proposed. Nothing in this document is implemented; every interface is planned.
@@ -482,7 +484,7 @@ The brief's exit-code table has no entries for RF-LIB or RF-CFG; this draft maps
 - No user file is interpreted as code. Mods and patches are data validated by size and shape.
 - Reports and diagnostic bundles are built from an allow-list of fields; generated code, executables, saves, images and logs with host paths are excluded by construction (no "include directory" feature). Bundles are directories of JSON and redacted text; the archive format is an open question (O-8).
 - Recovery never trusts pid files blindly: a process is terminated only if its recorded start time matches.
-- Licence: core links no copyleft code; the desktop application is GPL-3.0 and the own crates are `MIT OR Apache-2.0` ([ADR-0001](../adrs/0001-project-license.md)).
+- Licence: core links no third-party copyleft code; the project, launcher included, is `AGPL-3.0-or-later` ([ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md)).
 
 ## 13. Performance considerations
 

@@ -11,4 +11,4 @@
 - No stub that returns plausible data. Unfinished code returns an explicit `NotImplemented`-style error and is tracked as a task.
 - `clippy` runs with `-D warnings`; a lint exception needs an `#[expect(...)]` with a reason.
 - Public items have explicit types and doc comments; comments explain why, not what.
-- Prefer simple owned data and explicit lifetimes over clever abstractions. No premature generics or traits with one implementor, except `Engine`.
+- Prefer simple owned data and explicit lifetimes over clever abstractions. No premature generics or traits with one implementor.

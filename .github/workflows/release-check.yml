@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: |
           packages="-p reforgeon-cli"
-          if [ -d crates/reforgeon-app ]; then packages="$packages -p reforgeon-app"; fi
+          if [ -d crates/reforgeon-app ]; then packages="$packages -p reforgeon-app -p reforgeon-player"; fi
           cargo build --release --locked $packages
       - name: Version agreement
         shell: bash

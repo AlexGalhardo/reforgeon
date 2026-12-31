@@ -201,6 +201,16 @@ pub enum Instr {
 	Mtsa {
 		rs: u8,
 	},
+	/// `MTSAB`: byte shift amount for `QFSRV`.
+	Mtsab {
+		rs: u8,
+		imm: u16,
+	},
+	/// `MTSAH`: halfword shift amount for `QFSRV`.
+	Mtsah {
+		rs: u8,
+		imm: u16,
+	},
 	// Immediate ALU
 	Addi {
 		rt: u8,
@@ -490,6 +500,12 @@ pub enum Instr {
 		rd: u8,
 		sel: u8,
 	},
+	/// `BC0F`, `BC0T`, `BC0FL`, `BC0TL`: branch on `CPCOND0`, the DMA controller's condition.
+	Bc0 {
+		likely: bool,
+		on_true: bool,
+		offset: i16,
+	},
 	Cop0Op {
 		raw: u32,
 	},
@@ -557,7 +573,8 @@ impl Instr {
 				| Self::Bltzal { .. }
 				| Self::Bgezal { .. }
 				| Self::Bc1 { .. }
-		)
+				| Self::Bc0 { .. }
+		) || matches!(self, Self::Cop2Op { raw } if (raw >> 21) & 0x1F == 0x08) // BC2x
 	}
 
 	/// True when this instruction terminates a basic block unconditionally (`JR $ra`, `J`, etc.).
@@ -645,13 +662,8 @@ pub const fn decode(word: u32) -> Instr {
 			0x03 => Instr::Bgezl { rs, offset: imm_s },
 			0x10 => Instr::Bltzal { rs, offset: imm_s },
 			0x11 => Instr::Bgezal { rs, offset: imm_s },
-			0x18 | 0x19 => Instr::Mmi {
-				funct: rt,
-				sub: sa,
-				rd,
-				rs,
-				rt,
-			},
+			0x18 => Instr::Mtsab { rs, imm: imm_u },
+			0x19 => Instr::Mtsah { rs, imm: imm_u },
 			_ => Instr::Unknown { raw: word },
 		},
 		0x02 => Instr::J { target },
@@ -686,6 +698,11 @@ pub const fn decode(word: u32) -> Instr {
 				rt,
 				rd,
 				sel: (word & 0x07) as u8,
+			},
+			0x08 if rt < 4 => Instr::Bc0 {
+				likely: (rt & 0x02) != 0,
+				on_true: (rt & 0x01) != 0,
+				offset: imm_s,
 			},
 			_ => Instr::Cop0Op { raw: word },
 		},

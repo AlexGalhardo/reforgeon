@@ -1,6 +1,8 @@
 //! The seam between the command line and the application: everything a command needs from
 //! `reforgeon-core` goes through [`Backend`], so handlers and renderers are tested with a fake.
 
+use std::path::Path;
+
 use reforgeon_core::GameId;
 use serde_json::Value;
 
@@ -50,7 +52,7 @@ pub struct ConfigEntryView {
 	pub value: Value,
 	/// `default`, `global`, `game`, `env` or `flag`.
 	pub source: String,
-	/// The engine does not honour this key yet.
+	/// The player has no option for this key yet.
 	pub not_applied: bool,
 }
 
@@ -119,7 +121,6 @@ pub trait Backend {
 	/// Removes the library entry; with `everything` also the game's saves, patches, mods,
 	/// settings and reports.
 	fn library_remove(&self, game: &str, everything: bool) -> Result<Value, BackendError>;
-	fn engine_status(&self) -> Result<Value, BackendError>;
 
 	fn patch_list(&self, game: &str) -> Result<Value, BackendError>;
 	fn patch_show(&self, game: &str, name: &str) -> Result<Value, BackendError>;
@@ -165,9 +166,13 @@ pub trait Backend {
 	fn analyze(&self, target: &str, sink: &mut dyn EventSink) -> Result<(), BackendError>;
 	fn library_add(&self, image: &str, sink: &mut dyn EventSink) -> Result<(), BackendError>;
 	fn library_scan(&self, sink: &mut dyn EventSink) -> Result<(), BackendError>;
-	fn engine_prepare(&self, sink: &mut dyn EventSink) -> Result<(), BackendError>;
-	fn engine_verify(&self, sink: &mut dyn EventSink) -> Result<(), BackendError>;
-	fn build(&self, game: &str, sink: &mut dyn EventSink) -> Result<(), BackendError>;
+	/// Makes the game's executable from `player`, or from the player next to the program.
+	fn build(
+		&self,
+		game: &str,
+		player: Option<&Path>,
+		sink: &mut dyn EventSink,
+	) -> Result<(), BackendError>;
 	fn run(
 		&self,
 		game: &str,
@@ -204,12 +209,6 @@ macro_rules! unused_documents {
 		) -> Result<serde_json::Value, $crate::backend::BackendError> {
 			Err($crate::backend::BackendError::usage(
 				"unused: library remove",
-				None,
-			))
-		}
-		fn engine_status(&self) -> Result<serde_json::Value, $crate::backend::BackendError> {
-			Err($crate::backend::BackendError::usage(
-				"unused: engine status",
 				None,
 			))
 		}
@@ -391,27 +390,10 @@ macro_rules! unused_jobs {
 				None,
 			))
 		}
-		fn engine_prepare(
-			&self,
-			_: &mut dyn $crate::backend::EventSink,
-		) -> Result<(), $crate::backend::BackendError> {
-			Err($crate::backend::BackendError::usage(
-				"unused: engine prepare",
-				None,
-			))
-		}
-		fn engine_verify(
-			&self,
-			_: &mut dyn $crate::backend::EventSink,
-		) -> Result<(), $crate::backend::BackendError> {
-			Err($crate::backend::BackendError::usage(
-				"unused: engine verify",
-				None,
-			))
-		}
 		fn build(
 			&self,
 			_: &str,
+			_: Option<&std::path::Path>,
 			_: &mut dyn $crate::backend::EventSink,
 		) -> Result<(), $crate::backend::BackendError> {
 			Err($crate::backend::BackendError::usage("unused: build", None))

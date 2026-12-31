@@ -1,7 +1,7 @@
 ---
 title: Legal
 description: Bring your own disc, what the project never distributes, trademarks and the limits of this notice.
-updated: 2026-11-28
+updated: 2026-12-22
 ---
 
 ## Bring your own disc
@@ -38,6 +38,6 @@ Laws about copying and circumvention differ by country. This notice is not legal
 
 ## Licence of the code
 
-The libraries are licensed `MIT OR Apache-2.0`; the desktop application (`reforgeon-app`) is GPL-3.0, because it uses Slint under Slint's GPL-3.0 option. See the [repository](https://github.com/AlexGalhardo/reforgeon) for the licence files.
+REFORGEON, including the desktop application (`reforgeon-app`), is licensed `AGPL-3.0-or-later`. Versions published before 2026-12-22 keep the licences they had: `MIT OR Apache-2.0` for the libraries and GPL-3.0 for the desktop application. See the [repository](https://github.com/AlexGalhardo/reforgeon) for the licence files.
 
 The open source projects that this software was built with, or learned from, are credited in [CREDITS.md](https://github.com/AlexGalhardo/reforgeon/blob/main/CREDITS.md) in the repository.

@@ -2,13 +2,15 @@
 
 Consulted on 2026-11-28. These documents record what was found, how it was checked and how confident the conclusions are. They are inputs to later decisions (ADRs), not decisions.
 
+They have not been updated since. In particular, the launcher is built with GPUI Kit ([ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)), the project is licensed `AGPL-3.0-or-later` ([ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md)) and the PlayStation 2 runtime is the own Rust engine ([ADR-0015, amendment](../adrs/0015-universal-platform-direction.md#amendment-of-2026-12-22-playstation-2-runtime)), so the first vertical slice and the long-term plan below are no longer the direction.
+
 ## Summary
 
 1. **Feasibility.** Generic PS2 recompilation is feasible today only as **ahead-of-time translation plus a runtime fallback**, with the GS, the vector units, the IOP and the SPU2 handled by a runtime. No project that runs commercial games without per-title configuration is purely static. Confidence: high.
 2. **First vertical slice.** Drive an existing MIT-licensed recompiler (`exoteric33/ps2-native-recomp`) as an external process, with God of War II as the first title. Confidence: medium-high after spike S1, in which that title built in about three minutes and ran with heavy 3D activity (see `spike-s1.md`).
 3. **Long term.** An own Rust translator and runtime, with in-process Cranelift as the first back-end candidate and "emit C, compile with a bundled clang" as the fallback plan. This is a hypothesis until two spikes are done.
 4. **The bottleneck is the renderer, not the CPU.** The most mature recompiler reports being slower than PCSX2 in every scene its author measured, and a project that put ahead-of-time code inside PCSX2 reports no speed-up. Confidence: medium (developer claims).
-5. **Licensing.** The research recommendation is permissive crates (`MIT OR Apache-2.0`) with the application distributed under GPL-3.0 (Slint under its GPLv3 option) and no third-party GPL code linked in. Status: proposed, not decided.
+5. **Licensing.** The research recommendation is permissive crates (`MIT OR Apache-2.0`) with the application distributed under GPL-3.0 (the GPL option of the launcher toolkit considered then) and no third-party GPL code linked in. Status: proposed, not decided.
 6. **Initial test titles.** God of War II (as the control), Justice League Heroes and Guitar Hero III; the last two are the maintainers' first test targets and have no reported support in any existing recompiler. God of War, Dragon Ball Z: Budokai Tenkaichi 3 and Marvel: Ultimate Alliance complete the set.
 7. **Tooling.** Ghidra 12.2 with the `ghidra-emotionengine-reloaded` extension works headless on retail executables. REA has no R5900 support. FigCraft exists and has a real CLI and MCP server, but is a few weeks old.
 
@@ -28,7 +30,6 @@ Consulted on 2026-11-28. These documents record what was found, how it was check
 | [`rust-ecosystem.md`](rust-ecosystem.md) | Crates by function, with version, licence and fitness |
 | [`cpp-interop.md`](cpp-interop.md) | Rust and C++ interop options |
 | [`cross-platform.md`](cross-platform.md) | Windows, Linux and macOS tooling matrix; what the end user must install |
-| [`slint.md`](slint.md) | Slint licence options and capabilities for a game launcher |
 | [`figcraft.md`](figcraft.md) | What FigCraft is and whether it fits the GUI design gate |
 | [`security.md`](security.md) | Threats from untrusted discs, mods and plugins; sandboxing options |
 | [`release-engineering.md`](release-engineering.md) | Code signing, packaging, release tooling |
@@ -52,7 +53,6 @@ Written for the change of direction from a PlayStation 2 tool to a universal pla
 | "Not another PS2 emulator" | In every generic recompiler, everything except the EE code is emulated: IOP modules are interpreted, vector-unit programs need a fallback, the GS is software or compute. It is an emulator with an ahead-of-time CPU core | Position the product on what is actually different: a native build per game, function-level modding, extensions |
 | Recompilation makes games faster | Slower than PCSX2 in the best current case; ahead-of-time code inside PCSX2 ran at 0.93–1.00x of stock (developer claims) | Do not promise performance. Benchmark against PCSX2 from the first phase |
 | Rust-first reuse | Every reusable reference is C++; no mature Rust PS2 emulator or recompiler was found | The first phase uses third-party C++ as an external process; the Rust infrastructure is a rewrite from specifications, not a port |
-| Gamepad-first launcher | Slint has no built-in gamepad navigation (issue open upstream) | Gamepad focus handling is project work and weighs on the visual direction |
 | The first test targets are Guitar Hero III and Justice League Heroes | Neither is reported by any existing recompiler; Guitar Hero III does not reach gameplay in one permissively licensed emulator and needs an exact VU1 rounding mode in PCSX2 | Run God of War II first as a control; do not tie the first phase's exit criterion to those two titles |
 | "Import and play" | Local recompilation takes minutes, and code first seen at run time causes pauses | Requirements must state an acceptable build time and first-run experience |
 

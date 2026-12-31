@@ -1,17 +1,13 @@
-//! The exit-code matrix of SDD-000 section 6.3 and the fake-engine slice of the roadmap release
-//! gate, end to end.
+//! The exit-code matrix of SDD-000 section 6.3 and the build slice of the roadmap release gate,
+//! end to end.
 //!
-//! The real binary's engine is never prepared in a test, so a build cannot exist there. Every case below says
-//! whether it spawns the real binary (`binary`) or runs the dispatcher in process over a core
-//! with an injected fake engine (`in process`); the matrix test lists them side by side.
+//! Every case says whether it spawns the real binary (`binary`) or runs the dispatcher in process
+//! (`in process`); the built game is a copy of the fake player of the tests.
 
 #![expect(clippy::expect_used, reason = "test helpers fail loudly by design")]
 
 #[path = "support/elf.rs"]
 mod elf;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared helpers; each test file uses some")]
-mod fake_engine;
 #[path = "support/harness.rs"]
 #[allow(dead_code, reason = "shared helpers; each test file uses some")]
 mod harness;
@@ -26,7 +22,6 @@ mod normalise;
 #[path = "support/privacy.rs"]
 mod privacy;
 
-use fake_engine::{BuildScript, RunScript};
 use harness::{GAME, Rig, Run};
 
 /// Where a case ran.
@@ -126,20 +121,20 @@ fn expect(rig: &Rig, via: Via, args: &[&str], code: u8, rf: Option<&str>) {
 
 #[test]
 fn exit_0_success_binary() {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	expect(&rig, Via::Binary, &["library", "list"], 0, None);
 	expect(&rig, Via::Binary, &["doctor"], 0, None);
 }
 
 #[test]
 fn exit_1_unknown_game_binary() {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	expect(&rig, Via::Binary, &["report", GAME], 1, Some("RF-LIB-001"));
 }
 
 #[test]
 fn exit_2_usage_binary() {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	expect(
 		&rig,
 		Via::Binary,
@@ -158,7 +153,7 @@ fn exit_2_usage_binary() {
 
 #[test]
 fn exit_10_11_12_unreadable_images_binary() {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	let missing = rig.dir.path().join("missing.iso");
 	let missing = missing.to_str().expect("utf-8 path");
 	expect(
@@ -187,64 +182,62 @@ fn exit_10_11_12_unreadable_images_binary() {
 }
 
 #[test]
-fn exit_20_engine_not_prepared_binary_and_in_process() {
-	// The real binary with a commit that no pin holds: RF-ENGINE-008.
-	let unpinned_rig = Rig::new(false, false);
-	let unpinned = "0".repeat(40);
-	assert_eq!(
-		unpinned_rig
-			.binary(&["config", "set", "engine.commit", &unpinned])
-			.code,
-		0
-	);
-	expect(
-		&unpinned_rig,
-		Via::Binary,
-		&["engine", "status"],
-		20,
-		Some("RF-ENGINE-008"),
-	);
-	// With an injected engine that is not prepared, a build asks for the preparation.
-	let rig = Rig::new(false, false);
+fn exit_20_missing_player_binary_and_in_process() {
+	let rig = Rig::new(false);
 	let image = rig.game_image();
 	assert_eq!(rig.cli(&["library", "add", &image]).code, 0);
-	expect(
-		&rig,
-		Via::InProcess,
-		&["build", GAME],
-		20,
-		Some("RF-ENGINE-001"),
+	let missing = rig.dir.path().join("no-player");
+	let missing = missing.to_str().expect("utf-8 path");
+	for via in [Via::Binary, Via::InProcess] {
+		expect(
+			&rig,
+			via,
+			&["build", GAME, "--player", missing],
+			20,
+			Some("RF-ENGINE-010"),
+		);
+	}
+}
+
+/// Without `--player` the player is the one in the folder of the running `reforgeon`.
+#[test]
+fn the_player_next_to_the_command_line_is_the_one_copied() {
+	let rig = Rig::new(false);
+	let image = rig.game_image();
+	assert_eq!(rig.cli(&["library", "add", &image]).code, 0);
+	let folder = tempfile::tempdir().expect("temp dir");
+	let place = |from: &std::path::Path, name: &str| {
+		let to = folder
+			.path()
+			.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+		// A link needs no write handle on the program that is about to run.
+		if std::fs::hard_link(from, &to).is_err() {
+			std::fs::copy(from, &to).expect("copy a program");
+		}
+		to
+	};
+	let cli = place(
+		std::path::Path::new(env!("CARGO_BIN_EXE_reforgeon")),
+		"reforgeon",
 	);
-	// With a prepared engine, a hash mismatch found by verify is exit 20 as well.
-	let rig = Rig::new(true, false);
-	rig.engine
-		.verify_fails
-		.store(true, std::sync::atomic::Ordering::SeqCst);
-	// A mismatch is a failure: the per-item result comes first, then `job.failed` with the code.
-	let (human, json) = both(&rig, Via::InProcess, &["engine", "verify"]);
-	check(
-		&rig,
-		&["engine", "verify"],
-		&human,
-		&json,
-		20,
-		Some("RF-ENGINE-002"),
-	);
-	let events = json.lines();
-	let result = events
-		.iter()
-		.position(|e| e["event"] == "engine.verify.result")
-		.expect("the verify result event");
-	assert_eq!(events[result]["ok"], false);
-	assert_eq!(json.last()["event"], "job.failed");
+	let build = || harness::spawn_program(&cli, &["--json", "build", GAME], Some(&rig.data()), &[]);
+
+	let without = build();
+	assert_eq!(without.code, 20, "{}{}", without.stdout, without.stderr);
+	assert_eq!(without.json_code().as_deref(), Some("RF-ENGINE-010"));
+
+	place(&harness::fake_player(), "reforgeon-player");
+	let with = build();
+	assert_eq!(with.code, 0, "{}{}", with.stdout, with.stderr);
+	assert_eq!(with.last()["result"]["outcome"], "succeeded");
 }
 
 #[test]
 fn exit_21_failed_build_in_process() {
-	let rig = Rig::new(true, false);
-	let image = rig.game_image();
+	let rig = Rig::new(false);
+	// A disc whose boot file is not an executable.
+	let image = rig.image("game.iso", &iso::game_iso());
 	assert_eq!(rig.cli(&["library", "add", &image]).code, 0);
-	rig.engine.set_build(BuildScript::FailAtStage(3));
 	expect(
 		&rig,
 		Via::InProcess,
@@ -256,16 +249,13 @@ fn exit_21_failed_build_in_process() {
 
 #[test]
 fn exit_22_failed_run_in_process_and_run_without_build_binary() {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	let image = rig.game_image();
 	assert_eq!(rig.binary(&["library", "add", &image]).code, 0);
 	expect(&rig, Via::Binary, &["run", GAME], 22, Some("RF-LIB-004"));
 
-	let rig = Rig::new(true, false);
-	let image = rig.game_image();
-	assert_eq!(rig.cli(&["library", "add", &image]).code, 0);
 	assert_eq!(rig.cli(&["build", GAME]).code, 0);
-	rig.engine.set_run(RunScript::Fail);
+	rig.script_game("exit 1");
 	expect(
 		&rig,
 		Via::InProcess,
@@ -278,7 +268,7 @@ fn exit_22_failed_run_in_process_and_run_without_build_binary() {
 #[test]
 fn exit_30_unusable_data_directory_binary() {
 	// The data directory would have to be created below a regular file.
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	let blocker = rig.image("blocker", b"a file, not a directory");
 	let below = std::path::Path::new(&blocker).join("data");
 	let below = below.to_str().expect("utf-8 path");
@@ -293,7 +283,7 @@ fn exit_30_unusable_data_directory_binary() {
 fn exit_1_doctor_on_a_read_only_data_directory_reports_instead_of_aborting() {
 	// SDD-050 section 6.9: the doctor must report data-dir-writable as failed (exit 1), not abort
 	// with RF-IO-006. A directory named like the write probe makes the probe fail on every host.
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	let data = tempfile::tempdir().expect("tempdir");
 	assert_eq!(harness::spawn(&["doctor"], Some(data.path()), &[]).code, 0);
 	std::fs::create_dir(data.path().join(".reforgeon-write-probe")).expect("block the probe");
@@ -322,16 +312,17 @@ fn exit_1_doctor_on_a_read_only_data_directory_reports_instead_of_aborting() {
 
 #[test]
 fn exit_40_cancelled_through_the_marker_in_process() {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	let image = rig.game_image();
 	assert_eq!(rig.cli(&["library", "add", &image]).code, 0);
-	rig.engine.set_build(BuildScript::WaitForCancel);
+	assert_eq!(rig.cli(&["build", GAME]).code, 0);
+	rig.script_game("hang");
 	// SDD-000 section 8.2 rule 4: a cancellation has no code, so no output may carry one.
 	for json in [true, false] {
 		let args: &[&str] = if json {
-			&["--json", "build", GAME]
+			&["--json", "run", GAME]
 		} else {
-			&["build", GAME]
+			&["run", GAME]
 		};
 		let run = rig.cli_cancelled(args);
 		assert_eq!(run.code, 40, "{}{}", run.stdout, run.stderr);
@@ -350,22 +341,24 @@ fn exit_40_cancelled_through_the_marker_in_process() {
 }
 
 #[test]
-fn exit_50_offline_prepare_in_process() {
-	let rig = Rig::new(false, true);
+fn exit_50_offline_patch_lookup_in_process() {
+	let rig = Rig::new(true);
+	let image = rig.game_image();
+	assert_eq!(rig.cli(&["library", "add", &image]).code, 0);
 	expect(
 		&rig,
 		Via::InProcess,
-		&["engine", "prepare"],
+		&["patch", "lookup", GAME, "--yes"],
 		50,
 		Some("RF-NET-001"),
 	);
 }
 
-/// The roadmap release gate "Fake-engine slice", in process: identify, library add, analyze,
-/// engine prepare, build, run and report, each in JSON mode with a terminal event and exit 0.
+/// The roadmap release gate, in process: identify, library add, analyze, build, run and report,
+/// each in JSON mode with a terminal event and exit 0.
 #[test]
-fn the_fake_engine_slice_runs_end_to_end_in_process() {
-	let rig = Rig::new(false, false);
+fn the_slice_from_disc_to_report_runs_end_to_end_in_process() {
+	let rig = Rig::new(false);
 	let image = rig.game_image();
 	let step = |args: &[&str]| {
 		let run = rig.cli(args);
@@ -394,10 +387,9 @@ fn the_fake_engine_slice_runs_end_to_end_in_process() {
 	assert_eq!(analysis["evidence"]["level"], "C2");
 	assert_eq!(analysis["evidence"]["satisfied"], true);
 
-	step(&["--json", "engine", "prepare"]);
 	let build = step(&["--json", "build", GAME]);
 	assert_eq!(build["outcome"], "succeeded");
-	assert_eq!(build["fallback_kind"], "none");
+	assert_eq!(build["fallback_kind"], "interpreter");
 	let ran = step(&["--json", "run", GAME]);
 	assert_eq!(ran["exit_code"], 0);
 
@@ -412,24 +404,26 @@ fn the_fake_engine_slice_runs_end_to_end_in_process() {
 	}
 }
 
-/// The part of the slice that needs no engine, with the real binary: identify, library add and
-/// a successful analyze reaching C2.
+/// The same slice with the real binary: it builds with a player named on the command line and
+/// runs what it built.
 #[test]
-fn the_engine_free_part_of_the_slice_runs_with_the_real_binary() {
-	let rig = Rig::new(false, false);
+fn the_slice_runs_with_the_real_binary() {
+	let rig = Rig::new(false);
 	let image = rig.game_image();
+	let player = harness::fake_player();
+	let player = player.to_str().expect("utf-8 path");
 	for args in [
 		vec!["--json", "identify", &image],
 		vec!["--json", "library", "add", &image],
 		vec!["--json", "analyze", GAME],
+		vec!["--json", "build", GAME, "--player", player],
+		vec!["--json", "run", GAME],
 	] {
 		let run = rig.binary(&args);
-		assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
+		assert_eq!(run.code, 0, "{args:?}: {}{}", run.stdout, run.stderr);
 		let last = run.last();
 		assert_eq!(last["event"], "job.finished", "{args:?}");
-		if args[1] == "analyze" {
-			assert_eq!(last["result"]["evidence"]["level"], "C2");
-		}
+		assert_eq!(last["state"], "succeeded", "{args:?}");
 	}
 }
 
@@ -437,7 +431,7 @@ fn the_engine_free_part_of_the_slice_runs_with_the_real_binary() {
 /// hash are both found, and the user's own typed path is tolerated.
 #[test]
 fn the_privacy_scan_fails_on_a_planted_host_path_and_a_planted_foreign_hash() {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	let run = |stdout: String| Run {
 		code: 1,
 		stdout,
@@ -493,7 +487,7 @@ read SYSTEM.CNF of the disc
 /// the exit code of SDD-000 section 6.3 and its row in section 8.1.
 #[test]
 fn exit_codes_of_the_saves_commands_binary() {
-	let rig = Rig::new(true, false);
+	let rig = Rig::new(false);
 	let image = rig.game_image();
 	assert_eq!(rig.binary(&["library", "add", &image]).code, 0);
 	let saves = rig.data().join("games").join(GAME).join("saves");

@@ -86,7 +86,7 @@ Legend: DEV = project developers; COMPILE = user machine compiling a game; RUN =
 | Platform | Required | Optional |
 |---|---|---|
 | Windows 11 x64 | rustup (MSVC target) + VS Build Tools 2022/2026 "Desktop development with C++" (link.exe + Windows SDK); for A/F/G also "C++ Clang Compiler for Windows" + CMake + Ninja; for C an LLVM 23.x build with `llvm-config` (community package or own build) + `LLVM_SYS_231_PREFIX`; for rabbitizer 1.16.2 a C compiler (`cc` crate) | cargo-nextest, cargo-llvm-cov, cargo-deny/audit/vet, Tracy, `rust-lld` |
-| Linux x64 | rustup, `cc`/clang (linker driver); for A/F/G clang, cmake, ninja; for C the LLVM 23 dev package (apt.llvm.org); slint/wgpu need X11/Wayland/Vulkan dev headers; `libasound2-dev`/`libudev-dev` (Kirikae lists ALSA and udev) | lld |
+| Linux x64 | rustup, `cc`/clang (linker driver); for A/F/G clang, cmake, ninja; for C the LLVM 23 dev package (apt.llvm.org); the GUI and wgpu need X11/Wayland/Vulkan dev headers; `libasound2-dev`/`libudev-dev` (Kirikae lists ALSA and udev) | lld |
 | macOS ARM64 | rustup, Xcode CLT (ld64, codesign), Xcode 16.3+ for the C++ recomp projects; Homebrew cmake/ninja/pkg-config; for C Homebrew `llvm@23` or an own build | n/a |
 
 ### COMPILE: does the user need a C++/LLVM toolchain?
@@ -115,7 +115,7 @@ Class for the table: [inference] from verified facts in section 1 (build documen
 
 | Category | Content |
 |---|---|
-| Ships in the installer | GUI + core (Rust, Slint), runtime libraries (wgpu is a crate; SDL3 DLL/dylib if used), the code-generation engine (Cranelift/LLVM compiled into the exe), optionally a bundled `lld`/linker (Linux/Windows-gnu only until a Windows-capable linker exists), the VC++ runtime if dynamic |
+| Ships in the installer | GUI + core (Rust), runtime libraries (wgpu is a crate; SDL3 DLL/dylib if used), the code-generation engine (Cranelift/LLVM compiled into the exe), optionally a bundled `lld`/linker (Linux/Windows-gnu only until a Windows-capable linker exists), the VC++ runtime if dynamic |
 | OS provides | Windows: DirectX 12, WASAPI, `kernel32` etc.; Linux: kernel, libc, GPU driver; macOS: Metal, CoreAudio, `codesign`; `ld` only with CLT |
 | User installs (option dependent) | A/F/G (C++ AOT) = C++ toolchain; B = Rust toolchain + linker; C/D in process = nothing (D with obj+link = a linker; macOS nothing extra only if in process) |
 | Optional | Vulkan SDK (dev only), Tracy, RenderDoc |

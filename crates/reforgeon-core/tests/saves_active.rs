@@ -1,6 +1,6 @@
 //! Every modifying saves operation is refused while a job or a process holds the game lock:
 //! once with a separate process (the `lock_holder` helper) and once with a run job blocked
-//! inside the test-local fake engine.
+//! inside the fake player.
 
 #![expect(clippy::expect_used, reason = "test helpers fail loudly by design")]
 
@@ -13,21 +13,20 @@ use reforgeon_core::{BackupId, CoreError, GameRef, HasErrorCode};
 
 #[path = "support/bounded.rs"]
 mod bounded;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared with the other core tests")]
-mod fake_engine;
 #[path = "support/games.rs"]
 #[allow(dead_code, reason = "shared with the other core tests")]
 mod games;
 #[path = "support/links.rs"]
 #[allow(dead_code, reason = "shared with the other core tests")]
 mod links;
+#[path = "support/player.rs"]
+#[allow(dead_code, reason = "shared with the other core tests")]
+mod player;
 #[path = "support/saves_rig.rs"]
 #[allow(dead_code, reason = "shared with the other saves tests")]
 mod saves_rig;
 
 use bounded::WaitBounded;
-use fake_engine::RunScript;
 use saves_rig::{GAME, Rig, pattern, sha256_hex};
 
 struct ProcessHolder {
@@ -186,21 +185,22 @@ fn five_operations_are_refused_while_another_process_holds_the_game_lock() {
 fn five_operations_are_refused_while_a_run_job_holds_the_game_lock() {
 	let f = fixture();
 	f.rig.games.build(&f.rig.id);
-	f.rig.games.engine.set_run(RunScript::Gate);
+	let disc = f.rig.games.image(&f.rig.id);
+	player::script(&disc, "gate");
 	let handle = f
 		.rig
 		.core()
 		.run(&GameRef::Id(f.rig.id.clone()), None)
 		.expect("submit the run");
-	f.rig.games.engine.wait_in_operation();
+	player::wait_started(&disc);
 	// The run job's own automatic backup is part of the starting state.
 	assert_all_refused_and_nothing_changed_with_backup(&f);
-	f.rig.games.engine.open_gate();
+	player::release(&disc);
 	handle.wait_bounded().expect("the run ends");
 	assert_all_succeed(&f);
 }
 
-/// The run made its pre-run backup before the engine started, so the listing has one more.
+/// The run made its pre-run backup before the game started, so the listing has one more.
 fn assert_all_refused_and_nothing_changed_with_backup(f: &Fixture) {
 	let before = snapshot(&f.rig);
 	for (name, op) in operations(f) {

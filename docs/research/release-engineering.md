@@ -7,7 +7,7 @@ Evidence classes: verified fact / developer claim / inference / hypothesis. "Bac
 ## Summary
 
 - Windows, Azure Artifact Signing (formerly Trusted Signing): organisations only in a listed set of countries (US, Canada, EU, UK, Australia, New Zealand, Japan, South Korea, Singapore, Switzerland, Norway, Israel); individuals only in the US or Canada; requires a paid Azure subscription (verified fact; high). Maintainers outside those lists would not qualify (inference).
-- Free alternative: SignPath Foundation, only for OSI-licensed projects with no commercial dual-licensing and no proprietary components; acceptance at their discretion, no appeal (verified fact; page marked draft). Slint under Royalty-free or any proprietary part may disqualify; GPL/MIT-only likely qualifies (inference).
+- Free alternative: SignPath Foundation, only for OSI-licensed projects with no commercial dual-licensing and no proprietary components; acceptance at their discretion, no appeal (verified fact; page marked draft). A part under a royalty-free or proprietary licence may disqualify; GPL/MIT-only likely qualifies (inference).
 - macOS: Developer ID certificate, hardened runtime and `notarytool`; the roughly 99 USD/year Apple Developer Program fee is background knowledge, not verified.
 - Linux: AppImage, Flatpak 1.19.4, deb; FigCraft ships all of these plus rpm/Arch and is a packaging-script reference.
 - Rust release tooling, versions verified: cargo-dist 0.34.0, release-plz 0.4.3, git-cliff 2.14.2, cargo-release 1.1.7, cargo-auditable 0.7.8, cargo-cyclonedx 0.5.10, velopack 1.3.39-g8d2844f.
@@ -31,7 +31,7 @@ Evidence classes: verified fact / developer claim / inference / hypothesis. "Bac
   Class: verified fact (page marked draft) | Confidence: medium-high
   Source: <https://signpath.org/terms>; consulted 2026-11-28
   Evidence: no malware/PUP; all components under an OSI-approved licence with "no commercial dual-licensing"; no proprietary (non-open-source) components; actively maintained and already released; functionality documented on the download page; only own binaries built from own source; MFA for all team members; author/reviewer/approver roles with approval for each signing request; a "Code signing policy" section on the website with attribution; may be revoked; acceptance at their discretion without appeal.
-  Limits: draft page. Inference: a project that dual-licenses or ships proprietary pieces (for example Slint under Royalty-free) may not qualify; GPL/MIT-only should. See `slint.md`.
+  Limits: draft page. Inference: a project that dual-licenses or ships proprietary pieces (for example a component under a royalty-free licence) may not qualify; GPL/MIT-only should.
 
 ### 1.3 macOS: notarisation
 

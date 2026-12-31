@@ -7,7 +7,7 @@ Status: EXPERIMENTAL, UNTESTED ON REAL HARDWARE
   Expect problems and report them.
 
 What is in this folder
-  REFORGEON.app   the desktop launcher (an app bundle, GPL-3.0-only).
+  REFORGEON.app   the desktop launcher (an app bundle, AGPL-3.0-or-later).
   reforgeon           the command line. Run "./reforgeon --help" in a terminal
                     opened in this folder.
   Documents         LICENSE files, THIRD_PARTY_NOTICES.md,
@@ -38,9 +38,9 @@ Data directory
   REFORGEON_DATA_DIR. To uninstall, drag this folder to the Bin; the data
   directory stays until you delete it yourself.
 
-The recompilation engine is not available on macOS
-  "reforgeon engine prepare", "build" and "run" work on Windows only for now.
-  This build does not recompile games on macOS and promises nothing about it.
+Building games is not available on macOS
+  The recompilation engine builds games on Windows only for now. This build does
+  not recompile games on macOS and promises nothing about it.
 
 No game data
   This folder contains no disc image, BIOS, firmware, key, game asset or
@@ -49,5 +49,5 @@ No game data
 Source and licences
   Built from tag v${version}, commit ${commit}.
   Source code: ${repo_url}/tree/v${version}
-  Minimum macOS: ${min_os}. Licence texts: LICENSE.md, LICENSE-MIT,
-  LICENSE-APACHE, LICENSE-GPL-3.0. Every file with its SHA-256: MANIFEST.json.
+  Minimum macOS: ${min_os}. Licence texts: LICENSE.md, LICENSE-AGPL-3.0,
+  LICENSE-MIT, LICENSE-APACHE. Every file with its SHA-256: MANIFEST.json.

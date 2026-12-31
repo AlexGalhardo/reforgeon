@@ -24,10 +24,6 @@ use crate::time::utc_now;
 
 /// Settings whose values go into a bundle. Paths and anything else are left out.
 const BUNDLE_SETTINGS: &[&str] = &[
-	"engine.kind",
-	"engine.commit",
-	"engine.jobs",
-	"network.allow_toolchain_download",
 	"network.allow_patch_lookup",
 	"run.backend",
 	"run.scale",

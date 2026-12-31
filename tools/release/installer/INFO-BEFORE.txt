@@ -14,10 +14,9 @@ Unsigned: this installer and the programs in it are not code-signed. Windows
 SmartScreen or security software may warn you. Compare the SHA-256 of the
 installer with the SHA256SUMS file of the release before running it.
 
-The first use of the recompilation engine downloads its toolchain and checks
-every file by SHA-256; that download is not part of this installer. Automatic
-updates are not available for an installed copy; install a newer release to
-update it.
+Building a game needs no other download: the recompilation engine is part of
+reforgeon-player.exe, which is installed next to the launcher. Automatic updates
+are not available for an installed copy; install a newer release to update it.
 
 No game data is included. You supply your own legally obtained disc image.
 

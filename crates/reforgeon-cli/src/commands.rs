@@ -35,6 +35,13 @@ pub const FLAG_BUILD: CommandFlag = CommandFlag {
 	help: "Run this build instead of the latest successful one",
 };
 
+/// `build --player <path>`.
+pub const FLAG_PLAYER: CommandFlag = CommandFlag {
+	long: "--player",
+	value: Some("path"),
+	help: "Copy this game player instead of the one next to reforgeon",
+};
+
 /// `config get|set|unset|list --game <GameId>`.
 pub const FLAG_GAME: CommandFlag = CommandFlag {
 	long: "--game",
@@ -232,27 +239,13 @@ pub const COMMANDS: &[Command] = &[
 		]),
 	},
 	Command {
-		name: "engine",
-		summary: "Show, prepare or re-verify the pinned engine and toolchain",
-		shape: Shape::Group(&[
-			(
-				"status",
-				leaf(&[], "Show the pinned engine and toolchain state"),
-			),
-			(
-				"prepare",
-				leaf(&[], "Download and verify the pinned engine and toolchain"),
-			),
-			(
-				"verify",
-				leaf(&[], "Re-verify every file of the prepared engine"),
-			),
-		]),
-	},
-	Command {
 		name: "build",
-		summary: "Recompile through the engine",
-		shape: Shape::Leaf(leaf(&[game_id()], "Recompile a game through the engine")),
+		summary: "Make the executable of a game",
+		shape: Shape::Leaf(leaf_with(
+			&[game_id()],
+			&[FLAG_PLAYER],
+			"Copy the game player under the game's title; no compiler is used",
+		)),
 	},
 	Command {
 		name: "run",
@@ -477,9 +470,9 @@ pub const EXIT_CODES: &[(u8, &str)] = &[
 	(10, "invalid image"),
 	(11, "unsupported image format"),
 	(12, "not a PS2 disc"),
-	(20, "engine not prepared"),
-	(21, "engine build failed"),
-	(22, "engine run failed"),
+	(20, "game player missing"),
+	(21, "game build failed"),
+	(22, "game run failed"),
 	(30, "I/O error"),
 	(40, "cancelled"),
 	(50, "network needed but disabled"),
@@ -686,9 +679,6 @@ mod tests {
 			"library show",
 			"library remove",
 			"library scan",
-			"engine status",
-			"engine prepare",
-			"engine verify",
 			"build",
 			"run",
 			"report",
@@ -737,6 +727,7 @@ mod tests {
 			[
 				"library remove:--yes",
 				"library remove:--everything",
+				"build:--player",
 				"run:--build",
 				"config get:--game",
 				"config set:--game",

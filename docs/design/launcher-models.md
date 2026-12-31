@@ -107,7 +107,7 @@ First run ──(disc added)──▶ Library ◀──────────�
 | Switch section | Ctrl+1–4 (B), F-keys (C), Ctrl+Tab (A) | LB / RB | Nav item |
 | Grid or list | G | View (select) button | Toggle |
 
-Gamepad mapping is implemented by the project (`gilrs` events mapped to focus actions), since Slint has no native gamepad support (`docs/research/slint.md`). Prompts switch on the last device used (FR-INPUT-005, FR-INPUT-006).
+Gamepad mapping is implemented by the project (`gilrs` events mapped to focus actions). Prompts switch on the last device used (FR-INPUT-005, FR-INPUT-006).
 
 ## Accessibility notes
 
@@ -124,7 +124,7 @@ Gamepad mapping is implemented by the project (`gilrs` events mapped to focus ac
 Take **B (Shelf) as the default launcher**, add **A (Arena) as a full-screen TV mode** on the same tokens and components, and fold in **three ideas from C (Phosphor)**.
 
 1. B fits the main job best. The library is the user's own discs, mostly managed at a desk: import, filter by state and level, build, read evidence, play. B shows 18 games and a running job at once and is the only system with a light theme (`ui.theme` includes `light`). It also carries the evidence-rich detail page that sets this project apart from other launchers (P2, P6, P7, P9).
-2. A is the right second presentation, not a second app. Playnite and Steam show that users want a couch mode, and Playnite shows the cost of restricting the controller to that mode (research pattern 1). B must therefore be gamepad-complete on its own (FR-INPUT-002). A then reuses B's components (GameTile, ListRow, CBadge, Tab, Button) with a "TV" token set: larger sizes and A's focus ring. That keeps one Slint component library.
+2. A is the right second presentation, not a second app. Playnite and Steam show that users want a couch mode, and Playnite shows the cost of restricting the controller to that mode (research pattern 1). B must therefore be gamepad-complete on its own (FR-INPUT-002). A then reuses B's components (GameTile, ListRow, CBadge, Tab, Button) with a "TV" token set: larger sizes and A's focus ring. That keeps one component library.
 3. Borrow from C regardless: the status line (engine reference, network, jobs), shown in B as sidebar footer plus tray; the evidence ladder in the detail view; and the inverse-block focus style as an option in high-contrast mode.
 
 Trade-offs the owner should weigh:
@@ -140,6 +140,6 @@ Effort (inference): B plus A is about 1.4 times B alone if the components are sh
 
 ## Not verified
 
-- Nothing was rendered in Slint. Spread-shadow focus rings, gradient covers and font metrics need a Slint prototype before the epic is written.
+- Nothing was rendered in a launcher. Spread-shadow focus rings, gradient covers and font metrics need a prototype before the epic is written.
 - Gamepad navigation, screen-reader output and 200 percent text were designed, not tested.
 - No user testing; the recommendation is a design judgement grounded in `research.md`, not measured preference.

@@ -1,10 +1,9 @@
-//! `Core::report` and `Core::attest` against the in-process fake engine.
+//! `Core::report` and `Core::attest` on builds made with the fake player.
 
 #![expect(clippy::expect_used, reason = "test helpers fail loudly by design")]
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reforgeon_analysis::test_support::ElfBuilder;
@@ -16,10 +15,9 @@ use reforgeon_disc::test_support::IsoBuilder;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared with the build and run tests")]
-mod fake_engine;
-use fake_engine::{BuildScript, FakeEngine};
+#[path = "support/player.rs"]
+#[allow(dead_code, reason = "shared with the other core tests")]
+mod player;
 
 #[path = "support/bounded.rs"]
 mod bounded;
@@ -30,7 +28,6 @@ const GAME: &str = "SLUS-21672";
 struct Env {
 	dir: TempDir,
 	core: Core,
-	engine: Arc<FakeEngine>,
 	id: GameId,
 }
 
@@ -47,13 +44,12 @@ fn env() -> Env {
 		)
 		.build();
 	fs::write(&image, iso).expect("image");
-	let engine = Arc::new(FakeEngine::new(true));
 	let core = Core::open_with(
 		CoreOptions {
 			data_dir: dir.path().join("data"),
 			offline: false,
 		},
-		CoreDeps::default().with_engine(engine.clone()),
+		CoreDeps::default(),
 	)
 	.expect("open");
 	core.library_add(&image)
@@ -63,7 +59,6 @@ fn env() -> Env {
 	Env {
 		dir,
 		core,
-		engine,
 		id: GameId::new(GAME).expect("id"),
 	}
 }
@@ -75,7 +70,7 @@ fn analyzed_and_built(env: &Env) -> String {
 		.wait_bounded()
 		.expect("analysis");
 	env.core
-		.build(&GameRef::Id(env.id.clone()), None)
+		.build(&GameRef::Id(env.id.clone()), player::options())
 		.expect("submit")
 		.wait_bounded()
 		.expect("build");
@@ -166,7 +161,7 @@ fn a_built_game_reports_c3_and_stays_built() {
 	)
 	.expect("json");
 	assert_eq!(json["level"], "C3");
-	assert_eq!(json["schema_version"], 1);
+	assert_eq!(json["schema_version"], 2);
 	assert_eq!(json["fallback_fraction"], Value::Null);
 	let markdown = fs::read_to_string(reports_dir(&env).join(format!("{build}.md"))).expect("md");
 	assert!(markdown.contains("not measured"));
@@ -267,8 +262,18 @@ fn an_unsupported_record_moves_a_built_game_to_unsupported_only_on_report() {
 #[test]
 fn an_emulator_fallback_is_never_reported_as_c3() {
 	let env = env();
-	env.engine.set_build(BuildScript::SucceedViaEmulator);
 	let build = analyzed_and_built(&env);
+	// No build of this release falls back to an emulator, so the manifest is edited.
+	let manifest = env
+		.core
+		.layout()
+		.builds_dir(&env.id)
+		.join(&build)
+		.join("build-manifest.json");
+	let text = fs::read_to_string(&manifest).expect("manifest");
+	let edited = text.replace("\"interpreter\"", "\"emulator\"");
+	assert_ne!(edited, text, "the manifest records its fallback kind");
+	fs::write(&manifest, edited).expect("edit");
 	let result = report(&env).expect("report");
 	assert_eq!(result["level"], "C2");
 	assert_eq!(result["first_failing"]["level"], "C3");

@@ -8,10 +8,6 @@ use std::path::PathBuf;
 
 use reforgeon_core::{GameRef, HasErrorCode, NewPatch, RemoveScope};
 
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared with the build tests")]
-mod fake_engine;
-
 #[path = "support/bounded.rs"]
 mod bounded;
 use bounded::WaitBounded;
@@ -19,6 +15,9 @@ use bounded::WaitBounded;
 #[path = "support/games.rs"]
 #[allow(dead_code, reason = "shared with the settings tests")]
 mod games;
+#[path = "support/player.rs"]
+#[allow(dead_code, reason = "shared with the other core tests")]
+mod player;
 use games::Games;
 
 const NAME: &str = "synthetic-needle-name.pnach";

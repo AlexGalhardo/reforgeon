@@ -56,7 +56,7 @@ def _load(name):
 
 ef = _load("exe_formats")
 # The graphical programs (no terminal on a double click); every other listed program is a console one.
-GUI_PROGRAMS = {"reforgeon-app.exe"}
+GUI_PROGRAMS = {"reforgeon-app.exe", "reforgeon-player.exe"}
 
 
 class Entry:

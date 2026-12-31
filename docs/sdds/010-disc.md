@@ -5,7 +5,7 @@
 - Status: Proposed. Nothing in this document is implemented; every interface is planned.
 - `reforgeon-disc` is the only crate that opens a user's disc image. It reads ISO and CHD images, parses ISO9660 and `SYSTEM.CNF`, derives the `GameId`, and computes the streaming SHA-256 of the image file.
 - The crate is `#![forbid(unsafe_code)]`, opens every image read-only, and treats every byte of an image as hostile: all sizes, offsets, counts and depths are bounded before use.
-- It can also copy an image, byte for byte, into a private location (ISO) or decode it into a plain ISO (CHD); the engine adapter uses this so that the engine never receives the user's original (see [SDD-030](030-engine-adapter.md)).
+- It can also copy an image, byte for byte, into a private location (ISO) or decode it into a plain ISO (CHD). The removed engine adapter used this; since 2026-12-22 a build and a run only read the user's image.
 - Shared names (`GameId`, `EngineRef`, error-code registry, exit codes) are defined in [SDD-000](000-shared-definitions.md); this document does not redefine them.
 - Requirement areas covered: FR-IMPORT, FR-LIB (identity part), FR-COMPAT (levels C1), FR-CLI (`identify`), NFR-SEC, NFR-PERF, NFR-PRIV.
 

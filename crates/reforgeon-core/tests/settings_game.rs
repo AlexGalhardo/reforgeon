@@ -43,7 +43,7 @@ fn a_known_game_without_a_file_shows_global_values() {
 	let got = settings.get("run.scale", Some(&id)).expect("get");
 	assert_eq!((got.value, got.source.as_str()), (json!(2), "global"));
 	let all = settings.list(Some(&id)).expect("list");
-	assert_eq!(all.len(), 43);
+	assert_eq!(all.len(), 39);
 	// Without a game nothing changes.
 	assert_eq!(
 		settings.get("run.scale", None).expect("get").value,

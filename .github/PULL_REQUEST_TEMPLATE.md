@@ -1,3 +1,6 @@
+<!-- Release PRs (release/vX.Y.Z into main) do not use this template: the title is vX.Y.Z and the
+description is the CHANGELOG.md section of the version. See .agents/workflows/release-pr.md. -->
+
 ## Summary
 
 <!-- What changes and why, in a few lines. -->

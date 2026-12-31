@@ -360,15 +360,7 @@ def check_uses(uses, step, job, add):
 			add(f"upload-artifact needs retention-days between 1 and {MAX_RETENTION_DAYS}", job)
 
 
-UNVERIFIED_INSTALLER_WORDS = ("setup.exe", "build_installer", "verify_installer", "reforgeon.iss", "innosetup", "ISCC")
-
-
 def lint_release(wf, jobs, text, add):
-	# The per-user installer has never been run by a person (TASK-326): it must not
-	# become a release asset until that test passed and the owner removes this rule.
-	for word in UNVERIFIED_INSTALLER_WORDS:
-		if word.lower() in text.lower():
-			add(f"the release workflow mentions {word!r}: an unverified installer must not become a release asset")
 	on = triggers(wf)
 	if set(on) != {"push"} or not isinstance(on.get("push"), dict) or set(on["push"]) != {"tags"}:
 		add("release.yml may trigger only on push of tags")

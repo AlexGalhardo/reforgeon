@@ -20,7 +20,8 @@ The orchestrator dispatches a specialist with only: epic, acceptance criteria, c
 7. Check tests are meaningful (fail without the change) and none were disabled or weakened.
 8. Check for stubs, silent failures, new `unsafe` or dependencies, game data and local paths.
 9. Report findings with severity BLOCKER, CRITICAL, HIGH, MEDIUM, LOW, NIT or PRE-EXISTING; each with location, cited rule, evidence and suggested fix.
-10. Verdict: approve the specific commit or request changes.
+10. Fix what you found on the reviewed branch, within the task's file scope, after recording each finding. One Conventional Commit per fix with the trailer `Reviewed-and-fixed-by: <agent>`, then rerun step 4.
+11. Verdict: approve the specific commit (the one with your fixes) or request changes.
 
 ## Verification
 
@@ -31,4 +32,4 @@ The orchestrator dispatches a specialist with only: epic, acceptance criteria, c
 
 - Cannot build or run the tests: report as a BLOCKER, do not approve.
 - Criteria unclear or contradictory: report to the orchestrator instead of guessing.
-- Do not edit code.
+- A fix outside the task's file scope, or one that changes a contract: report it to the orchestrator instead of editing.

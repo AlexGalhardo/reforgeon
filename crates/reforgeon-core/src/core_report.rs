@@ -13,12 +13,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use reforgeon_disc::GameId;
-use reforgeon_engine::BuildId;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::atomic::write_atomic;
 use crate::build::BuildManifest;
+use crate::build_id::BuildId;
 use crate::compat::CompatLevel;
 use crate::core::{Core, Services};
 use crate::error::{CoreError, ErrorCode};
@@ -110,13 +110,12 @@ fn analysis_facts(path: &Path) -> Option<AnalysisFacts> {
 	})
 }
 
-/// The runs of `build` in `runs.jsonl`, and the backend of the latest one.
-fn run_records(path: &Path, build: &str) -> (Vec<RunSummary>, Option<String>) {
+/// The runs of `build` in `runs.jsonl`.
+fn run_records(path: &Path, build: &str) -> Vec<RunSummary> {
 	let Some(bytes) = read_capped(path) else {
-		return (Vec::new(), None);
+		return Vec::new();
 	};
 	let mut runs = Vec::new();
-	let mut backend = None;
 	for line in bytes.split(|b| *b == b'\n') {
 		let Ok(value) = serde_json::from_slice::<Value>(line) else {
 			continue;
@@ -138,14 +137,12 @@ fn run_records(path: &Path, build: &str) -> (Vec<RunSummary>, Option<String>) {
 				.and_then(Value::as_i64)
 				.and_then(|c| i32::try_from(c).ok()),
 		});
-		backend = value.get("backend").and_then(Value::as_str).map(plain_word);
 	}
-	(runs, backend)
+	runs
 }
 
 struct Gathered {
 	input: ReportInput,
-	backend: Option<String>,
 	skipped_evidence: usize,
 	analysis_unreadable: bool,
 }
@@ -166,7 +163,7 @@ fn gather(svc: &Services, id: &GameId, build: &BuildId) -> Result<Gathered, Core
 	let manifest = manifest_of(svc, id, build)?;
 	let EvidenceRead { records, skipped } =
 		EvidenceStore::new(&svc.layout, id, svc.lock_timeout).read()?;
-	let (runs, backend) = run_records(
+	let runs = run_records(
 		&svc.layout.reports_dir(id).join("runs.jsonl"),
 		build.as_str(),
 	);
@@ -179,7 +176,6 @@ fn gather(svc: &Services, id: &GameId, build: &BuildId) -> Result<Gathered, Core
 			evidence: records,
 			runs,
 		},
-		backend,
 		skipped_evidence: skipped,
 	})
 }
@@ -220,10 +216,7 @@ fn run_report(
 				os: plain_word(std::env::consts::OS),
 				arch: plain_word(std::env::consts::ARCH),
 				gpu_class: NOT_MEASURED.to_owned(),
-				backend: gathered
-					.backend
-					.clone()
-					.unwrap_or_else(|| NOT_MEASURED.to_owned()),
+				backend: NOT_MEASURED.to_owned(),
 			},
 		};
 		let report = build_report(&gathered.input, &meta)?;

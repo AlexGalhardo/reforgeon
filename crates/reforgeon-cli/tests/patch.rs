@@ -8,9 +8,6 @@ use std::fs;
 
 #[path = "support/elf.rs"]
 mod elf;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared helpers; each test file uses some")]
-mod fake_engine;
 #[path = "support/harness.rs"]
 #[allow(dead_code, reason = "shared helpers; each test file uses some")]
 mod harness;
@@ -27,7 +24,7 @@ mod privacy;
 use harness::{GAME, Rig, Run};
 
 fn rig(offline: bool) -> Rig {
-	let rig = Rig::new(false, offline);
+	let rig = Rig::new(offline);
 	let image = rig.game_image();
 	let add = rig.cli(&["library", "add", &image]);
 	assert_eq!(add.code, 0, "{}", add.stderr);

@@ -12,9 +12,9 @@ use super::types::{
 	REPORT_SCHEMA_VERSION, RunSummary,
 };
 use crate::build::{BuildManifest, ManifestEngine};
+use crate::build_id::BuildId;
 use crate::error::{CoreError, ErrorCode};
 use reforgeon_disc::GameId;
-use reforgeon_engine::BuildId;
 
 /// Most run summaries copied into a report (the latest ones).
 pub const MAX_RUN_SUMMARIES: usize = 20;
@@ -62,6 +62,11 @@ fn closed(text: &str, allowed: &[&str]) -> String {
 	}
 }
 
+/// A program version such as `0.8.0`.
+fn short_version(text: &str) -> String {
+	disc_version(text).unwrap_or_else(|| "unknown".to_owned())
+}
+
 /// A disc version such as `1.00`: short, letters, digits, dot, dash.
 fn disc_version(text: &str) -> Option<String> {
 	let ok = !text.is_empty()
@@ -76,7 +81,7 @@ fn next_step(level: u8) -> &'static str {
 	match level {
 		1 => "Import the disc again so that identity.json is written.",
 		2 => "Run analyze for the current image.",
-		3 => "Build the game with the native recompiler; an emulator fallback does not count.",
+		3 => "Build the game; an emulator fallback does not count.",
 		4 => "Run the game and record frame statistics that show a non-black frame.",
 		5 => "Record menu navigation from an input recording or a tester record.",
 		6 => "Record interactive gameplay from an input recording or a tester record.",
@@ -182,8 +187,8 @@ pub fn build_report(input: &ReportInput, meta: &ReportMeta) -> Result<CompatRepo
 		build_id: build_id.as_str().to_owned(),
 		engine: ManifestEngine {
 			kind: plain_word(&build.engine.kind),
-			commit: lower_hex(&build.engine.commit, 40),
-			toolchain_manifest_sha256: lower_hex(&build.engine.toolchain_manifest_sha256, 64),
+			version: short_version(&build.engine.version),
+			player_sha256: lower_hex(&build.engine.player_sha256, 64),
 		},
 		level: highest,
 		levels,

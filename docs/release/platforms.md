@@ -2,7 +2,7 @@
 
 Status of every download in one place. Only Windows x64 has been released and used. **The other five are experimental and untested on real hardware**: an automated runner of the same system and CPU builds and tests them, and builds the archive, but nobody has used them yet. Nothing here is a promise.
 
-Two things are separate: whether the launcher (`reforgeon-app`) and the command line (`reforgeon`) run, and whether the engine can build games (`reforgeon engine prepare`, `build`, `run`). **A launcher that opens does not mean that games can be built.** The engine is available on Windows x64 only; elsewhere `engine prepare` is expected to refuse with `RF-ENGINE-001` (a planned crate patch, `TASK-466` of `docs/plans/024-macos-support.md`).
+Two things are separate: whether the launcher (`reforgeon-app`) and the command line (`reforgeon`) run, and whether games can be built (`reforgeon build`, `run`). **A launcher that opens does not mean that games can be built.** A build copies `reforgeon-player`, which only the Windows x64 archive and installer include (ADR-0022).
 
 | System and CPU | Asset | Oldest system | Signing | Status |
 | --- | --- | --- | --- | --- |
@@ -21,6 +21,6 @@ Compare the SHA-256 of the file with the `SHA256SUMS` file of the release: `sha2
 
 - macOS: `docs/release/macos.md` (opening a not-notarised app the way Apple documents, building from source, uninstalling) and the owner's session `docs/release/macos-test-checklist.md`.
 - Linux: the archive is a folder you extract and run, with no root and nothing installed. It needs glibc 2.35 or newer, a graphical session with OpenGL for the launcher, and the data directory is `~/.local/share/reforgeon` (or `$XDG_DATA_HOME/reforgeon`).
-- Windows ARM64: the same folder layout as Windows x64; the recompilation engine is not tested on ARM64 and its pinned tools are x64 programs.
+- Windows ARM64: the same folder layout as Windows x64, without `reforgeon-player`, so no game can be built from it.
 
 The plan with the evidence, the runner labels and the owner questions is `docs/plans/024-macos-support.md`.

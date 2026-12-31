@@ -6,10 +6,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use reforgeon_core::engine::BuildId;
 use reforgeon_core::{
-	BackupId, CheckStatus as CoreCheck, Core, CoreError, CoreOptions, ErrorCode, GameId, GameRef,
-	HasErrorCode, JobHandle, NewPatch, RemoveScope, Subscription, status_json,
+	BackupId, BuildId, BuildOptions, CheckStatus as CoreCheck, Core, CoreError, CoreOptions,
+	ErrorCode, GameId, GameRef, HasErrorCode, JobHandle, NewPatch, RemoveScope, Subscription,
 };
 use serde_json::{Value, json};
 
@@ -23,8 +22,10 @@ const POLL: Duration = Duration::from_millis(20);
 
 fn hint_for(code: &str) -> Option<&'static str> {
 	Some(match code {
-		"RF-NET-001" => "Run without --offline, or prepare the engine on a connected machine.",
-		"RF-ENGINE-001" => "Run 'reforgeon engine prepare' first.",
+		"RF-NET-001" => "Run without --offline.",
+		"RF-ENGINE-010" => {
+			"Keep reforgeon-player in the folder of reforgeon, as the release ships it, or pass --player <path> to 'build'."
+		}
 		"RF-DISC-002" => "Convert the dump to a plain ISO or to CHD.",
 		"RF-LIB-001" => "Run 'reforgeon library list' to see the games in the library.",
 		"RF-LIB-004" => "Run 'reforgeon build <GameId>' first.",
@@ -143,7 +144,7 @@ pub struct CoreBackend {
 }
 
 impl CoreBackend {
-	/// Opens the data directory with the real engine resolution.
+	/// Opens the data directory.
 	///
 	/// # Errors
 	/// The core's error for an unusable data directory or an invalid `REFORGEON_OFFLINE`. `offline` is
@@ -171,7 +172,7 @@ impl CoreBackend {
 		None
 	}
 
-	/// Wraps an already opened core; tests use it to inject a fake engine through
+	/// Wraps an already opened core; tests use it to inject collaborators through
 	/// `Core::open_with`. The binary never calls it.
 	#[must_use]
 	pub fn with_core(core: Core) -> Self {
@@ -455,13 +456,6 @@ impl Backend for CoreBackend {
 		)
 	}
 
-	fn engine_status(&self) -> Result<Value, BackendError> {
-		self.core
-			.engine_status()
-			.map(|s| status_json(&s))
-			.map_err(|e| convert(&e))
-	}
-
 	fn patch_list(&self, game: &str) -> Result<Value, BackendError> {
 		let id = game_id(game)?;
 		let listing = self.core.patches().list(&id).map_err(|e| convert(&e))?;
@@ -628,17 +622,17 @@ impl Backend for CoreBackend {
 		self.run_job(Core::scan_library, sink)
 	}
 
-	fn engine_prepare(&self, sink: &mut dyn EventSink) -> Result<(), BackendError> {
-		self.run_job(Core::engine_prepare, sink)
-	}
-
-	fn engine_verify(&self, sink: &mut dyn EventSink) -> Result<(), BackendError> {
-		self.run_job(Core::engine_verify, sink)
-	}
-
-	fn build(&self, game: &str, sink: &mut dyn EventSink) -> Result<(), BackendError> {
+	fn build(
+		&self,
+		game: &str,
+		player: Option<&Path>,
+		sink: &mut dyn EventSink,
+	) -> Result<(), BackendError> {
 		let game = GameRef::Id(game_id(game)?);
-		self.run_job(|core| core.build(&game, None), sink)
+		let options = BuildOptions {
+			player: player.map(Path::to_path_buf),
+		};
+		self.run_job(|core| core.build(&game, Some(options)), sink)
 	}
 
 	fn run(

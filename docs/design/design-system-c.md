@@ -7,7 +7,7 @@ Status: proposal for the GUI design gate. Nothing here is implemented. Token val
 - A technical recompilation studio with a restrained CRT voice: warm black, phosphor amber accent, phosphor green for success, Liberation Mono for labels and data and Source Sans 3 for prose. Square corners, 1 px rules and no gradients outside the cover placeholders. An optional scanline overlay (`scanline`, 12 percent black every 2 px) is off by default and always off in high contrast and under reduced motion.
 - Voice: Precise, keyboard first, information dense. Focus is an inverse block (amber fill, black text) like a terminal cursor, which reads at a glance from across a room. Motion is instant or two-step.
 - Colour modes: dark, high-contrast (`ui.theme`).
-- Fonts: display Liberation Mono, body Source Sans 3, mono Liberation Mono (all SIL OFL, bundled with FigCraft; Slint embeds them with `import` of font files).
+- Fonts: display Liberation Mono, body Source Sans 3, mono Liberation Mono (all SIL OFL, bundled with FigCraft).
 - Every text pair below meets WCAG 2.x AA (4.5:1); focus rings and control outlines meet 3:1. Disabled labels are below 4.5:1 on purpose (WCAG 1.4.3 exempts inactive controls) and are never the only cue.
 - FigCraft: `development/launcher-ui/ds-c/ds-c.figcraft` (variables, styles, components) with its PNG exports in the same folder (local only, git-ignored).
 
@@ -145,7 +145,7 @@ Focused rows, tiles and toggles become an inverse block (`accent/default` fill, 
 
 ## Components
 
-Names are the Slint component names to use. Each is a FigCraft component set whose variant properties map to Slint `in` properties (for example `Button { variant: primary; state: focus; }` becomes `variant` and the focus state comes from `has-focus`).
+Names are the component names to use. Each is a FigCraft component set whose variant properties are the parameters of the component (for example `variant: primary`); the focus state comes from the focus of the component, not from a parameter.
 
 | Component | Variants | Overridable parts |
 | --- | --- | --- |
@@ -196,6 +196,6 @@ Result: 56 of 56 checked pairs pass; failures: 0.
 
 ## Not verified
 
-- Rendering in Slint (font hinting, shadow-based focus rings, gradient covers): FigCraft renders only.
+- Rendering in the launcher (font hinting, shadow-based focus rings, gradient covers): FigCraft renders only.
 - Contrast of text over user-supplied cover images: the title is always printed below or beside the cover, never on it.
 - Colour-vision simulation of the compatibility palette; the glyph and text cues are the safeguard.

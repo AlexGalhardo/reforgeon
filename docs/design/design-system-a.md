@@ -7,7 +7,7 @@ Status: proposal for the GUI design gate. Nothing here is implemented. Token val
 - A dark, high-energy console dashboard for a television, a handheld or a desk: large type, pill controls, a violet accent with a cyan secondary, and a white focus ring with a soft glow. It is designed for gamepad first and stays fully usable with keyboard and mouse.
 - Voice: Big and calm. One focused thing per screen, everything else recedes. Motion is quick and springy, and it disappears under reduced motion.
 - Colour modes: dark, high-contrast (`ui.theme`).
-- Fonts: display Montserrat, body Inter, mono Liberation Mono (all SIL OFL, bundled with FigCraft; Slint embeds them with `import` of font files).
+- Fonts: display Montserrat, body Inter, mono Liberation Mono (all SIL OFL, bundled with FigCraft).
 - Every text pair below meets WCAG 2.x AA (4.5:1); focus rings and control outlines meet 3:1. Disabled labels are below 4.5:1 on purpose (WCAG 1.4.3 exempts inactive controls) and are never the only cue.
 - FigCraft: `development/launcher-ui/ds-a/ds-a.figcraft` (variables, styles, components) with its PNG exports in the same folder (local only, git-ignored).
 
@@ -151,7 +151,7 @@ Reduced motion (OS setting, or the planned `ui.reduce_motion`): the FigCraft `mo
 
 ## Components
 
-Names are the Slint component names to use. Each is a FigCraft component set whose variant properties map to Slint `in` properties (for example `Button { variant: primary; state: focus; }` becomes `variant` and the focus state comes from `has-focus`).
+Names are the component names to use. Each is a FigCraft component set whose variant properties are the parameters of the component (for example `variant: primary`); the focus state comes from the focus of the component, not from a parameter.
 
 | Component | Variants | Overridable parts |
 | --- | --- | --- |
@@ -203,6 +203,6 @@ Result: 58 of 58 checked pairs pass; failures: 0.
 
 ## Not verified
 
-- Rendering in Slint (font hinting, shadow-based focus rings, gradient covers): FigCraft renders only.
+- Rendering in the launcher (font hinting, shadow-based focus rings, gradient covers): FigCraft renders only.
 - Contrast of text over user-supplied cover images: the title is always printed below or beside the cover, never on it.
 - Colour-vision simulation of the compatibility palette; the glyph and text cues are the safeguard.

@@ -220,7 +220,7 @@ mod tests {
 
 	fn defaults() -> Fake {
 		Fake::new(vec![
-			entry("engine.kind", json!("native-recomp"), "default", false),
+			entry("ui.theme", json!("system"), "default", false),
 			entry("run.backend", json!("auto"), "default", true),
 			entry("run.scale", json!(1), "default", false),
 			entry("run.fullscreen", json!(false), "default", true),
@@ -237,13 +237,13 @@ mod tests {
 		);
 		assert_eq!(r.exit_code, 0);
 		assert_eq!(
-			get(&defaults(), "engine.kind", None).unwrap().text,
-			"engine.kind = native-recomp  (default)\n"
+			get(&defaults(), "ui.theme", None).unwrap().text,
+			"ui.theme = system  (default)\n"
 		);
 	}
 
 	#[test]
-	fn get_marks_entries_the_engine_does_not_honour_yet() {
+	fn get_marks_entries_the_player_does_not_honour_yet() {
 		let r = get(&defaults(), "run.backend", None).unwrap();
 		assert_eq!(r.text, "run.backend = auto  (default, not yet applied)\n");
 		assert_eq!(r.data["not_applied"], true);
@@ -292,16 +292,16 @@ mod tests {
 		let r = list(&defaults(), None).unwrap();
 		assert_eq!(
 			r.text,
-			"KEY             VALUE          SOURCE   NOTE\n\
-			 engine.kind     native-recomp  default\n\
-			 run.backend     auto           default  not yet applied\n\
-			 run.scale       1              default\n\
-			 run.fullscreen  false          default  not yet applied\n"
+			"KEY             VALUE   SOURCE   NOTE\n\
+			 ui.theme        system  default\n\
+			 run.backend     auto    default  not yet applied\n\
+			 run.scale       1       default\n\
+			 run.fullscreen  false   default  not yet applied\n"
 		);
 		assert_eq!(
 			r.data,
 			json!([
-				{ "key": "engine.kind", "value": "native-recomp", "source": "default", "not_applied": false },
+				{ "key": "ui.theme", "value": "system", "source": "default", "not_applied": false },
 				{ "key": "run.backend", "value": "auto", "source": "default", "not_applied": true },
 				{ "key": "run.scale", "value": 1, "source": "default", "not_applied": false },
 				{ "key": "run.fullscreen", "value": false, "source": "default", "not_applied": true },

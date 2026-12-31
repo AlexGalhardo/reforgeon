@@ -1,5 +1,5 @@
 $ reforgeon --version --json
 exit: 0
 --- stdout ---
-{"data":{"schemas":{"analysis":1,"build_manifest":1,"compat_report":1,"event":1,"identity":1,"library":1},"version":"<VERSION>"},"ok":true,"schema_version":1}
+{"data":{"schemas":{"analysis":1,"build_manifest":2,"compat_report":2,"event":1,"identity":1,"library":1},"version":"<VERSION>"},"ok":true,"schema_version":1}
 --- stderr ---

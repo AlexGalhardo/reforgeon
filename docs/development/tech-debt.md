@@ -312,9 +312,9 @@ Each entry has these fields.
 
 - Area: docs. Severity: MEDIUM. Created: 2026-11-28.
 - Description: found by the reviews of EPIC-030 delivery 1 and of the EPIC-040 plan.
-  - MEDIUM: `docs/design/launcher-reforgeon.md` says the Toast is assertive only for danger, but `toast.slint` always is.
+  - MEDIUM: `docs/design/launcher-reforgeon.md` says the Toast is assertive only for danger, but the toast component of that launcher always is.
   - LOW, in the design only: F17 says "Build tools ready" while building is not available; L03 has two "Build a game" buttons and its focus table lists one; L04 shows the library count while loading; L02 has no jobs tray although a tile is building; the sample size for the PlayStation Portable game is impossible for that format; F16 fits only just at 1280x720; the `StageRow` specification does not list its `status` and `glyph` fields; the focus of F14 without a start file is not defined.
-  - LOW: the reviewers opened most dark and small exports only at half size, or not at all. Nothing was rendered in Slint.
+  - LOW: the reviewers opened most dark and small exports only at half size, or not at all. Nothing was rendered in a launcher.
   - LOW, planned for EPIC-040: a panic at start-up is silent without a terminal; a name is lost when recovery rebuilds the library index; the `.exe` file has no icon, which would need a new crate; CI and the release workflow do not run the subsystem check.
 - Impact: an implementation that follows a wrong detail of the design, or a start-up failure the user cannot see.
 - Payment condition: the design items in EPIC-030 delivery 2 and EPIC-025 `TASK-484`; the EPIC-040 items at the review of each delivery.
@@ -351,8 +351,7 @@ Each entry has these fields.
 ### TD-037: Launcher start-up residual items after EPIC-040 delivery 1
 
 - Area: ui. Severity: LOW. Created: 2026-11-29.
-- Description: found by the UI, security and release reviews of `TASK-840` to `TASK-843`. None of these items was observed on a real desktop.
-  - **No graphics.** The launcher has one renderer, which needs OpenGL. If no OpenGL window can be created, the error window cannot open either. The message then goes only to `reforgeon-startup-error.txt` in the temporary directory, and nothing tells the user about that file. A second renderer needs a new Slint feature. A native message box needs `unsafe` or a new dependency. Both need a decision from the maintainer.
+- Description: found by the UI, security and release reviews of `TASK-840` to `TASK-843`. None of these items was observed on a real desktop. Note of 2026-12-22: they describe the launcher before its rebuild in GPUI Kit (ADR-0020) and were not re-checked.
   - **Event loop failure.** After the event loop fails, the error window runs in the same process and may fail too. The main window is not hidden first, so closing the error window may not end the process.
   - **Migration before a failure.** If the data directory is renamed and the core then cannot open, the error window does not mention the rename.
   - **Error window.** It has no gamepad input. It does not use the saved theme, and its button animation ignores the reduced motion option. The error code cannot be selected or copied.
@@ -429,11 +428,11 @@ Each entry has these fields.
 ### TD-042: Launcher components, residual items of EPIC-030 delivery 2
 
 - Area: ui. Severity: LOW. Created: 2026-11-29.
-- Description: found by the reviews of the components of delivery 2. The tests use a testing backend. Nobody has looked at the components in a real window.
+- Description: found by the reviews of the components of delivery 2. The tests use a testing backend. Nobody has looked at the components in a real window. Note of 2026-12-22: these components belonged to the launcher before its rebuild in GPUI Kit (ADR-0020).
   - **Logo.** The logo of `TASK-603` is not in these components. Section 7.2 of the design puts it in that task, and the window that shows it belongs to `TASK-482`. `TASK-603` is not complete.
   - **Parts with no task.** No task covers the header row of the list, the filter tabs with counts, the loading placeholders and the tray.
   - **Icon shapes.** Nobody has checked the shapes of the new icons by eye.
-  - **Where the enums are.** The enums of the components are in the component files, not in `types.slint`. Two properties, on `Notice` and `Disclosure`, have names that are different from the first proposal.
+  - **Where the enums are.** The enums of the components are in the component files, not in a shared types file. Two properties, on `Notice` and `Disclosure`, have names that are different from the first proposal.
 - Impact: screens that need these parts cannot be finished, and a wrong shape may be seen late.
 - Payment condition: the logo before `TASK-603` is complete. Give the parts with no task to a task before the screens that need them. A person checks the icon shapes with the pictures of `TASK-604`. The enums when that code changes next.
 - Owner: Senior D. Status: open.
@@ -444,7 +443,7 @@ Each entry has these fields.
 - Description: found by the reviews of `TASK-485`, `TASK-572`, `BUG-018` and `BUG-021`. No real window, game, second operating system, network share or cloud drive was used in these reviews.
   - **File browser, paths (MEDIUM).** A drive letter can lead to a network or substituted drive. A file can be swapped between the last check of the browser and the moment when the core opens the image again. D-068 does not cover this. A cloud file that shows none of the checked Windows attributes can be listed. No decision accepts these risks.
   - **File browser, messages (LOW).** A folder that has only links or online-only files says that there is nothing to choose, and a folder behind a link says that it cannot be opened. Neither gives the reason. If the worker cannot start, or one read never ends, the browser stays on Loading until the launcher restarts. The texts of the browser are not in section 6 of the launcher design, and `folder.notlocal` suggests that a drive letter is always a drive of this computer.
-  - **Logo (release check).** The launcher does not show the logo, but `ui/app.slint` exports the gallery that uses it, and the build embeds files. The origin and rights of the logo are not recorded. Check the release program before it is published.
+  - **Logo (release check).** The launcher does not show the logo, but the interface code of that time exports the gallery that uses it, and the build embeds files. The origin and rights of the logo are not recorded. Check the release program before it is published.
   - **Engine folders (MEDIUM).** `BUG-018` stays open. A folder can be swapped between a check and a move or removal. Some other removals and writes in the data folder do not check for links. `verify` and the status check accept a linked `downloads` folder, and the drift marker can be written through a link. No decision accepts the swap.
   - **Network use of set-up scripts (MEDIUM).** The archive checks do not prove that a script makes no request, even in offline mode and with every archive correct. In the terminal, an offline preparation that has every archive still starts the scripts. The Prepare button needs the refusal of its contract before it can ship.
   - **Compatibility levels (LOW).** A build can raise the stored level to C3 without reading the stored analysis. A stored C2 stays until the next report or index rebuild. The report does not check the game identifier or schema version of the analysis, as the rebuild does, and it says that a file that cannot be read is missing. SDD-040 does not say what happens with a word count that cannot be used, and other block names in SDD-000 section 11.4 differ from SDD-020.

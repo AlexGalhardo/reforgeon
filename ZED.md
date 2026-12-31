@@ -3,6 +3,7 @@
 Guia prático dos principais atalhos do **Zed** no Windows (pensado para quem vem do VS Code / Cursor).
 
 > **Dica:** Na sua configuração atual (`%APPDATA%\Zed\settings.json`):
+>
 > - **Sidebar esquerda:** Árvore de arquivos do projeto (`Project Panel`) e estrutura do código (`Outline Panel`)
 > - **Sidebar direita:** Arquivos alterados e diff do Git (`Git Panel`)
 

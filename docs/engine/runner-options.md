@@ -1,5 +1,7 @@
 # Runner options
 
+> About the runner of the C++ engine, which is not the PlayStation 2 runtime since 2026-12-22. The Rust engine does not take these options.
+
 How the pinned runner (`ps2run`) accepts the graphics back end, full screen and the internal scale. Read from the engine source at the pinned commit `955a125621343c5dfbb08d3e9724fea4d6bfb299` (`docs/engine/pin-record.md`); nothing was copied. Line numbers are those of that commit.
 
 | Option | Mechanism | Accepted values | Default | A bad value | Source |

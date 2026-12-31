@@ -22,11 +22,12 @@ TEXT = b"plain text\n"
 GOOD = {
 	"reforgeon.exe": make_pe(gui=False),
 	"reforgeon-app.exe": make_pe(gui=True),
+	"reforgeon-player.exe": make_pe(gui=True),
 	"README-PORTABLE.txt": TEXT,
 	"LICENSE.md": TEXT,
 	"LICENSE-MIT": TEXT,
 	"LICENSE-APACHE": TEXT,
-	"LICENSE-GPL-3.0": TEXT,
+	"LICENSE-AGPL-3.0": TEXT,
 	"THIRD_PARTY_NOTICES.md": TEXT,
 	"THIRD_PARTY_LICENSES.txt": TEXT,
 	"SBOM.cdx.json": b"{}",

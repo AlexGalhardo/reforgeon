@@ -75,8 +75,8 @@ fn schemas() -> Value {
 		"library": 1,
 		"identity": 1,
 		"analysis": 1,
-		"build_manifest": 1,
-		"compat_report": 1,
+		"build_manifest": 2,
+		"compat_report": 2,
 		"event": 1,
 	})
 }
@@ -213,8 +213,8 @@ mod tests {
 						"library": 1,
 						"identity": 1,
 						"analysis": 1,
-						"build_manifest": 1,
-						"compat_report": 1,
+						"build_manifest": 2,
+						"compat_report": 2,
 						"event": 1,
 					},
 				},

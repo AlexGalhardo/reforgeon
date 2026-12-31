@@ -577,7 +577,7 @@ fn offline_option_forces_network_settings_off() {
 	.expect("open");
 	let r = core
 		.settings()
-		.get("network.allow_toolchain_download", None)
+		.get("network.allow_patch_lookup", None)
 		.expect("get");
 	assert_eq!(r.value, serde_json::json!(false));
 	assert_eq!(r.source.as_str(), "flag");
@@ -591,8 +591,8 @@ proptest! {
 		key in ".{0,40}",
 		value in ".{0,80}",
 		known in prop::sample::select(vec![
-			"paths.library_dirs", "engine.kind", "engine.commit", "engine.jobs",
-			"network.allow_toolchain_download", "network.allow_patch_lookup",
+			"paths.library_dirs",
+			"network.allow_patch_lookup",
 			"run.backend", "run.scale", "run.fullscreen", "ui.language", "ui.theme",
 		]),
 	) {

@@ -8,7 +8,8 @@
 //! when the global and the per-game values are both true.
 //!
 //! The files are not versioned (D-6). An unknown key is `RF-CFG-001` on load as well as on
-//! set; a bad value is `RF-CFG-002`; a file that is not TOML is `RF-CFG-003`.
+//! set; a bad value is `RF-CFG-002`; a file that is not TOML is `RF-CFG-003`. A retired key
+//! ([`RETIRED_KEYS`]) in a file is ignored on load and dropped by the next change to that file.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -27,10 +28,16 @@ use crate::schema::presence;
 
 /// Largest settings file read; a bigger one is not a settings file.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const ENGINE_JOBS_MAX: i64 = 256;
 const RUN_SCALE_MAX: i64 = 8;
 const PATCH_LOOKUP: &str = "network.allow_patch_lookup";
 const WINDOW_MODE: &str = "video.window_mode";
+/// Keys of the external engine, which files written by earlier versions may still hold.
+const RETIRED_KEYS: &[&str] = &[
+	"engine.kind",
+	"engine.commit",
+	"engine.jobs",
+	"network.allow_toolchain_download",
+];
 
 /// Where a resolved value comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +68,7 @@ pub struct ResolvedValue {
 	pub key: String,
 	pub value: Value,
 	pub source: Source,
-	/// The engine has no confirmed option for this key yet (SDD-040 section 7.1).
+	/// The player has no option for this key yet.
 	pub not_applied: bool,
 }
 
@@ -104,8 +111,6 @@ enum Kind {
 	PathList,
 	/// `""` or one absolute path that passes the path screening for a folder to create.
 	Path,
-	Text(&'static str),
-	Commit,
 	Language,
 	Int {
 		min: i64,
@@ -170,8 +175,8 @@ pub(crate) struct KeyDef {
 	not_applied: bool,
 }
 
-/// A key of the in-game menu. The pinned engine reads none of them, so each is marked not
-/// applied until the runtime half of EPIC-021 exists.
+/// A key of the in-game menu. The player reads none of them, so each is marked not applied
+/// until the runtime half of EPIC-021 exists.
 const fn key(name: &'static str, kind: Kind, default: Default, per_game: bool) -> KeyDef {
 	KeyDef {
 		name,
@@ -181,11 +186,6 @@ const fn key(name: &'static str, kind: Kind, default: Default, per_game: bool) -
 		not_applied: true,
 	}
 }
-
-/// The engine commit pinned by this release. `reforgeon-engine` offers no list of its pins, so
-/// the value is repeated here and `tests/engine_default.rs` keeps it equal to the last
-/// `native-recomp` entry of `builtin_pin.toml`.
-const PINNED_ENGINE_COMMIT: &str = "955a125621343c5dfbb08d3e9724fea4d6bfb299";
 
 const KEYS: &[KeyDef] = &[
 	KeyDef {
@@ -203,37 +203,6 @@ const KEYS: &[KeyDef] = &[
 		not_applied: false,
 	},
 	KeyDef {
-		name: "engine.kind",
-		kind: Kind::Text("native-recomp"),
-		default: Default::Text("native-recomp"),
-		per_game: false,
-		not_applied: false,
-	},
-	KeyDef {
-		name: "engine.commit",
-		kind: Kind::Commit,
-		default: Default::Text(PINNED_ENGINE_COMMIT),
-		per_game: false,
-		not_applied: false,
-	},
-	KeyDef {
-		name: "engine.jobs",
-		kind: Kind::Int {
-			min: 0,
-			max: ENGINE_JOBS_MAX,
-		},
-		default: Default::Int(0),
-		per_game: false,
-		not_applied: false,
-	},
-	KeyDef {
-		name: "network.allow_toolchain_download",
-		kind: Kind::Bool,
-		default: Default::Bool(true),
-		per_game: false,
-		not_applied: false,
-	},
-	KeyDef {
 		name: PATCH_LOOKUP,
 		kind: Kind::Bool,
 		default: Default::Bool(false),
@@ -245,7 +214,7 @@ const KEYS: &[KeyDef] = &[
 		kind: Kind::Choice(&["dx12", "vulkan", "metal", "auto"]),
 		default: Default::Text("auto"),
 		per_game: true,
-		not_applied: false,
+		not_applied: true,
 	},
 	KeyDef {
 		name: "run.scale",
@@ -455,55 +424,11 @@ const KEYS: &[KeyDef] = &[
 	),
 ];
 
-/// Every key the in-game menu shows. Of these, the ones with a per-game value are all that the
-/// game process may change. It is an explicit list, so that a new key, or a per-game key that is
-/// a consent or protects user data (`network.allow_patch_lookup`, `saves.*`), is never writable
-/// from a game by default.
-const MENU_KEYS: &[&str] = &[
-	"overlay.enabled",
-	"overlay.hotkey",
-	"overlay.gamepad_chord",
-	"overlay.pause_on_open",
-	"overlay.hud",
-	"overlay.hud_position",
-	"overlay.scale",
-	"overlay.opacity",
-	"overlay.reduced_motion",
-	"overlay.high_contrast",
-	"video.window_mode",
-	"video.resolution",
-	"video.aspect",
-	"video.vsync",
-	"video.fps_limit",
-	"video.frame_pacing",
-	"video.fps_floor",
-	"video.dynamic_resolution",
-	"video.min_scale",
-	"video.upscale",
-	"video.sharpness",
-	"video.texture_filter",
-	"video.anisotropy",
-	"video.msaa",
-	"video.fxaa",
-	"audio.volume",
-	"audio.mute_when_unfocused",
-	"audio.latency_ms",
-	"audio.output_device",
-	"run.backend",
-	"run.scale",
-	"run.fullscreen",
-];
-
-/// True for a key of the in-game menu.
-pub(crate) fn is_menu_key(key: &str) -> bool {
-	MENU_KEYS.contains(&key)
-}
-
 /// What a caller needs to know about one settings key (SDD-000 section 9.1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyInfo {
 	pub name: &'static str,
-	/// `bool`, `int`, `choice`, `text`, `commit`, `language`, `path` or `path-list`.
+	/// `bool`, `int`, `choice`, `text`, `language`, `path` or `path-list`.
 	pub value_type: &'static str,
 	/// Lowest value; for a key that also accepts `0` (`video.fps_limit`) the lowest non-zero one.
 	pub minimum: Option<i64>,
@@ -511,7 +436,7 @@ pub struct KeyInfo {
 	pub choices: &'static [&'static str],
 	pub default: Value,
 	pub per_game: bool,
-	/// False while the engine has no option for the key (`not_applied`).
+	/// False while the player has no option for the key (`not_applied`).
 	pub applied: bool,
 }
 
@@ -534,10 +459,7 @@ impl KeyDef {
 			match self.kind {
 				Kind::PathList => ("path-list", None, None, &[]),
 				Kind::Path => ("path", None, None, &[]),
-				Kind::Text(_) | Kind::Chord | Kind::Resolution | Kind::DeviceName => {
-					("text", None, None, &[])
-				}
-				Kind::Commit => ("commit", None, None, &[]),
+				Kind::Chord | Kind::Resolution | Kind::DeviceName => ("text", None, None, &[]),
 				Kind::Language => ("language", None, None, &[]),
 				Kind::Int { min, max } | Kind::IntOrZero { min, max } => {
 					("int", Some(min), Some(max), &[])
@@ -595,10 +517,6 @@ impl KeyDef {
 					Err(self.invalid(&format!("expected {min} to {max}")))
 				}
 			}
-			Kind::Text(only) => match value.as_str() {
-				Some(s) if s == only => Ok(json!(s)),
-				_ => Err(self.invalid(&format!("expected \"{only}\""))),
-			},
 			Kind::Choice(options) => {
 				let s = value
 					.as_str()
@@ -614,12 +532,6 @@ impl KeyDef {
 				}
 				Ok(json!(s))
 			}
-			Kind::Commit => match value.as_str() {
-				Some(s) if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
-					Ok(json!(s.to_ascii_lowercase()))
-				}
-				_ => Err(self.invalid("expected 40 hexadecimal characters")),
-			},
 			Kind::Language => match value.as_str() {
 				Some(s) if is_language_tag(s) => Ok(json!(s)),
 				_ => Err(self.invalid("expected a BCP 47 language tag")),
@@ -659,7 +571,7 @@ impl KeyDef {
 					if !Path::new(s).is_absolute() {
 						return Err(self.invalid("expected an absolute path"));
 					}
-					crate::output::target::screen_folder(Path::new(s)).map_err(|()| {
+					crate::user_path::screen_folder(Path::new(s)).map_err(|()| {
 						self.invalid("expected a path to a folder on a local drive")
 					})?;
 					Ok(json!(s))
@@ -781,9 +693,6 @@ fn is_language_tag(s: &str) -> bool {
 
 type Values = BTreeMap<String, Value>;
 
-/// The result of storing one key of a batch.
-pub(crate) type KeyOutcome = (String, Result<(), CoreError>);
-
 fn toml_to_json(value: &toml::Value) -> Option<Value> {
 	match value {
 		toml::Value::String(s) => Some(json!(s)),
@@ -830,6 +739,9 @@ fn flatten(
 		};
 		if let toml::Value::Table(inner) = value {
 			flatten(inner, &key, for_game, out)?;
+			continue;
+		}
+		if RETIRED_KEYS.contains(&key.as_str()) {
 			continue;
 		}
 		let def = find(&key)?;
@@ -1008,19 +920,6 @@ impl SettingsStore {
 		self.offline.is_some()
 	}
 
-	/// True when the engine must not use the network to fetch the toolchain: `--offline`,
-	/// `REFORGEON_OFFLINE`, or `network.allow_toolchain_download` resolving to false.
-	///
-	/// # Errors
-	/// `RF-CFG-003` or `RF-CFG-001`/`-002` when the configuration file is bad.
-	pub fn toolchain_download_blocked(&self) -> Result<bool, CoreError> {
-		if self.is_offline() {
-			return Ok(true);
-		}
-		let r = self.get("network.allow_toolchain_download", None)?;
-		Ok(r.value != json!(true))
-	}
-
 	fn game_values(&self, game: Option<&GameId>) -> Result<Option<Values>, CoreError> {
 		game.map(|g| {
 			self.require_game(g)?;
@@ -1038,22 +937,6 @@ impl SettingsStore {
 				&format!("games/{g}/settings.toml"),
 			),
 			None => read_values(&self.layout.config_path(), false, "config.toml"),
-		}
-	}
-
-	/// Checks that a resolved `run.backend` can be used on this platform. Loading a file does
-	/// not check it (a file may come from another machine); the place that uses the value does.
-	/// Any other key passes.
-	///
-	/// # Errors
-	/// `RF-CFG-002` when the backend is not available here.
-	pub fn require_backend_available(&self, resolved: &ResolvedValue) -> Result<(), CoreError> {
-		if resolved.key != "run.backend" {
-			return Ok(());
-		}
-		match resolved.value.as_str() {
-			Some(b) if self.platform.supports_backend(b) => Ok(()),
-			_ => Err(find(&resolved.key)?.invalid("backend not available on this platform")),
 		}
 	}
 
@@ -1218,133 +1101,28 @@ impl SettingsStore {
 		game: Option<&GameId>,
 	) -> Result<ResolvedValue, CoreError> {
 		// Refuses a global-only key with a game before anything is read.
-		self.target_path(def, game)?;
-		let mut outcomes = self.store_many(vec![(def, value)], game)?;
-		if let Some(Err(e)) = outcomes.pop() {
-			return Err(e);
-		}
-		self.get(def.name, game)
-	}
-
-	/// Validates and stores several `(key, value)` pairs of a game's `settings.toml` in one
-	/// locked read-modify-write, for the in-game menu (EPIC-021). The keys come from a process
-	/// that is not trusted, so a key is only ever looked up in the registry: an unknown one is
-	/// `RF-CFG-001` in its slot, a global-only one or one outside [`MENU_KEYS`] `RF-CFG-004`, a value of the wrong type or
-	/// outside the range, or one that breaks a cross-key rule, `RF-CFG-002`. A rejected pair
-	/// writes nothing and does not stop the others. The outer error means nothing was written:
-	/// the game is unknown, the lock timed out (`RF-LIB-006`) or a file could not be read or
-	/// written.
-	pub(crate) fn set_game_values(
-		&self,
-		items: Vec<(String, Value)>,
-		game: &GameId,
-	) -> Result<Vec<KeyOutcome>, CoreError> {
-		let mut slots: Vec<(String, Option<CoreError>)> = Vec::with_capacity(items.len());
-		let mut valid: Vec<(&KeyDef, Value)> = Vec::new();
-		let mut valid_at: Vec<usize> = Vec::new();
-		for (key, value) in items {
-			let checked = find(&key).and_then(|def| {
-				if def.per_game && is_menu_key(def.name) {
-					def.validate(&value, Some(self.platform)).map(|v| (def, v))
-				} else {
-					Err(CoreError::config(
-						ErrorCode::CFG_USAGE,
-						"this key cannot be changed from the in-game menu",
-					)
-					.with_detail(format!("key {}", def.name)))
-				}
-			});
-			match checked {
-				Ok((def, v)) => {
-					valid_at.push(slots.len());
-					valid.push((def, v));
-					slots.push((key, None));
-				}
-				Err(e) => slots.push((key, Some(e))),
-			}
-		}
-		let outcomes = self.store_many(valid, Some(game))?;
-		for (index, outcome) in valid_at.into_iter().zip(outcomes) {
-			if let (Some(slot), Err(e)) = (slots.get_mut(index), outcome) {
-				slot.1 = Some(e);
-			}
-		}
-		Ok(slots
-			.into_iter()
-			.map(|(key, error)| (key, error.map_or(Ok(()), Err)))
-			.collect())
-	}
-
-	/// Stores several already validated values in one locked read-modify-write. Each value is
-	/// checked against the cross-key rules as if the accepted ones were stored. One that fails
-	/// is tried again after the others, because a later value can make it valid; what still
-	/// fails is reported in its own slot of the result and not written. The outer error is a
-	/// failure of the lock, a read or the write: nothing was stored then.
-	pub(crate) fn store_many(
-		&self,
-		items: Vec<(&KeyDef, Value)>,
-		game: Option<&GameId>,
-	) -> Result<Vec<Result<(), CoreError>>, CoreError> {
-		let path = match game {
-			Some(g) => {
-				self.require_game(g)?;
-				self.layout.settings_path(g)
-			}
-			None => self.layout.config_path(),
-		};
-		let _guard = self.locks.acquire(&LockName::Settings)?;
-		let mut values = self.read_file(game)?;
-		let global = if game.is_some() {
-			self.read_file(None)?
-		} else {
-			Values::new()
-		};
-		let mut outcomes: Vec<Result<(), CoreError>> = items.iter().map(|_| Ok(())).collect();
-		let mut changed = false;
-		let mut waiting = Vec::with_capacity(items.len());
-		for (slot, (def, value)) in items.into_iter().enumerate() {
-			if game.is_some() && !def.per_game {
-				outcomes[slot] = Err(CoreError::config(
-					ErrorCode::CFG_USAGE,
-					"this key has no per-game value",
-				)
-				.with_detail(format!("key {}", def.name)));
+		let path = self.target_path(def, game)?;
+		{
+			let _guard = self.locks.acquire(&LockName::Settings)?;
+			let mut values = self.read_file(game)?;
+			let global = if game.is_some() {
+				self.read_file(None)?
 			} else {
-				waiting.push((slot, def, value));
-			}
-		}
-		// Every round but the last accepts at least one value, so there are at most as many
-		// rounds as values.
-		loop {
-			let before = waiting.len();
-			let mut refused = Vec::new();
-			for (slot, def, value) in waiting {
-				let effective = |key: &str| {
-					values
-						.get(key)
-						.or_else(|| global.get(key))
-						.cloned()
-						.or_else(|| find(key).ok().map(KeyDef::default_value))
-						.unwrap_or(Value::Null)
-				};
-				if let Err(why) = cross_check(def.name, &value, &effective) {
-					outcomes[slot] = Err(def.invalid(why));
-					refused.push((slot, def, value));
-					continue;
-				}
-				values.insert(def.name.to_owned(), value);
-				changed = true;
-				outcomes[slot] = Ok(());
-			}
-			if refused.is_empty() || refused.len() == before {
-				break;
-			}
-			waiting = refused;
-		}
-		if changed {
+				Values::new()
+			};
+			let effective = |key: &str| {
+				values
+					.get(key)
+					.or_else(|| global.get(key))
+					.cloned()
+					.or_else(|| find(key).ok().map(KeyDef::default_value))
+					.unwrap_or(Value::Null)
+			};
+			cross_check(def.name, &value, &effective).map_err(|why| def.invalid(why))?;
+			values.insert(def.name.to_owned(), value);
 			write_atomic(&path, render(&values)?.as_bytes())?;
 		}
-		Ok(outcomes)
+		self.get(def.name, game)
 	}
 }
 
@@ -1369,10 +1147,6 @@ mod registry {
 			[
 				"paths.library_dirs",
 				"paths.output_dir",
-				"engine.kind",
-				"engine.commit",
-				"engine.jobs",
-				"network.allow_toolchain_download",
 				"network.allow_patch_lookup",
 				"run.backend",
 				"run.scale",
@@ -1426,22 +1200,7 @@ mod registry {
 	}
 
 	#[test]
-	fn only_the_new_menu_keys_are_not_applied() {
-		for k in registry() {
-			// The three `run.*` keys are in the menu too, and the engine takes each of them.
-			let expected = !is_menu_key(k.name)
-				|| matches!(k.name, "run.scale" | "run.backend" | "run.fullscreen");
-			assert_eq!(k.applied, expected, "{}", k.name);
-		}
-	}
-
-	#[test]
 	fn types_ranges_and_choices() {
-		let jobs = info("engine.jobs");
-		assert_eq!(
-			(jobs.value_type, jobs.minimum, jobs.maximum),
-			("int", Some(0), Some(256))
-		);
 		let scale = info("run.scale");
 		assert_eq!((scale.minimum, scale.maximum), (Some(1), Some(8)));
 		let backend = info("run.backend");
@@ -1449,9 +1208,7 @@ mod registry {
 		assert_eq!(backend.choices, ["dx12", "vulkan", "metal", "auto"]);
 		assert_eq!((backend.minimum, backend.maximum), (None, None));
 		assert_eq!(info("paths.library_dirs").value_type, "path-list");
-		assert_eq!(info("engine.commit").value_type, "commit");
 		assert_eq!(info("ui.language").value_type, "language");
-		assert_eq!(info("engine.kind").value_type, "text");
 		assert_eq!(info("run.fullscreen").value_type, "bool");
 		assert_eq!(info("run.scale").choices, [] as [&str; 0]);
 	}
@@ -1470,15 +1227,12 @@ mod registry {
 
 	#[test]
 	fn defaults_and_scope() {
-		assert_eq!(info("engine.commit").default, json!(PINNED_ENGINE_COMMIT));
 		assert_eq!(info("paths.library_dirs").default, json!([]));
-		assert_eq!(info("engine.jobs").default, json!(0));
 		assert_eq!(info("ui.language").default, json!("en"));
 		let patch = info("network.allow_patch_lookup");
 		assert_eq!(patch.default, json!(false));
 		assert!(patch.per_game);
 		assert!(info("run.scale").per_game);
-		assert!(!info("engine.jobs").per_game);
 		assert!(!info("ui.theme").per_game);
 	}
 }
@@ -1586,21 +1340,6 @@ mod tests {
 				json!([b]),
 			),
 			(
-				"engine.commit",
-				"0123456789abcdef0123456789abcdef01234567".into(),
-				"fedcba9876543210fedcba9876543210fedcba98".into(),
-				json!("0123456789abcdef0123456789abcdef01234567"),
-				json!("fedcba9876543210fedcba9876543210fedcba98"),
-			),
-			("engine.jobs", "4".into(), "8".into(), json!(4), json!(8)),
-			(
-				"network.allow_toolchain_download",
-				"false".into(),
-				"true".into(),
-				json!(false),
-				json!(true),
-			),
-			(
 				"run.backend",
 				"vulkan".into(),
 				"auto".into(),
@@ -1650,13 +1389,10 @@ mod tests {
 	fn defaults_follow_the_registry() {
 		let rig = rig();
 		let all = store(&rig).list(None).expect("list");
-		assert_eq!(all.len(), 43);
+		assert_eq!(all.len(), 39);
 		assert!(all.iter().all(|r| r.source == Source::Default));
 		let by_key = |k: &str| all.iter().find(|r| r.key == k).expect("key").value.clone();
 		assert_eq!(by_key("paths.library_dirs"), json!([]));
-		assert_eq!(by_key("engine.kind"), json!("native-recomp"));
-		assert_eq!(by_key("engine.jobs"), json!(0));
-		assert_eq!(by_key("network.allow_toolchain_download"), json!(true));
 		assert_eq!(by_key(PATCH_LOOKUP), json!(false));
 		assert_eq!(by_key("run.backend"), json!("auto"));
 		assert_eq!(by_key("run.scale"), json!(1));
@@ -1699,7 +1435,7 @@ mod tests {
 				.list(None)
 				.expect("list")
 				.iter()
-				.all(|r| !r.not_applied || is_menu_key(&r.key))
+				.all(|r| !r.not_applied || !r.key.starts_with("saves."))
 		);
 	}
 
@@ -1792,9 +1528,6 @@ mod tests {
 		let rig = rig();
 		let g = with_game(&rig);
 		let plain = store(&rig);
-		plain
-			.set("network.allow_toolchain_download", "true", None)
-			.expect("set");
 		plain.set(PATCH_LOOKUP, "true", None).expect("set");
 		plain.set(PATCH_LOOKUP, "true", Some(&g)).expect("set");
 
@@ -1806,10 +1539,8 @@ mod tests {
 		] {
 			let s = SettingsStore::with_env(&rig.layout, flag, env).expect("store");
 			assert!(s.is_offline());
-			for key in ["network.allow_toolchain_download", PATCH_LOOKUP] {
-				let r = s.get(key, Some(&g)).expect("get");
-				assert_eq!((r.value, r.source), (json!(false), expected), "{key}");
-			}
+			let r = s.get(PATCH_LOOKUP, Some(&g)).expect("get");
+			assert_eq!((r.value, r.source), (json!(false), expected));
 			// Other keys are not touched.
 			assert_eq!(
 				s.get("ui.theme", None).expect("get").source,
@@ -1819,12 +1550,7 @@ mod tests {
 		for env in [None, Some(""), Some("0"), Some("false")] {
 			let s = SettingsStore::with_env(&rig.layout, false, env).expect("store");
 			assert!(!s.is_offline());
-			assert_eq!(
-				s.get("network.allow_toolchain_download", None)
-					.expect("get")
-					.value,
-				json!(true)
-			);
+			assert_eq!(s.get(PATCH_LOOKUP, None).expect("get").value, json!(true));
 		}
 		let err = SettingsStore::with_env(&rig.layout, false, Some("maybe")).expect_err("bad env");
 		assert_eq!(code(&err), Some("RF-CFG-002"));
@@ -1854,9 +1580,6 @@ mod tests {
 		let rig = rig();
 		let s = store(&rig);
 		let cases = [
-			("engine.jobs", "-1"),
-			("engine.jobs", "257"),
-			("engine.jobs", "many"),
 			("run.scale", "0"),
 			("run.scale", "9"),
 			("run.fullscreen", "yes"),
@@ -1864,8 +1587,6 @@ mod tests {
 			("ui.theme", "blue"),
 			("ui.language", "not a tag"),
 			("ui.language", "e"),
-			("engine.kind", "other"),
-			("engine.commit", "abc"),
 			("paths.library_dirs", "relative/dir"),
 			("paths.library_dirs", "[1, 2]"),
 			("paths.library_dirs", "[unclosed"),
@@ -1876,12 +1597,7 @@ mod tests {
 		}
 		assert!(!rig.layout.config_path().exists(), "nothing was written");
 		// Boundaries are accepted.
-		for (key, raw) in [
-			("engine.jobs", "0"),
-			("engine.jobs", "256"),
-			("run.scale", "1"),
-			("run.scale", "8"),
-		] {
+		for (key, raw) in [("run.scale", "1"), ("run.scale", "8")] {
 			s.set(key, raw, None).expect(raw);
 		}
 	}
@@ -1928,12 +1644,12 @@ mod tests {
 	#[test]
 	fn wrongly_typed_file_values_are_cfg_002() {
 		let rig = rig();
-		fs::write(rig.layout.config_path(), "[engine]\njobs = \"four\"\n").expect("write");
-		let err = store(&rig).get("engine.jobs", None).expect_err("type");
+		fs::write(rig.layout.config_path(), "[run]\nscale = \"four\"\n").expect("write");
+		let err = store(&rig).get("run.scale", None).expect_err("type");
 		assert_eq!(code(&err), Some("RF-CFG-002"));
-		fs::write(rig.layout.config_path(), "[engine]\njobs = 1.5\n").expect("write");
+		fs::write(rig.layout.config_path(), "[run]\nscale = 1.5\n").expect("write");
 		assert_eq!(
-			code(&store(&rig).get("engine.jobs", None).expect_err("float")),
+			code(&store(&rig).get("run.scale", None).expect_err("float")),
 			Some("RF-CFG-002")
 		);
 	}
@@ -1943,7 +1659,7 @@ mod tests {
 		let rig = rig();
 		let s = store(&rig);
 		s.set("ui.theme", "dark", None).expect("set");
-		s.set("engine.jobs", "3", None).expect("set");
+		s.set("run.scale", "3", None).expect("set");
 		s.set(
 			"paths.library_dirs",
 			&format!("[{:?}, {:?}]", abs("a"), abs("b")),
@@ -1961,16 +1677,12 @@ mod tests {
 			fresh.get("ui.theme", None).expect("get").value,
 			json!("dark")
 		);
-		assert_eq!(fresh.get("engine.jobs", None).expect("get").value, json!(3));
+		assert_eq!(fresh.get("run.scale", None).expect("get").value, json!(3));
 		assert_eq!(
 			fresh.get("paths.library_dirs", None).expect("get").value,
 			json!([abs("a"), abs("b")])
 		);
 		assert!(rig.layout.config_path().with_extension("toml.bak").exists());
-		assert_eq!(
-			fresh.get("engine.commit", None).expect("get").value,
-			json!(PINNED_ENGINE_COMMIT)
-		);
 	}
 
 	#[test]
@@ -1994,7 +1706,30 @@ mod tests {
 	}
 
 	#[test]
-	fn not_applied_marks_only_the_29_new_menu_keys() {
+	fn retired_engine_keys_are_ignored_on_load_and_dropped_by_the_next_change() {
+		let rig = rig();
+		let g = with_game(&rig);
+		let old = "[engine]\nkind = \"native-recomp\"\ncommit = \"x\"\njobs = \"four\"\n\
+		           [network]\nallow_toolchain_download = false\n[ui]\ntheme = \"dark\"\n";
+		fs::write(rig.layout.config_path(), old).expect("write");
+		fs::write(rig.layout.settings_path(&g), "[engine]\njobs = 2\n").expect("write");
+		let s = store(&rig);
+		assert_eq!(s.get("ui.theme", None).expect("get").value, json!("dark"));
+		assert!(s.list(Some(&g)).is_ok());
+		for key in RETIRED_KEYS {
+			let err = s.get(key, None).expect_err(key);
+			assert_eq!(code(&err), Some("RF-CFG-001"));
+		}
+		s.set("ui.theme", "light", None).expect("set");
+		let text = fs::read_to_string(rig.layout.config_path()).expect("file");
+		assert!(
+			!text.contains("engine") && !text.contains("toolchain"),
+			"{text}"
+		);
+	}
+
+	#[test]
+	fn not_applied_marks_the_menu_keys_and_the_backend() {
 		let rig = rig();
 		let marked: Vec<String> = store(&rig)
 			.list(None)
@@ -2003,9 +1738,13 @@ mod tests {
 			.filter(|r| r.not_applied)
 			.map(|r| r.key)
 			.collect();
-		assert_eq!(marked.len(), 29);
-		assert!(marked.iter().all(|k| is_menu_key(k)));
-		assert!(marked.iter().all(|k| !k.starts_with("run.")));
+		assert_eq!(marked.len(), 30);
+		assert!(marked.iter().all(|k| {
+			["overlay.", "video.", "audio."]
+				.iter()
+				.any(|area| k.starts_with(area))
+				|| k == "run.backend"
+		}));
 	}
 
 	#[test]

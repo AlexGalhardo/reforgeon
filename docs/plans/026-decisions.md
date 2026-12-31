@@ -2,6 +2,8 @@
 
 The direction is already decided: the engine becomes native project code, the project moves to GPL-3.0, and parts of PCSX2 may be ported. These questions are still open. This is not legal advice.
 
+**Note of 2026-12-22:** this file records the state before [ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md), which sets the licence (`AGPL-3.0-or-later`), ends the external engine and allows no copying of PCSX2 code. The questions below about those points are closed.
+
 **Only decisions 1 to 3 block Delivery 1.** Delivery 1 adds no PCSX2 code and does not change the project's licence. Today's engine and EPIC-025 keep working. The other decisions can wait until their step.
 
 ## Answers of 2026-11-28
@@ -35,7 +37,7 @@ Some checks must pass whichever option you choose. Before any engine code is imp
 | Id | Question | Needed before | Recommendation |
 | --- | --- | --- | --- |
 | 4 | After Delivery 1, may engine snapshots be published as pre-releases in the main repository? They would never be marked as the latest release, because the launcher uses that one for updates. | Delivery 2 (shipping the engine from this repository) | **Yes**, after the notices and release checks pass. Older versions continue to use the fork's file. |
-| 5 | Which GPL version should project code use? **GPL-3.0-or-later** also lets people use our code under a later GPL version. **GPL-3.0-only** keeps our code on version 3. The app must stay on version 3 while it uses Slint's GPL option. | Licence switch | **GPL-3.0-or-later** for project code, and **GPL-3.0-only** for the app. This also fits most of the PCSX2 file headers we checked. A few files have different terms. |
+| 5 | Which GPL version should project code use? **GPL-3.0-or-later** also lets people use our code under a later GPL version. **GPL-3.0-only** keeps our code on version 3. The app must stay on version 3 while it uses the GPL option of its toolkit. | Licence switch | **GPL-3.0-or-later** for project code, and **GPL-3.0-only** for the app. This also fits most of the PCSX2 file headers we checked. A few files have different terms. |
 | 6 | Should every project crate move to the GPL, including `extensions/gh3`, or should crates without GPL code stay permissive? | Licence switch | **Move them all.** The rule is simpler, but other projects will have to follow the GPL to reuse new versions. Older versions keep their licences. |
 | 7 | When should the licence change, and will you pay for legal advice first? If not, would you record which legal risks you accept? | Licence switch | **Get advice and answer the B questions first**, then set a date. Accepting a risk never clears material that is unlicensed or known to be incompatible. |
 | 8 | May agents read selected PCSX2 code in order to port it, and may the first pilot start? | First PCSX2 port | **Decide after the switch and after each file's terms have been checked.** Answer the P questions first. Approve one small pilot, limited to named files at a fixed version, with a clear test and a possible no-go. Do not expect PCSX2's compatibility. |

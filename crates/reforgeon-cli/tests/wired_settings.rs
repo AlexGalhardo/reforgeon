@@ -9,9 +9,6 @@ use serde_json::{Value, json};
 
 #[path = "support/elf.rs"]
 mod elf;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared helpers; each test file uses some")]
-mod fake_engine;
 #[path = "support/harness.rs"]
 #[allow(dead_code, reason = "shared helpers; each test file uses some")]
 mod harness;
@@ -43,7 +40,7 @@ fn shape(data: &Value) {
 }
 
 fn rig_with_game() -> Rig {
-	let rig = Rig::new(false, false);
+	let rig = Rig::new(false);
 	let image = rig.game_image();
 	let add = rig.cli(&["library", "add", &image]);
 	assert_eq!(add.code, 0, "{}", add.stderr);
@@ -82,7 +79,7 @@ fn the_source_goes_default_global_game_and_back() {
 	let listed = rig.cli(&["--json", "config", "list", "--game", GAME]);
 	assert_eq!(listed.code, 0);
 	let rows = listed.last()["data"].as_array().expect("array").clone();
-	assert_eq!(rows.len(), 43);
+	assert_eq!(rows.len(), 39);
 	rows.iter().for_each(shape);
 	let scale = rows.iter().find(|r| r["key"] == "run.scale").expect("row");
 	assert_eq!(scale["source"], "game");
@@ -151,12 +148,12 @@ fn an_unknown_game_is_a_library_error_for_every_game_command() {
 #[test]
 fn an_invalid_value_exits_2_and_leaves_the_file_unchanged() {
 	let rig = rig_with_game();
-	entry(&rig.cli(&["--json", "config", "set", "engine.jobs", "4"]));
+	entry(&rig.cli(&["--json", "config", "set", "audio.latency_ms", "4"]));
 	let before = config_file(&rig);
 	assert!(before.is_some());
 	for args in [
 		&["--json", "config", "set", "run.scale", "99"][..],
-		&["--json", "config", "set", "engine.jobs", "-1"],
+		&["--json", "config", "set", "audio.latency_ms", "-1"],
 		&["--json", "config", "set", "ui.theme", "sepia"],
 	] {
 		let run = rig.cli(args);

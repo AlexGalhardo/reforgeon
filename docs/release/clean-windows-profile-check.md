@@ -1,5 +1,7 @@
 # Clean Windows profile check
 
+> **Note of 2026-12-22: do not use this check as it is.** It describes the previous launcher and the external engine, which was removed ([ADR-0021](../adrs/0021-agpl-licence-and-own-rust-engine.md)). There is no Engine screen and no `reforgeon engine prepare`: a build copies the prebuilt player and needs no download ([ADR-0022](../adrs/0022-prebuilt-player-no-compiler.md)). Parts C.2 and C.3 no longer apply, and the steps after them name screens that changed. The check has to be rewritten before `TASK-584` can be done.
+
 ## Summary
 
 - A manual check for EPIC-029 `TASK-584` (it feeds `TASK-585`): a fresh Windows profile, the release archive, no settings, and no terminal. The goal is to reach a built game with the launcher alone.
@@ -9,6 +11,8 @@
 - Do not write a game's name, serial, hash, file name or disc text, and no path that holds your own name. Write what you saw and numbers.
 - It does not say that any game works, is playable or is supported. The play itself is the [play-session checklist](../testing/play-session-checklist.md). A level shown by the launcher comes from the program's own evidence files, and levels C5 and C6 need a person who has played. A screenshot or your own words are not that attestation.
 - Read part A before you start any program.
+
+**Note of 2026-12-22:** this file was written against the launcher as it was before its rebuild in GPUI Kit (`v0.8.0`, [ADR-0020](../adrs/0020-launcher-ui-in-gpui-kit.md)). The screen names, buttons and missing items below were not re-checked against the current launcher, whose left list is Forge, Library, Jobs, Shortcuts and Settings.
 
 ## Part A. Before you start anything
 
@@ -30,10 +34,10 @@ What is not available yet. Checked against the code at commit `452f148`; the scr
 
 | Missing | Task | Effect on this check |
 | --- | --- | --- |
-| A button to prepare the engine, and the consent dialog before the download. The Engine screen says "there is no Prepare button yet" (`crates/reforgeon-app/ui/screens/engine.slint`) | `TASK-483` of EPIC-025 | Step 3.1 fails (F) and step 3.2 needs the command line. **The check cannot pass today.** Write "needed a terminal" |
+| A button to prepare the engine, and the consent dialog before the download. The Engine screen says "there is no Prepare button yet" | `TASK-483` of EPIC-025 | Step 3.1 fails (F) and step 3.2 needs the command line. **The check cannot pass today.** Write "needed a terminal" |
 | The Home screen with one Build button, and the file chooser and drop of a disc image | `TASK-482`, `TASK-485`, `TASK-487` of EPIC-025 | Step 4.1 uses the Library and a typed path |
 
-Other facts checked in the code: the engine default needs no setting (`crates/reforgeon-core/tests/engine_default.rs`, `TASK-471`), and the game page has a **Build** button (it reads **Build again** after a build) and a **Play** button (`crates/reforgeon-app/ui/screens/detail.slint`). In this file, "launcher Settings" is the **Settings** entry in the left list of the launcher (Library, Jobs, Engine, Settings), and "Windows Settings" is the Windows program.
+Other facts checked in the code: the engine default needs no setting (`crates/reforgeon-core/tests/engine_default.rs`, `TASK-471`), and the game page has a **Build** button (it reads **Build again** after a build) and a **Play** button. In this file, "launcher Settings" is the **Settings** entry in the left list of the launcher (Library, Jobs, Engine, Settings), and "Windows Settings" is the Windows program.
 
 ## Part C. Check
 

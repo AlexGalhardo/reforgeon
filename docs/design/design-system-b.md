@@ -7,7 +7,7 @@ Status: proposal for the GUI design gate. Nothing here is implemented. Token val
 - A clean desktop library in the manner of a modern productivity app: neutral greys, one blue accent, Inter throughout, 8 px radii and light shadows. It ships light, dark and high-contrast modes from the same variable collection, and it is navigable by keyboard and gamepad with the same focus model.
 - Voice: Quiet and dense. The covers (the user's own images or placeholders) provide the colour; the chrome stays out of the way. Motion is short and ease-out only.
 - Colour modes: light, dark, high-contrast (`ui.theme`).
-- Fonts: display Inter, body Inter, mono Liberation Mono (all SIL OFL, bundled with FigCraft; Slint embeds them with `import` of font files).
+- Fonts: display Inter, body Inter, mono Liberation Mono (all SIL OFL, bundled with FigCraft).
 - Every text pair below meets WCAG 2.x AA (4.5:1); focus rings and control outlines meet 3:1. Disabled labels are below 4.5:1 on purpose (WCAG 1.4.3 exempts inactive controls) and are never the only cue.
 - FigCraft: `development/launcher-ui/ds-b/ds-b.figcraft` (variables, styles, components) with its PNG exports in the same folder (local only, git-ignored).
 
@@ -152,7 +152,7 @@ Reduced motion (OS setting, or the planned `ui.reduce_motion`): the FigCraft `mo
 
 ## Components
 
-Names are the Slint component names to use. Each is a FigCraft component set whose variant properties map to Slint `in` properties (for example `Button { variant: primary; state: focus; }` becomes `variant` and the focus state comes from `has-focus`).
+Names are the component names to use. Each is a FigCraft component set whose variant properties are the parameters of the component (for example `variant: primary`); the focus state comes from the focus of the component, not from a parameter.
 
 | Component | Variants | Overridable parts |
 | --- | --- | --- |
@@ -181,7 +181,7 @@ Names are the Slint component names to use. Each is a FigCraft component set who
 | Disclosure | State (Default, Hover, Focus) × Shown (No, Yes) | `Chevron`, `Label` |
 | StepRow | State (Done, Running, Waiting, Failed) | `Marker`, `Name`, `Time` |
 
-The Dialog is one component with its content as children in Slint: the download consent, the stop confirmation and the key-file prompt of `launcher-reforgeon.md` are dialogs with other content. The compatibility-level badge (CBadge) is kept, but only behind "Details".
+The Dialog is one component with its content as children: the download consent, the stop confirmation and the key-file prompt of `launcher-reforgeon.md` are dialogs with other content. The compatibility-level badge (CBadge) is kept, but only behind "Details".
 
 ## Contrast
 
@@ -246,7 +246,7 @@ Version 2 serves the simple flow of `launcher-reforgeon.md`. It adds tokens and 
 | Components | Eight are added and two are changed: see Components above and `launcher-reforgeon.md`. |
 | Contrast | The report covers the surfaces the flow adds (sunken, raised, selected, hover) and the status colours on the page background. |
 
-The added tokens live in `tokens/b/typography.v2.json` and `tokens/b/dimension.v2.json`, not in the version 1 files, so the Slint token test keeps passing until delivery 2 merges them and regenerates the Slint tokens.
+The added tokens live in `tokens/b/typography.v2.json` and `tokens/b/dimension.v2.json`, not in the version 1 files, so the token test of that delivery keeps passing until delivery 2 merges them.
 
 ### Added typography
 
@@ -280,6 +280,6 @@ The added tokens live in `tokens/b/typography.v2.json` and `tokens/b/dimension.v
 
 ## Not verified
 
-- Rendering in Slint (font hinting, shadow-based focus rings, gradient covers): FigCraft renders only.
+- Rendering in the launcher (font hinting, shadow-based focus rings, gradient covers): FigCraft renders only.
 - Contrast of text over user-supplied cover images: the title is always printed below or beside the cover, never on it.
 - Colour-vision simulation of the compatibility palette; the glyph and text cues are the safeguard.

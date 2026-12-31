@@ -104,7 +104,7 @@ Why not plain Astro components for everything: the reused Stuarty header, sideba
 
 ### 6.2 Reuse from Stuarty (same owner, MIT)
 
-Source: `stuarty/site` (Astro 7.4.7), repository `AlexGalhardo/stuarty`, licence MIT (`LICENSE.md`, "Copyright (c) 2026 Alex Galhardo"). REFORGEON is owned by the same person and its application is GPL-3.0 while the crates are `MIT OR Apache-2.0`; the site is not part of either artifact and the copied files are MIT, so they are kept with a header comment `Adapted from stuarty/site (MIT, same author)`. Nothing in `site/` depends on the Stuarty repository at build or run time.
+Source: `stuarty/site` (Astro 7.4.7), repository `AlexGalhardo/stuarty`, licence MIT (`LICENSE.md`, "Copyright (c) 2026 Alex Galhardo"). REFORGEON is owned by the same person and is licensed `AGPL-3.0-or-later` (ADR-0021; at the date of this plan the application was GPL-3.0 and the crates `MIT OR Apache-2.0`); the site is not part of either artifact and the copied files are MIT, so they are kept with a header comment `Adapted from stuarty/site (MIT, same author)`. Nothing in `site/` depends on the Stuarty repository at build or run time.
 
 | Stuarty file | Here | Change |
 | --- | --- | --- |

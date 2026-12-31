@@ -1,6 +1,0 @@
-# Fixture: data lines copied verbatim from scripts/fetch_dxc.sh of the engine fork, commit 955a125621343c5dfbb08d3e9724fea4d6bfb299.
-# The fork is MIT licensed: Copyright (c) 2026 Samir Nuri, Copyright (c) 2026 exoteric33.
-version=${1:-v1.9.2609}
-file=${2:-dxc_2026_09_29.zip}
-sha256=${3:-ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1}
-fetch_download dxc "$target" dxc.zip "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$version/$file" "$sha256" || exit 1

@@ -1,7 +1,0 @@
-$ reforgeon --json engine verify
-exit: 0
---- stdout ---
-{"args":{},"event":"job.started","game_id":null,"job_id":"<JOB>","kind":"engine-prepare","schema_version":1,"ts":"<TS>"}
-{"actual_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifact":"fork","count":1,"event":"engine.verify.result","expected_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","game_id":null,"index":1,"job_id":"<JOB>","ok":true,"schema_version":1,"ts":"<TS>"}
-{"duration_ms":<MS>,"event":"job.finished","game_id":null,"job_id":"<JOB>","result":{"mismatches":[],"ok":true},"schema_version":1,"state":"succeeded","ts":"<TS>"}
---- stderr ---

@@ -3,7 +3,7 @@
 //! Locks are `File::try_lock` handles polled until a timeout. The operating system drops a
 //! lock when its holder dies, so a killed process never leaves one behind.
 //!
-//! Lock order (D-11): `settings` or `library`, then `game`, then `engine`. A thread that
+//! Lock order (D-11): `settings` or `library`, then `game`. A thread that
 //! asks for a lock of a lower or equal rank than one it already holds gets `RF-LIB-006`
 //! instead of a possible deadlock. The check runs in every build, not only in debug builds.
 
@@ -30,7 +30,6 @@ pub enum LockName {
 	Settings,
 	Library,
 	Game(GameId),
-	Engine,
 }
 
 impl LockName {
@@ -40,7 +39,6 @@ impl LockName {
 		match self {
 			Self::Settings | Self::Library => 0,
 			Self::Game(_) => 1,
-			Self::Engine => 2,
 		}
 	}
 
@@ -51,7 +49,6 @@ impl LockName {
 			Self::Settings => "settings.lock".to_owned(),
 			Self::Library => "library.lock".to_owned(),
 			Self::Game(id) => format!("game-{id}.lock"),
-			Self::Engine => "engine.lock".to_owned(),
 		}
 	}
 
@@ -60,7 +57,6 @@ impl LockName {
 			Self::Settings => "settings",
 			Self::Library => "library",
 			Self::Game(_) => "game",
-			Self::Engine => "engine",
 		}
 	}
 }
@@ -215,8 +211,8 @@ mod tests {
 	#[test]
 	fn different_locks_do_not_exclude_each_other() {
 		let (_dir, m) = manager();
-		let _g = m.acquire(&game()).expect("game");
-		assert!(m.acquire(&LockName::Engine).is_ok());
+		let _l = m.acquire(&LockName::Library).expect("library");
+		assert!(m.acquire(&game()).is_ok());
 	}
 
 	#[test]
@@ -224,16 +220,6 @@ mod tests {
 		let (_dir, m) = manager();
 		let _a = m.acquire(&LockName::Settings).expect("settings");
 		let _b = m.acquire(&game()).expect("game");
-		let _c = m.acquire(&LockName::Engine).expect("engine");
-	}
-
-	#[test]
-	fn engine_before_game_is_an_ordering_error() {
-		let (_dir, m) = manager();
-		let _e = m.acquire(&LockName::Engine).expect("engine");
-		let err = m.acquire(&game()).expect_err("out of order");
-		assert_eq!(err.code(), Some("RF-LIB-006"));
-		assert!(err.detail().is_some_and(|d| d.contains("order")));
 	}
 
 	#[test]
@@ -250,7 +236,7 @@ mod tests {
 	#[test]
 	fn dropping_a_guard_restores_the_order_state() {
 		let (_dir, m) = manager();
-		drop(m.acquire(&LockName::Engine).expect("engine"));
+		drop(m.acquire(&game()).expect("game"));
 		assert!(m.acquire(&game()).is_ok());
 	}
 

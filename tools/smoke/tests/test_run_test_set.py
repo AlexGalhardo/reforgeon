@@ -1,7 +1,7 @@
 """Tests of tools/smoke/run_test_set.py with a fake `reforgeon` program (fake_reforgeon.py).
 
 Everything here is synthetic: no disc image exists, no real data directory is touched, and the
-fake prints JSON built from the structure of the real program at 155c839 (see the fake's header).
+fake prints JSON built from the structure of the real program (see the fake's header).
 """
 
 import contextlib
@@ -133,7 +133,6 @@ class Success(Harness):
 		self.assertEqual(record["level"], "C3")
 		self.assertEqual(record["first_failing_level"], "C4")
 		self.assertIsNone(record["first_failing_stage"])
-		self.assertEqual(record["engine_commit"], "a1b2c3d4e5f6")
 		self.assertEqual(record["reforgeon_version"], "0.7.0")
 		self.assertTrue(record["completed"])
 		self.assertEqual(record["run"]["ended_by"], "exited")
@@ -150,11 +149,10 @@ class Success(Harness):
 		for argv in commands[1:]:
 			self.assertEqual(argv[:4], ["--json", "--offline", "--data-dir", str(self.data)], argv)
 		tails = [argv[4:] for argv in commands[1:]]
-		self.assertEqual(tails[0], ["engine", "status"])
-		self.assertEqual(tails[1][0], "identify")
-		self.assertEqual(tails[2][:2], ["library", "add"])
-		self.assertEqual([t[0] for t in tails[3:]], ["build", "run", "report"])
-		self.assertEqual(tails[3], ["build", "SLUS-21672"])
+		self.assertEqual(tails[0][0], "identify")
+		self.assertEqual(tails[1][:2], ["library", "add"])
+		self.assertEqual([t[0] for t in tails[2:]], ["build", "run", "report"])
+		self.assertEqual(tails[2], ["build", "SLUS-21672"])
 		self.assert_clean(out, err, json.dumps(record))
 
 	def test_two_titles_make_two_records_and_the_screen_has_no_path(self):
@@ -182,7 +180,7 @@ class Failures(Harness):
 			with self.subTest(stage=stage):
 				if self.out.exists():
 					self.out = self.root / ("MARKER_OUT_" + stage)
-				self.scenario({key: {"mode": "fail", "code": "RF-ENGINE-004", "exit": 21, "stage": "translate"}})
+				self.scenario({key: {"mode": "fail", "code": "RF-ENGINE-004", "exit": 21, "stage": "check"}})
 				self.log.unlink(missing_ok=True)
 				code, out, err = self.run_script(images=self.images[:1])
 				self.assertEqual(code, 0, err)
@@ -194,7 +192,7 @@ class Failures(Harness):
 				for name in skipped:
 					self.assertEqual(self.step(first, name)["outcome"], "skipped", (stage, name))
 				if stage == "build":
-					self.assertEqual(first["build_stage"], "translate")
+					self.assertEqual(first["build_stage"], "check")
 					self.assertIsNone(first["level"], "the report of an older build is not asked for")
 					self.assertNotIn("report", [c[4] for c in self.calls() if len(c) > 4], "no report after a failed build")
 				self.assert_clean(out, err, json.dumps(first))
@@ -277,7 +275,6 @@ class Hostile(Harness):
 			"build_id": HOSTILE, "paths": {"json": HOSTILE}, "failed_stage": HOSTILE, "outcome": HOSTILE}
 		self.scenario({
 			"version": {"text": "reforgeon " + HOSTILE},
-			"engine-status": {"fields": {"engine": {"commit": HOSTILE + "a" * 40, "kind": HOSTILE}}},
 			"identify": {"fields": {"game_id": HOSTILE, "volume_id": HOSTILE}},
 			"library-add": {"fields": {"entry": {"game_id": HOSTILE}}},
 			"build": {"fields": hostile_result},
@@ -285,7 +282,7 @@ class Hostile(Harness):
 			"report": {"fields": hostile_result},
 		})
 		code, out, err = self.run_script(images=self.images[:1])
-		self.assertEqual(code, 3 if not self.records() else 0, err)
+		self.assertEqual(code, 0, err)
 		for record in self.records():
 			self.assertIsNone(record["game_id"])
 			self.assertIsNone(record["level"])
@@ -305,7 +302,7 @@ class Hostile(Harness):
 
 	def test_the_whole_output_has_no_forbidden_content_with_valid_and_hostile_fields_mixed(self):
 		self.scenario({
-			"build": [{"mode": "fail", "code": "RF-ENGINE-004", "message": HOSTILE, "stage": "translate", "exit": 21}, {}],
+			"build": [{"mode": "fail", "code": "RF-ENGINE-004", "message": HOSTILE, "stage": "check", "exit": 21}, {}],
 			"report": {"fields": {"first_failing": {"level": "C4", "reason": HOSTILE}}},
 			"run": [{"mode": "raw", "lines": [HOSTILE, json.dumps({"event": "job.failed", "code": HOSTILE})], "exit": 1, "stderr": HOSTILE}, {}],
 		})
@@ -345,28 +342,7 @@ class Interruption(Harness):
 		self.assert_clean(out, err)
 
 
-class MissingEngine(Harness):
-	def test_an_engine_that_is_not_prepared_stops_early_with_no_record_and_no_other_command(self):
-		self.scenario({"engine-status": {"fields": {"state": "not-prepared"}}})
-		code, out, err = self.run_script()
-		self.assertEqual(code, 3)
-		self.assertFalse(self.out.exists())
-		self.assertEqual(len(self.calls()), 2, "the version and the engine status only")
-		self.assertIn("not prepared", out + err)
-		self.assertIn("smoke-run.md", out + err)
-		self.assert_clean(out, err)
-
-	def test_an_engine_that_is_not_configured_stops_early(self):
-		self.scenario({"engine-status": {"mode": "fail", "code": "RF-ENGINE-008", "exit": 20}})
-		code, out, err = self.run_script()
-		self.assertEqual(code, 3)
-		self.assertFalse(self.out.exists())
-		self.assertEqual(len(self.calls()), 2)
-
-	def test_tools_not_ok_stops_early(self):
-		self.scenario({"engine-status": {"fields": {"tools_ok": False}}})
-		self.assertEqual(self.run_script()[0], 3)
-
+class NoSetup(Harness):
 	def test_nothing_is_downloaded_the_script_never_prepares_or_configures(self):
 		self.run_script()
 		for argv in self.calls():
@@ -850,13 +826,13 @@ class WhenTheScriptItselfFails(Harness):
 
 
 class FakeMatchesTheRealProgram(unittest.TestCase):
-	"""The fake's documents are checked against the goldens of the real program (155c839)."""
+	"""The fake's documents are checked against the goldens of the real program."""
 
 	@staticmethod
 	def golden_lines(name):
 		text = (GOLDEN_DIR / name).read_text(encoding="utf-8")
 		body = text.split("--- stdout ---\n", 1)[1].split("--- stderr ---", 1)[0]
-		body = re.sub(r"<MS>", "0", body)
+		body = re.sub(r"<(MS|PID)>", "0", body)
 		return [json.loads(line) for line in body.splitlines() if line.strip()]
 
 	@staticmethod
@@ -879,13 +855,6 @@ class FakeMatchesTheRealProgram(unittest.TestCase):
 				self.assertEqual({e["event"] for e in fake}, {e["event"] for e in real})
 				self.assertEqual(set(fake[-1]), set(real[-1]))
 				self.assertEqual(set(fake[-1]["result"]) - set(real[-1]["result"]) - {"schema_version"}, set())
-
-	def test_engine_status_matches_the_golden(self):
-		real = self.golden_lines("engine-status-after.json.txt")[0]
-		fake = self.fake_lines("engine-status")[0]
-		self.assertEqual(set(fake), set(real))
-		self.assertEqual(set(fake["data"]), set(real["data"]))
-		self.assertEqual(set(fake["data"]["engine"]), set(real["data"]["engine"]))
 
 	def test_the_build_id_of_the_real_goldens_is_where_the_script_reads_it(self):
 		valid = "bld-20261128T120000Z-a1b2c3d4"
@@ -912,7 +881,7 @@ class FakeMatchesTheRealProgram(unittest.TestCase):
 
 
 class Validators(unittest.TestCase):
-	def test_game_id_level_code_stage_and_commit_patterns(self):
+	def test_game_id_level_code_and_stage_patterns(self):
 		self.assertEqual(rts.clean_game_id("SLUS-21672"), "SLUS-21672")
 		for bad in ["slus-21672", "SLUS-2167", "SLUS-21672\n", "SLUS-21672 ", 5, None, "C:\\x"]:
 			self.assertIsNone(rts.clean_game_id(bad))
@@ -922,13 +891,10 @@ class Validators(unittest.TestCase):
 		self.assertEqual(rts.clean_code("RF-ENGINE-004"), "RF-ENGINE-004")
 		for bad in ["RF-ENGINE-4", "rf-engine-004", "RF-ENGINE-004\n", "x" * 40]:
 			self.assertIsNone(rts.clean_code(bad))
-		self.assertEqual(rts.clean_build_stage("translate"), "translate")
-		self.assertEqual(rts.clean_build_stage(3), "translate")
-		for bad in ["Translate", "../x", 0, 7, True, None]:
+		self.assertEqual(rts.clean_build_stage("check"), "check")
+		self.assertEqual(rts.clean_build_stage(3), "check")
+		for bad in ["Check", "translate", "../x", 0, 7, True, None]:
 			self.assertIsNone(rts.clean_build_stage(bad))
-		self.assertEqual(rts.clean_commit("a" * 40), "a" * 12)
-		for bad in ["a" * 39, "g" * 40, "A" * 40, None, 5]:
-			self.assertIsNone(rts.clean_commit(bad))
 		self.assertEqual(rts.clean_version("reforgeon 0.7.0"), "0.7.0")
 		for bad in ["reforgeon 0.7", "other 0.7.0", "reforgeon 0.7.0 extra"]:
 			self.assertIsNone(rts.clean_version(bad))

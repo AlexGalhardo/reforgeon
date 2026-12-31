@@ -1,5 +1,7 @@
 # Engine smoke check without a disc
 
+> A check of the C++ engine, which is not the PlayStation 2 runtime since 2026-12-22.
+
 A build and run of the prepared engine that needs no disc image, no BIOS and no game content. It proves that the pinned toolchain builds the runner and that the runner starts, runs frames and stops. It does not prove that any game works: that is the owner's manual step with a real disc (ADR-0004, `.agents/rules/game-data.md`).
 
 The program is four instructions long and is written by the commands below. Nothing in it comes from a game.

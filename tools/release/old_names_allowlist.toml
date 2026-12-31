@@ -49,6 +49,11 @@ line = '"reforge"'
 reason = "Wire value of the `source` field of `job.log` events for the core's own lines: a public event contract that this epic must not change (ADR-0019 rule 1)."
 
 [[allow]]
+path = "docs/sdds/000-shared-definitions.md"
+line = '`reforge`'
+reason = "Documents the wire value of the `source` field of `job.log` events (ADR-0019 rule 1)."
+
+[[allow]]
 path = "crates/reforgeon-core/src/env_fallback.rs"
 reason = "Reads the deprecated REFORGE_ spelling of the variables until 0.8.0 (ADR-0019). Remove with the fallback."
 

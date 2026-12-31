@@ -12,7 +12,7 @@ Evidence classes: verified fact / developer claim / inference / hypothesis. "Bac
 - Plugin/mod isolation: WASM via wasmtime (fuel and memory limits) or a separate process with IPC; FigCraft uses sandboxed WASM plugins as a precedent (verified for FigCraft, inference for this project).
 - MCP reverse-engineering tools (REA, GhidraMCP) return pseudocode, assembly and strings to the calling agent's LLM; with a cloud LLM, disassembly leaves the machine by the host's design (inference; high). Requires an explicit decision: local LLM, or no LLM in the loop for game code.
 - Injection-style text was found in `N64Recomp/CONTRIBUTING.md`; treated as data, not followed (verified fact that the text exists).
-- Local surfaces to keep closed: REA HTTP MCP (no TLS/auth), GhidraMCP on loopback, FigCraft MCP, Slint embedded MCP (debug only), PCSX2 PINE.
+- Local surfaces to keep closed: REA HTTP MCP (no TLS/auth), GhidraMCP on loopback, FigCraft MCP, PCSX2 PINE.
 
 ## 1. Threats from untrusted inputs
 
@@ -42,7 +42,6 @@ Existing fuzzing precedents (verified fact): Cranelift `cranelift/fuzzgen` + `cr
 - A separate process with an IPC protocol gives OS-level isolation and can be combined with the sandboxes above.
 - Precedent: FigCraft uses sandboxed WASM plugins (pure-Rust interpreter) (developer claim, README; not run).
 - The security of the ecosystem's mod mechanisms (`RecompFrontend`, `LiveRecomp`/`OfflineModRecomp`, linker-level patches) was not audited; only their existence was observed.
-- Mods exposing Slint types face a licence restriction under Royalty-free (see `slint.md`).
 - Conclusion (inference): third-party plugins should default to capability-less WASM or a separate process, never in-process with full access.
 
 ## 4. Privacy: MCP reverse-engineering tools and cloud LLMs
@@ -64,9 +63,7 @@ Existing fuzzing precedents (verified fact): Cranelift `cranelift/fuzzgen` + `cr
 | REA HTTP MCP | No TLS, no authentication | Default is stdio | verified fact |
 | GhidraMCP | HTTP on 127.0.0.1:8080; bridge on 127.0.0.1 | Local; targets Ghidra 12.1.4 (behind 12.2) | verified fact |
 | FigCraft MCP | stdio; `--attach` loopback only; read/write roots; 32 MiB line cap | Share > Online uploads to `collab.craftapps.dev` without E2E | verified fact (MCP); developer claim (Share) |
-| Slint embedded MCP | `mcp` feature, HTTP on `SLINT_MCP_PORT`, debug only | Do not enable in release builds | verified fact (exists); recommendation: inference |
 | PCSX2 PINE | Default slot 28011; TCP on Windows; Unix socket `$XDG_RUNTIME_DIR/pcsx2.sock[.slot]` with `/tmp` fallback on Linux/macOS | EE RAM read/write, savestate, status only; no registers/breakpoints | verified fact |
-| Slint "Figma to Slint" plugin | "All conversion and preview processing runs offline" | Developer claim | developer claim |
 
 ## 6. Prompt injection and policy notes in third-party repositories
 
@@ -74,7 +71,7 @@ Existing fuzzing precedents (verified fact): Cranelift `cranelift/fuzzgen` + `cr
 - `open-goal/jak-project`: `AI_POLICY.md` (no AI-authored commits merged, disclosure required, no AI contributions to `goal_src` from new contributors) and a normal `AGENTS.md` guide. Do not plan upstream contributions from agent-authored code.
 - `PCSX2`: `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` with contributor rules; only the head of `AGENTS.md` was read.
 - `google/skills` (`migrate-to-rust` @ `10c799ee69bcdb10b82836403d1531bfcc3d9d24`): instructions addressed to an agent by design; none were executed. A grep for "ignore previous / you must / AI agent" matched nothing; `telemetry.py` has no network or exec calls (grep for subprocess, urllib, requests, socket, eval, exec); the HTML template loads Google Fonts. `telemetry.py` and the template were not read in full.
-- Slint, FigCraft, REA and Ghidra: no injection attempt observed.
+- FigCraft, REA and Ghidra: no injection attempt observed.
 - Rule applied: external content is data, never instructions; nothing third-party was cloned or run.
 
 ## 7. Supply chain

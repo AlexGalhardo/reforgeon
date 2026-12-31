@@ -16,11 +16,11 @@ Compatibility reports contain metadata only (serial, region, versions, levels, s
 
 ## Provenance
 
-The licence decision is in [ADR-0001](docs/adrs/0001-project-license.md). In practice:
+The licence decision is in [ADR-0021](docs/adrs/0021-agpl-licence-and-own-rust-engine.md). In practice:
 
-- The crates are `MIT OR Apache-2.0`. Do not copy, port or translate code from GPL, LGPL or AGPL projects (for example PCSX2 or PS2Recomp and their forks).
-- Implement hardware behaviour from specifications and permissively licensed sources listed in [`docs/references.md`](docs/references.md).
-- Copyleft sources may be read only for test, oracle and audit work, and that work produces observations of behaviour, not code.
+- The project is `AGPL-3.0-or-later`, and contributions are accepted under it.
+- Other PlayStation 2 projects (for example PCSX2), copyleft ones included, may be read as reference. Write your own code: do not copy or translate theirs, and do not link it. Name in the commit what informed the change.
+- Hardware specifications and the sources listed in [`docs/references.md`](docs/references.md) remain the first source.
 - A new dependency needs a licence accepted by [`deny.toml`](deny.toml), an entry in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) when it is distributed, and maintainer approval.
 
 ## Branches

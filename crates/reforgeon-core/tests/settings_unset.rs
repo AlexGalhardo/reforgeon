@@ -54,7 +54,7 @@ fn unsetting_a_key_that_is_not_stored_leaves_the_bytes_alone() {
 	assert_eq!(r.source, Source::Default);
 	assert!(!layout.settings_path(&game).exists());
 
-	s.set("engine.jobs", "4", None).expect("set");
+	s.set("ui.language", "de", None).expect("set");
 	let before = fs::read(layout.config_path()).expect("file");
 	s.unset("ui.theme", None).expect("unset again");
 	assert_eq!(fs::read(layout.config_path()).expect("file"), before);
@@ -65,9 +65,9 @@ fn other_keys_are_kept() {
 	let (_dir, layout, _game) = rig();
 	let s = store(&layout);
 	s.set("ui.theme", "dark", None).expect("set");
-	s.set("engine.jobs", "4", None).expect("set");
+	s.set("ui.language", "de", None).expect("set");
 	s.set("run.scale", "2", None).expect("set");
-	s.unset("engine.jobs", None).expect("unset");
+	s.unset("ui.language", None).expect("unset");
 	let fresh = store(&layout);
 	assert_eq!(
 		fresh.get("ui.theme", None).expect("get").value,
@@ -75,7 +75,7 @@ fn other_keys_are_kept() {
 	);
 	assert_eq!(fresh.get("run.scale", None).expect("get").value, json!(2));
 	assert_eq!(
-		fresh.get("engine.jobs", None).expect("get").source,
+		fresh.get("ui.language", None).expect("get").source,
 		Source::Default
 	);
 }
@@ -105,13 +105,13 @@ fn two_threads_unsetting_different_keys_keep_both_effects() {
 	let (_dir, layout, _game) = rig();
 	let s = Arc::new(store(&layout));
 	for (k, v) in [
-		("engine.jobs", "4"),
+		("ui.language", "de"),
 		("run.scale", "2"),
 		("ui.theme", "dark"),
 	] {
 		s.set(k, v, None).expect("set");
 	}
-	let handles: Vec<_> = ["engine.jobs", "run.scale"]
+	let handles: Vec<_> = ["ui.language", "run.scale"]
 		.into_iter()
 		.map(|key| {
 			let s = Arc::clone(&s);
@@ -122,7 +122,7 @@ fn two_threads_unsetting_different_keys_keep_both_effects() {
 		h.join().expect("thread");
 	}
 	let fresh = store(&layout);
-	for key in ["engine.jobs", "run.scale"] {
+	for key in ["ui.language", "run.scale"] {
 		assert_eq!(fresh.get(key, None).expect("get").source, Source::Default);
 	}
 	assert_eq!(

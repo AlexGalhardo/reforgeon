@@ -1,13 +1,13 @@
 //! Shared rig of the exit-code matrix and the goldens.
 //!
 //! Two ways to run a command, and every test says which one it uses:
-//! - `Rig::cli` runs the dispatcher in process over a `CoreBackend` whose `Core` was opened with
-//!   an injected fake engine (the real binary's engine is never prepared in a test, so anything that needs an
-//!   engine cannot run there);
-//! - `Rig::binary` spawns the real `reforgeon` binary against the rig's own data directory.
+//! - `Rig::cli` runs the dispatcher in process over a `CoreBackend` in the rig's data directory.
+//!   A `build` without `--player` copies the fake player of the tests;
+//! - `Rig::binary` spawns the real `reforgeon` binary against the same data directory. A `build`
+//!   there must name its player.
 //!
-//! The including test file declares the modules `fake_engine`, `iso` and `elf` of this directory
-//! next to `harness`. Every wait here has a deadline that fails loudly.
+//! The including test file declares the modules `iso` and `elf` of this directory next to
+//! `harness`. Every wait here has a deadline that fails loudly.
 
 #![expect(
 	clippy::expect_used,
@@ -19,7 +19,6 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,16 +27,19 @@ use reforgeon_cli::app::{self, Streams};
 use reforgeon_cli::args::{Action, parse};
 use reforgeon_cli::core_backend::CoreBackend;
 use reforgeon_cli::render::human::SystemClock;
-use reforgeon_core::{Core, CoreDeps, CoreOptions};
+use reforgeon_core::{Core, CoreOptions};
 use serde_json::Value;
-
-use crate::fake_engine::FakeEngine;
 
 /// The longest any single command may take before the test fails.
 pub const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The game of the synthetic disc.
 pub const GAME: &str = "SLUS-21672";
+
+/// The program a test build copies (`reforgeon-core/tests/support/fake_player.rs`).
+pub fn fake_player() -> PathBuf {
+	PathBuf::from(env!("CARGO_BIN_EXE_cli_fake_player"))
+}
 
 /// What one command did.
 pub struct Run {
@@ -72,26 +74,20 @@ impl Run {
 
 pub struct Rig {
 	pub dir: tempfile::TempDir,
-	pub engine: Arc<FakeEngine>,
 	backend: CoreBackend,
 }
 
 impl Rig {
-	/// A fresh data directory and a fake engine, prepared or not, online or offline.
-	pub fn new(prepared: bool, offline: bool) -> Self {
+	/// A fresh data directory, online or offline.
+	pub fn new(offline: bool) -> Self {
 		let dir = tempfile::tempdir().expect("temp dir");
-		let engine = Arc::new(FakeEngine::new(prepared));
-		let core = Core::open_with(
-			CoreOptions {
-				data_dir: dir.path().join("data"),
-				offline,
-			},
-			CoreDeps::default().with_engine(engine.clone()),
-		)
+		let core = Core::open(CoreOptions {
+			data_dir: dir.path().join("data"),
+			offline,
+		})
 		.expect("open");
 		Self {
 			dir,
-			engine,
 			backend: CoreBackend::with_core(core),
 		}
 	}
@@ -111,6 +107,11 @@ impl Rig {
 	pub fn game_image(&self) -> String {
 		let boot = crate::elf::minimal_mips_elf();
 		self.image("game.iso", &crate::iso::iso("SLUS_216.72", &boot, true))
+	}
+
+	/// What the built game of `game.iso` does when run: `exit <code>`, `gate` or `hang`.
+	pub fn script_game(&self, line: &str) {
+		fs::write(self.dir.path().join("game.iso.player"), line).expect("script");
 	}
 
 	/// Runs a command in process. Panics when `args` is not a command.
@@ -168,11 +169,14 @@ impl Rig {
 
 	fn dispatch(&self, args: &[&str], out: &mut dyn Write) -> (u8, String) {
 		let words: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-		let invocation = match parse(&words) {
+		let mut invocation = match parse(&words) {
 			Ok(Action::Command(invocation)) => Some(invocation),
 			_ => None,
 		}
 		.expect("a command");
+		if invocation.command == "build" {
+			invocation.player.get_or_insert_with(fake_player);
+		}
 		let mut err = Vec::new();
 		let clock = SystemClock::start();
 		let mut streams = Streams {
@@ -215,7 +219,17 @@ fn job_logs(logs: &Path) -> Vec<String> {
 /// data directory is passed as a flag; without it the binary falls back to the platform default
 /// only when `env` says otherwise, so callers always pass one of the two.
 pub fn spawn(args: &[&str], data: Option<&Path>, env: &[(&str, &str)]) -> Run {
-	let mut command = Command::new(env!("CARGO_BIN_EXE_reforgeon"));
+	spawn_program(Path::new(env!("CARGO_BIN_EXE_reforgeon")), args, data, env)
+}
+
+/// [`spawn`] for a copy of the binary at another place.
+pub fn spawn_program(
+	program: &Path,
+	args: &[&str],
+	data: Option<&Path>,
+	env: &[(&str, &str)],
+) -> Run {
+	let mut command = Command::new(program);
 	if let Some(data) = data {
 		command.arg("--data-dir").arg(data);
 	}

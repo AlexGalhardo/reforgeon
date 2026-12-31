@@ -6,10 +6,9 @@ use std::fs;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use reforgeon_core::engine::BuildId;
 use reforgeon_core::{
-	CompatLevel, DataDirLayout, EvidenceKind, EvidenceRecord, EvidenceStore, GameId, HasErrorCode,
-	MAX_EVIDENCE_RECORDS, Method,
+	BuildId, CompatLevel, DataDirLayout, EvidenceKind, EvidenceRecord, EvidenceStore, GameId,
+	HasErrorCode, MAX_EVIDENCE_RECORDS, Method,
 };
 use serde_json::json;
 
@@ -29,9 +28,9 @@ fn record(n: u8, kind: EvidenceKind) -> EvidenceRecord {
 		game_id: GAME.into(),
 		build_id: "bld-20261128T120000Z-a1b2c3d4".into(),
 		engine_ref: reforgeon_core::ManifestEngine {
-			kind: "native-recomp".into(),
-			commit: "a".repeat(40),
-			toolchain_manifest_sha256: "b".repeat(64),
+			kind: "reforgeon-ps2".into(),
+			version: "0.0.0".into(),
+			player_sha256: "b".repeat(64),
 		},
 		level: CompatLevel::new(n).expect("level"),
 		kind,

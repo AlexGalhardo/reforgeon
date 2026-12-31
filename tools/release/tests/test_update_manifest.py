@@ -50,6 +50,7 @@ class Base(unittest.TestCase):
 		target.mkdir()
 		(target / "reforgeon.exe").write_bytes(make_pe(gui=False))
 		(target / "reforgeon-app.exe").write_bytes(make_pe(gui=True))
+		(target / "reforgeon-player.exe").write_bytes(make_pe(gui=True))
 		(base / "SBOM.cdx.json").write_text("{}\n", encoding="utf-8")
 		(base / "THIRD_PARTY_LICENSES.txt").write_text("licences\n", encoding="utf-8")
 		out = base / "built"
@@ -110,7 +111,7 @@ class Good(Base):
 		m = self.build()
 		names = [f["name"] for f in m["files"]]
 		self.assertEqual(names, sorted(names))
-		self.assertEqual(len(names), 11)
+		self.assertEqual(len(names), 12)
 		self.assertIn("MANIFEST.json", names)
 		self.assertIn("THIRD_PARTY_LICENSES.txt", names)
 		for f in m["files"]:
@@ -309,7 +310,7 @@ class Cli(Base):
 		example = pathlib.Path(__file__).resolve().parent / "update_manifest_example.json"
 		manifest = json.loads(example.read_text(encoding="utf-8"))
 		self.assertEqual(gm.validate_shape(manifest), [])
-		self.assertEqual(len(manifest["files"]), 11)
+		self.assertEqual(len(manifest["files"]), 12)
 		self.assertEqual(sorted(f["name"] for f in manifest["files"]), sorted(gm.expected_files(gm.HERE / "allowlist.toml")))
 		self.assertEqual(gm.serialise(manifest), example.read_text(encoding="utf-8"))
 

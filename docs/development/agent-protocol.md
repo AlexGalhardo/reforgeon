@@ -14,21 +14,21 @@
 | Role | Specialty and scope | Recommended model | Why |
 | --- | --- | --- | --- |
 | Orchestrator | Plans, dispatches, reviews, integrates, pushes, persists state, asks the maintainers | The most capable available model | Planning, conflict detection and judging evidence are the highest-leverage work |
-| Senior A | Rust systems: workspace, core library, storage, jobs, CLI | `sonnet` | Well-specified implementation with tests suits a fast, strong coding model |
-| Senior B | Compiler and recompilation: engine adapter, analysis, future translator | `sonnet` | Implementation under a contract; correctness is checked by review and tests |
-| Senior C | Runtime and hardware: IOP, sound, graphics, input, fork fixes | `sonnet` | Same reasoning; hard investigations escalate to the runtime specialist |
-| Senior D | Slint UI and UX, after the design gate | `sonnet` | UI implementation from an approved design |
-| Senior E | Platform and infrastructure: CI, builds, packaging, cross-platform | `sonnet` | Scripted, verifiable work |
-| Compiler specialist | Reviews translation and code-discovery correctness; designs oracle tests | `opus` | Subtle semantic errors need deep reasoning |
-| Runtime specialist | Reviews runtime, hardware behaviour, audio and graphics changes | `sonnet` | Review against explicit criteria and oracle data |
-| Security specialist | Reviews parsers, process isolation, supply chain, privacy | `opus` | Adversarial reasoning and missed-case detection |
-| UI specialist | Reviews design conformance, accessibility, states | `sonnet` | Checklist-driven review |
-| QA specialist | Plans and runs QA campaigns, reproduces and records bugs | `sonnet` | Systematic, tool-driven work |
-| Performance specialist | Benchmarks and profiles under the [benchmark protocol](../testing/benchmark-protocol.md) | `sonnet` | Measurement discipline over novelty |
-| Release specialist | Release preflight, changelog, tags, artefact checks | `sonnet` | Procedural and verifiable |
+| Senior A | Rust systems: workspace, core library, storage, jobs, CLI | Sonnet 5.6, high | Well-specified implementation with tests suits a fast, strong coding model |
+| Senior B | Compiler and recompilation: engine adapter, analysis, future translator | Sonnet 5.6, high | Implementation under a contract; correctness is checked by review and tests |
+| Senior C | Runtime and hardware: IOP, sound, graphics, input, fork fixes | Sonnet 5.6, high | Same reasoning; hard investigations escalate to the runtime specialist |
+| Senior D | GPUI Kit UI and UX, after the design gate | Sonnet 5.6, high | UI implementation from an approved design |
+| Senior E | Platform and infrastructure: CI, builds, packaging, cross-platform | Sonnet 5.6, high | Scripted, verifiable work |
+| Compiler specialist | Reviews translation and code-discovery correctness; designs oracle tests | Opus 5.6, high | Subtle semantic errors need deep reasoning |
+| Runtime specialist | Reviews runtime, hardware behaviour, audio and graphics changes | Opus 5.6, high | Finds and fixes the last problems before integration |
+| Security specialist | Reviews parsers, process isolation, supply chain, privacy | Opus 5.6, high | Adversarial reasoning and missed-case detection |
+| UI specialist | Reviews design conformance, accessibility, states | Opus 5.6, high | Finds and fixes the last problems before integration |
+| QA specialist | Plans and runs QA campaigns, reproduces and records bugs | Opus 5.6, high | Finds and fixes the last problems before integration |
+| Performance specialist | Benchmarks and profiles under the [benchmark protocol](../testing/benchmark-protocol.md) | Opus 5.6, high | Measurement discipline over novelty |
+| Release specialist | Release preflight, changelog, tags, artefact checks | Opus 5.6, high | Finds and fixes the last problems before integration |
 | Intern | Mechanical tasks: running tests, collecting data, translations, reproducing a bug | `haiku` | Cheap, fast, simple and verifiable |
 
-Models are recommendations by alias and may be changed by the maintainers; the protocol does not depend on a particular model.
+The maintainer set the senior and specialist models on 2026-12-22; the definitions in `.claude/agents/` pin them.
 
 Common rules:
 

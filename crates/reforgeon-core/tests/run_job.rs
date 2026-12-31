@@ -1,29 +1,27 @@
-//! The run job, the pid records and the start-up recovery of orphaned jobs, against an
-//! in-process fake engine and a fake of the process calls.
+//! The run job, the pid records and the start-up recovery of orphaned jobs, with the fake
+//! player as the built game and a fake of the process calls.
 
 #![expect(clippy::expect_used, reason = "test helpers fail loudly by design")]
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reforgeon_analysis::test_support::ElfBuilder;
 use reforgeon_core::{
-	Core, CoreDeps, CoreOptions, DataDirLayout, Event, EventBody, GameEvent, GameId, GameRef,
-	GameState, HasErrorCode, JobId, JobKind, LockManager, LockName, ProcessOps, RemoveScope,
-	Subscription,
+	BuildId, Core, CoreDeps, CoreError, CoreOptions, DataDirLayout, Event, EventBody, GameEvent,
+	GameId, GameRef, GameState, HasErrorCode, JobId, JobKind, LockManager, LockName, ProcessOps,
+	RemoveScope, Subscription,
 };
 use reforgeon_disc::test_support::IsoBuilder;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared with the build tests")]
-mod fake_engine;
-use fake_engine::{FakeEngine, RunScript};
+#[path = "support/player.rs"]
+#[allow(dead_code, reason = "shared with the other core tests")]
+mod player;
 
 #[path = "support/bounded.rs"]
 mod bounded;
@@ -31,10 +29,12 @@ use bounded::WaitBounded;
 
 const GAME: &str = "SLUS-21672";
 
-/// Process calls of the tests: tokens by pid, and every pid that was asked to end.
+/// Process calls of the tests: tokens by pid, one token for every other pid when set, and every
+/// pid that was asked to end.
 #[derive(Default)]
 struct FakeProcesses {
 	tokens: Mutex<HashMap<u32, String>>,
+	any: Mutex<Option<String>>,
 	terminated: Mutex<Vec<u32>>,
 }
 
@@ -46,6 +46,10 @@ impl FakeProcesses {
 			.insert(pid, token.to_owned());
 	}
 
+	fn set_any(&self, token: &str) {
+		*self.any.lock().expect("lock") = Some(token.to_owned());
+	}
+
 	fn terminated(&self) -> Vec<u32> {
 		self.terminated.lock().expect("lock").clone()
 	}
@@ -53,7 +57,8 @@ impl FakeProcesses {
 
 impl ProcessOps for FakeProcesses {
 	fn start_token(&self, pid: u32) -> Option<String> {
-		self.tokens.lock().expect("lock").get(&pid).cloned()
+		let known = self.tokens.lock().expect("lock").get(&pid).cloned();
+		known.or_else(|| self.any.lock().expect("lock").clone())
 	}
 
 	fn terminate(&self, pid: u32) -> bool {
@@ -65,7 +70,6 @@ impl ProcessOps for FakeProcesses {
 struct Env {
 	dir: TempDir,
 	core: Core,
-	engine: Arc<FakeEngine>,
 	processes: Arc<FakeProcesses>,
 	image: PathBuf,
 	id: GameId,
@@ -78,9 +82,8 @@ fn options(dir: &Path) -> CoreOptions {
 	}
 }
 
-fn deps(engine: &Arc<FakeEngine>, processes: &Arc<FakeProcesses>) -> CoreDeps {
+fn deps(processes: &Arc<FakeProcesses>) -> CoreDeps {
 	CoreDeps::default()
-		.with_engine(engine.clone())
 		.with_processes(processes.clone())
 		.with_lock_timeout(Duration::from_millis(300))
 }
@@ -99,28 +102,38 @@ fn env(built: bool) -> Env {
 		)
 		.build();
 	fs::write(&image, iso).expect("image");
-	let engine = Arc::new(FakeEngine::new(true));
 	let processes = Arc::new(FakeProcesses::default());
-	let core = Core::open_with(options(dir.path()), deps(&engine, &processes)).expect("open");
+	let core = Core::open_with(options(dir.path()), deps(&processes)).expect("open");
 	core.library_add(&image)
 		.expect("submit")
 		.wait_bounded()
 		.expect("added");
-	let id = GameId::new(GAME).expect("id");
-	if built {
-		core.build(&GameRef::Id(id.clone()), None)
-			.expect("submit")
-			.wait_bounded()
-			.expect("built");
-	}
-	Env {
+	let env = Env {
 		dir,
 		core,
-		engine,
 		processes,
 		image,
-		id,
+		id: GameId::new(GAME).expect("id"),
+	};
+	if built {
+		build(&env);
 	}
+	env
+}
+
+/// Builds the game and returns the new build id.
+fn build(env: &Env) -> String {
+	env.core
+		.build(&game(env), player::options())
+		.expect("submit")
+		.wait_bounded()
+		.expect("built");
+	env.core
+		.library()
+		.get(&env.id)
+		.expect("entry")
+		.latest_build_id
+		.expect("a build exists")
 }
 
 fn game(env: &Env) -> GameRef {
@@ -129,6 +142,14 @@ fn game(env: &Env) -> GameRef {
 
 fn state(env: &Env) -> GameState {
 	env.core.library().get(&env.id).expect("entry").state
+}
+
+fn latest_dir(env: &Env) -> PathBuf {
+	let entry = env.core.library().get(&env.id).expect("entry");
+	env.core
+		.layout()
+		.builds_dir(&env.id)
+		.join(entry.latest_build_id.expect("a build exists"))
 }
 
 fn collect(sub: &Subscription, job: &str) -> Vec<Value> {
@@ -155,12 +176,16 @@ fn names(events: &[Value]) -> Vec<&str> {
 		.collect()
 }
 
-fn run_once(env: &Env) -> (Result<Value, reforgeon_core::CoreError>, Vec<Value>) {
+fn run_once(env: &Env) -> (Result<Value, CoreError>, Vec<Value>) {
 	let sub = env.core.subscribe();
 	let handle = env.core.run(&game(env), None).expect("submit");
 	let id = handle.id().as_str().to_owned();
 	let result = handle.wait_bounded().map(|r| r.0);
 	(result, collect(&sub, &id))
+}
+
+fn refusal(env: &Env, build: Option<&BuildId>) -> CoreError {
+	env.core.run(&game(env), build).err().expect("refused")
 }
 
 fn runs_lines(env: &Env) -> Vec<Value> {
@@ -191,14 +216,9 @@ fn a_normal_exit_emits_the_run_events_and_appends_a_record() {
 		.latest_build_id
 		.expect("a build exists");
 	let started = &events[1];
-	assert_eq!(started["pid"], 4242);
+	assert!(started["pid"].as_u64().is_some_and(|pid| pid > 0));
 	assert_eq!(started["build_id"], build_id.as_str());
-	assert!(
-		started["command_id"]
-			.as_str()
-			.is_some_and(|c| !c.is_empty() && !c.contains('\\') && !c.contains('/')),
-		"an opaque identifier, not a command line"
-	);
+	assert_eq!(started["command_id"], "scale1-windowed");
 	assert_eq!(events[2]["exit_status"], 0);
 
 	let lines = runs_lines(&env);
@@ -219,70 +239,54 @@ fn a_normal_exit_emits_the_run_events_and_appends_a_record() {
 }
 
 #[test]
-fn the_engine_gets_the_memory_card_under_saves_and_never_the_original() {
+fn the_game_gets_the_disc_and_the_run_settings_and_the_image_stays() {
 	let env = env(true);
+	let settings = env.core.settings();
+	settings
+		.set("run.scale", "3", Some(&env.id))
+		.expect("scale");
+	settings
+		.set("run.fullscreen", "true", None)
+		.expect("fullscreen");
 	let before = fs::read(&env.image).expect("read");
 	run_once(&env).0.expect("run succeeds");
-	let requests = env.engine.recorded();
-	let request = requests.last().expect("a run request");
-	assert!(request.contains("RunRequest"));
-	assert!(request.contains("card.ps2"));
-	assert!(request.contains("saves"));
-	for needle in ["my game", "user files"] {
-		assert!(
-			!request.contains(needle),
-			"{needle} leaked into the request"
-		);
-	}
+	let image = env.image.to_str().expect("path");
+	assert_eq!(
+		player::starts(&env.image),
+		[format!("3\t--disc\t{image}\t--fullscreen")]
+	);
 	assert_eq!(fs::read(&env.image).expect("read"), before);
 }
 
 #[test]
-fn a_failing_exit_is_an_engine_error_and_is_still_recorded() {
+fn a_failing_exit_is_a_run_error_and_is_still_recorded() {
 	let env = env(true);
-	env.engine.set_run(RunScript::Fail);
+	player::script(&env.image, "exit 7");
 	let (result, events) = run_once(&env);
 	let err = result.expect_err("run fails");
 	assert_eq!(err.code(), Some("RF-ENGINE-006"));
 	assert_eq!(err.exit_code(), 22);
+	assert_eq!(err.detail(), Some("exit code 7"));
+	let exited = events
+		.iter()
+		.find(|e| e["event"] == "run.exited")
+		.expect("run.exited");
+	assert_eq!(exited["exit_status"], 7);
 	let last = events.last().expect("last");
 	assert_eq!(last["event"], "job.failed");
 	assert_eq!(last["code"], "RF-ENGINE-006");
-	assert_eq!(runs_lines(&env).len(), 1);
+	assert_eq!(runs_lines(&env)[0]["exit_code"], 7);
 	assert_eq!(state(&env), GameState::Built);
 }
 
 #[test]
-fn a_disabled_toolchain_download_setting_is_honoured_by_run() {
+fn cancelling_a_run_stops_the_game_without_a_record() {
 	let env = env(true);
-	env.engine.needs_network.store(true, Ordering::SeqCst);
-	env.core
-		.settings()
-		.set("network.allow_toolchain_download", "false", None)
-		.expect("set");
-	let err = run_once(&env)
-		.0
-		.expect_err("refused while downloads are disabled");
-	assert_eq!(err.code(), Some("RF-NET-001"));
-	assert_eq!(env.engine.fetches.load(Ordering::SeqCst), 0);
-
-	env.core
-		.settings()
-		.set("network.allow_toolchain_download", "true", None)
-		.expect("set");
-	run_once(&env)
-		.0
-		.expect("allowed once downloads are enabled");
-	assert_eq!(env.engine.fetches.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn cancelling_a_run_ends_it_cancelled_without_a_record() {
-	let env = env(true);
-	env.engine.set_run(RunScript::WaitForCancel);
+	player::script(&env.image, "hang");
 	let handle = env.core.run(&game(&env), None).expect("submit");
-	env.engine.wait_in_operation();
+	player::wait_started(&env.image);
 	handle.cancel().expect("cancel");
+	// The script outlives the deadline of the wait unless the game is stopped.
 	let err = handle.wait_bounded().expect_err("cancelled");
 	assert_eq!(err.exit_code(), 40);
 	assert_eq!(runs_lines(&env).len(), 0);
@@ -292,45 +296,78 @@ fn cancelling_a_run_ends_it_cancelled_without_a_record() {
 #[test]
 fn a_run_without_a_build_is_refused_with_rf_lib_004() {
 	let bare = env(false);
-	let err = bare.core.run(&game(&bare), None).err().expect("refused");
+	let err = refusal(&bare, None);
 	assert_eq!(err.code(), Some("RF-LIB-004"));
 	assert_eq!(err.exit_code(), 22);
 
 	let built = env(true);
-	let unknown =
-		reforgeon_core::engine::BuildId::parse("bld-20200101T000000Z-a1b2c3d4").expect("valid id");
-	let err = built
-		.core
-		.run(&game(&built), Some(&unknown))
-		.err()
-		.expect("refused");
-	assert_eq!(err.code(), Some("RF-LIB-004"));
+	let unknown = BuildId::parse("bld-20200101T000000Z-a1b2c3d4").expect("valid id");
+	assert_eq!(refusal(&built, Some(&unknown)).code(), Some("RF-LIB-004"));
+}
+
+#[test]
+fn a_build_of_the_removed_engine_has_to_be_built_again() {
+	let env = env(true);
+	let manifest = latest_dir(&env).join("build-manifest.json");
+	let old = json!({
+		"schema_version": 1,
+		"build_id": "bld-20261128T140307Z-a1b2c3d4",
+		"game_id": GAME,
+		"engine": {"kind": "native-recomp"},
+		"outcome": "succeeded",
+	});
+	fs::write(&manifest, old.to_string()).expect("old manifest");
+	assert_eq!(refusal(&env, None).code(), Some("RF-LIB-004"));
+	build(&env);
+	run_once(&env).0.expect("runs after the new build");
+}
+
+#[test]
+fn a_manifest_that_names_a_path_is_never_started() {
+	let env = env(true);
+	let manifest = latest_dir(&env).join("build-manifest.json");
+	let mut value: Value =
+		serde_json::from_slice(&fs::read(&manifest).expect("read")).expect("json");
+	value["executable"] = json!("../../../elsewhere");
+	fs::write(&manifest, value.to_string()).expect("edit");
+	assert_eq!(refusal(&env, None).code(), Some("RF-LIB-004"));
+}
+
+#[test]
+fn a_build_whose_executable_is_gone_cannot_be_started() {
+	let env = env(true);
+	for entry in fs::read_dir(latest_dir(&env))
+		.expect("build folder")
+		.flatten()
+	{
+		let path = entry.path();
+		if path.extension().is_none_or(|e| e != "json") {
+			fs::remove_file(path).expect("remove the executable");
+		}
+	}
+	let err = run_once(&env).0.expect_err("nothing to start");
+	assert_eq!(err.code(), Some("RF-ENGINE-006"));
+	assert_eq!(runs_lines(&env), [] as [Value; 0]);
+}
+
+#[test]
+fn a_changed_image_is_not_played() {
+	let env = env(true);
+	let mut bytes = fs::read(&env.image).expect("read");
+	bytes.extend_from_slice(&[9; 2048]);
+	fs::write(&env.image, bytes).expect("change");
+	let err = run_once(&env).0.expect_err("refused");
+	assert_eq!(err.code(), Some("RF-LIB-007"));
+	assert_eq!(player::starts(&env.image), [] as [String; 0]);
 }
 
 #[test]
 fn a_chosen_build_is_run_instead_of_the_latest() {
-	let env = env(true);
-	let first = env
-		.core
-		.library()
-		.get(&env.id)
-		.expect("entry")
-		.latest_build_id
-		.expect("build");
-	env.core
-		.build(&game(&env), None)
-		.expect("submit")
-		.wait_bounded()
-		.expect("second build");
-	let second = env
-		.core
-		.library()
-		.get(&env.id)
-		.expect("entry")
-		.latest_build_id
-		.expect("build");
+	let env = env(false);
+	let first = build(&env);
+	let second = build(&env);
 	assert_ne!(first, second);
-	let chosen = reforgeon_core::engine::BuildId::parse(&first).expect("id");
+	let chosen = BuildId::parse(&first).expect("id");
 	let result = env
 		.core
 		.run(&game(&env), Some(&chosen))
@@ -342,23 +379,13 @@ fn a_chosen_build_is_run_instead_of_the_latest() {
 }
 
 #[test]
-fn an_engine_that_is_not_prepared_gives_exit_20() {
-	let env = env(true);
-	env.engine.set_prepared(false);
-	let (result, _) = run_once(&env);
-	let err = result.expect_err("refused");
-	assert_eq!(err.code(), Some("RF-ENGINE-001"));
-	assert_eq!(err.exit_code(), 20);
-	assert_eq!(env.engine.runs_started.load(Ordering::SeqCst), 0);
-}
-
-#[test]
 fn a_run_holds_the_game_lock_and_records_the_game_process() {
 	let env = env(true);
-	env.processes.set(4242, "token-1");
-	env.engine.set_run(RunScript::Gate);
+	env.processes.set_any("token-1");
+	player::script(&env.image, "gate");
+	let sub = env.core.subscribe();
 	let handle = env.core.run(&game(&env), None).expect("submit");
-	env.engine.wait_in_operation();
+	player::wait_started(&env.image);
 	let job = handle.id().clone();
 
 	// The game lock is held: removal is refused and no other job can take it.
@@ -380,12 +407,17 @@ fn a_run_holds_the_game_lock_and_records_the_game_process() {
 	.expect("json");
 	assert_eq!(record["kind"], "run");
 	assert_eq!(record["game_id"], GAME);
-	assert_eq!(record["child"]["pid"], 4242);
 	assert_eq!(record["child"]["start_token"], "token-1");
 	assert!(locks.join(format!("{}.alive", job.as_str())).is_file());
 
-	env.engine.open_gate();
+	player::release(&env.image);
 	handle.wait_bounded().expect("run succeeds");
+	let events = collect(&sub, job.as_str());
+	let started = events
+		.iter()
+		.find(|e| e["event"] == "run.started")
+		.expect("run.started");
+	assert_eq!(record["child"]["pid"], started["pid"]);
 	assert!(
 		!locks.join(format!("{}.pid.json", job.as_str())).exists(),
 		"a finished job leaves no pid record"
@@ -460,7 +492,7 @@ fn last_line(path: &Path) -> Value {
 }
 
 fn reopen(env: &Env) -> Core {
-	Core::open_with(options(env.dir.path()), deps(&env.engine, &env.processes)).expect("reopen")
+	Core::open_with(options(env.dir.path()), deps(&env.processes)).expect("reopen")
 }
 
 #[test]
@@ -645,20 +677,7 @@ fn a_game_that_is_not_pending_is_not_touched_by_the_recovery_of_its_analysis() {
 }
 
 #[test]
-fn the_exit_status_the_engine_reports_reaches_the_events() {
-	let env = env(true);
-	env.engine.set_run(RunScript::Exit(7));
-	let (result, events) = run_once(&env);
-	assert_eq!(result.expect_err("run fails").code(), Some("RF-ENGINE-006"));
-	let exited = events
-		.iter()
-		.find(|e| e["event"] == "run.exited")
-		.expect("run.exited");
-	assert_eq!(exited["exit_status"], 7);
-}
-
-#[test]
-fn a_history_line_that_cannot_be_written_does_not_replace_the_engine_outcome() {
+fn a_history_line_that_cannot_be_written_does_not_replace_the_outcome_of_the_run() {
 	let env = env(true);
 	// A folder where the history file belongs makes the append fail.
 	let reports = env.core.layout().reports_dir(&env.id);
@@ -675,60 +694,4 @@ fn a_history_line_that_cannot_be_written_does_not_replace_the_engine_outcome() {
 			.is_some_and(|m| m.contains("could not be recorded"))
 	);
 	assert_eq!(events.last().expect("last")["event"], "job.finished");
-}
-
-/// A backend the host cannot use, and one it can.
-fn unavailable_backend() -> &'static str {
-	if cfg!(target_os = "macos") {
-		"dx12"
-	} else {
-		"metal"
-	}
-}
-
-fn available_backend() -> &'static str {
-	if cfg!(target_os = "windows") {
-		"dx12"
-	} else if cfg!(target_os = "macos") {
-		"metal"
-	} else {
-		"vulkan"
-	}
-}
-
-fn write_backend(env: &Env, backend: &str) {
-	fs::write(
-		env.core.layout().config_path(),
-		format!("[run]\nbackend = \"{backend}\"\n"),
-	)
-	.expect("hand-edited config");
-}
-
-#[test]
-fn backend_unavailable_on_this_host_fails_the_run_before_the_engine() {
-	let env = env(true);
-	write_backend(&env, unavailable_backend());
-	let before = env.engine.runs_started.load(Ordering::SeqCst);
-	let Err(err) = env.core.run(&game(&env), None) else {
-		panic!("the run must be refused before a job starts");
-	};
-	assert_eq!(err.code(), Some("RF-CFG-002"));
-	assert_eq!(env.engine.runs_started.load(Ordering::SeqCst), before);
-	assert!(runs_lines(&env).is_empty(), "no run was recorded");
-	// The file stays readable: listing does not check the platform.
-	let listed = env.core.settings().list(None).expect("list works");
-	let backend = listed.iter().find(|r| r.key == "run.backend").expect("key");
-	assert_eq!(backend.value, json!(unavailable_backend()));
-	// The game is not left busy.
-	assert_ne!(state(&env), GameState::Running);
-}
-
-#[test]
-fn backend_auto_and_an_available_one_run() {
-	let env = env(true);
-	for backend in ["auto", available_backend()] {
-		write_backend(&env, backend);
-		let (result, _) = run_once(&env);
-		result.expect("run succeeds");
-	}
 }

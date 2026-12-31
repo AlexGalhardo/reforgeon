@@ -27,7 +27,7 @@ import tomllib
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 GAPS_FILE = HERE / "licence_gaps.toml"
-DEFAULT_ROOTS = ("reforgeon-cli", "reforgeon-app")
+DEFAULT_ROOTS = ("reforgeon-cli", "reforgeon-app", "reforgeon-player")
 NAME_RE = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICEN[CS]E)([-_.].*)?$", re.I)
 MAX_FILE_BYTES = 262144
 RULE = "=" * 78

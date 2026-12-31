@@ -7,23 +7,22 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use reforgeon_core::engine::BuildId;
 use reforgeon_core::{
-	BackupReason, CardPolicy, CoreError, GameRef, HasErrorCode, SaveKind, Subscription,
+	BackupReason, BuildId, CardPolicy, CoreError, GameRef, HasErrorCode, SaveKind, Subscription,
 };
 use serde_json::Value;
 
 #[path = "support/bounded.rs"]
 mod bounded;
-#[path = "support/fake_engine.rs"]
-#[allow(dead_code, reason = "shared with the other core tests")]
-mod fake_engine;
 #[path = "support/games.rs"]
 #[allow(dead_code, reason = "shared with the other core tests")]
 mod games;
 #[path = "support/links.rs"]
 #[allow(dead_code, reason = "shared with the other core tests")]
 mod links;
+#[path = "support/player.rs"]
+#[allow(dead_code, reason = "shared with the other core tests")]
+mod player;
 #[path = "support/saves_rig.rs"]
 #[allow(dead_code, reason = "shared with the other saves tests")]
 mod saves_rig;
@@ -118,7 +117,7 @@ fn the_card_check_stops_a_run_on_a_card_the_policy_refuses_and_names_a_backup() 
 		err.detail()
 	);
 	assert_eq!(rig.read("card.ps2"), card, "the card is byte-identical");
-	assert_eq!(rig.games.engine.runs_started.load(Ordering::SeqCst), 0);
+	assert_eq!(player::starts(&rig.games.image(&rig.id)), [] as [String; 0]);
 	assert_eq!(events.last().expect("last")["event"], "job.failed");
 	assert_eq!(faults.opens.load(Ordering::SeqCst), 0);
 }
@@ -153,23 +152,17 @@ fn a_directory_named_card_ps2_fails_the_run() {
 	fs::create_dir_all(rig.saves().join("card.ps2")).expect("directory");
 	let err = run_build(&rig, None).0.expect_err("not a file");
 	assert_eq!(err.code(), Some("RF-IO-007"));
-	assert_eq!(rig.games.engine.runs_started.load(Ordering::SeqCst), 0);
+	assert_eq!(player::starts(&rig.games.image(&rig.id)), [] as [String; 0]);
 }
 
 #[test]
-fn no_card_is_not_an_error_and_the_engine_gets_the_card_path_under_saves() {
+fn no_card_is_not_an_error_and_the_game_runs() {
 	let (rig, _faults) = rig_with(CardPolicy::default());
 	let check = rig.core().saves().check_card(&rig.id).expect("check");
 	assert!(!check.present && check.valid && check.size.is_none());
 	let (result, _events) = run_build(&rig, None);
 	result.expect("a game with no card runs");
-	let expected = format!("{:?}", rig.saves().join("card.ps2"));
-	let requests = rig.games.engine.recorded();
-	let request = requests.last().expect("a run request");
-	assert!(
-		request.contains(&expected),
-		"the request names games/<GameId>/saves/card.ps2: {request}"
-	);
+	assert_eq!(player::starts(&rig.games.image(&rig.id)).len(), 1);
 	assert!(
 		rig.core()
 			.layout()

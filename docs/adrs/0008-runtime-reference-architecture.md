@@ -10,6 +10,8 @@
 
 ## Status
 
+**Note of 2026-12-22:** this describes the runtime of the first, C++ engine. The PlayStation 2 runtime is now the Rust engine of [SDD-060](../sdds/060-ps2-native-engine.md).
+
 Accepted on 2026-11-28 as the description of the first engine's runtime architecture, which the maintainers adopted when they chose the engine ([ADR-0002](0002-engine-as-external-process.md), [ADR-0003](0003-engine-fork-in-cpp.md)). Its use as the **reference for a future own engine is Proposed**: it constrains nothing until the own-engine gate is passed.
 
 **Deciders:** the maintainers.

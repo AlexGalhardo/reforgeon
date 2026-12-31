@@ -23,8 +23,8 @@ EPOCH = "1795887025"
 PE = b"MZ" + b"\x90\x00" * 64
 ROOT = f"reforgeon-{VERSION}"
 FULL = sorted(
-	["reforgeon.exe", "reforgeon-app.exe", "README-PORTABLE.txt", "LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE",
-	 "LICENSE-GPL-3.0", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt", "SBOM.cdx.json", "MANIFEST.json"]
+	["reforgeon.exe", "reforgeon-app.exe", "reforgeon-player.exe", "README-PORTABLE.txt", "LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE",
+	 "LICENSE-AGPL-3.0", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt", "SBOM.cdx.json", "MANIFEST.json"]
 )
 
 
@@ -54,6 +54,7 @@ class PackageCase(unittest.TestCase):
 		self.target.mkdir()
 		(self.target / "reforgeon.exe").write_bytes(make_pe(gui=False))
 		(self.target / "reforgeon-app.exe").write_bytes(make_pe(gui=True))
+		(self.target / "reforgeon-player.exe").write_bytes(make_pe(gui=True))
 		self.out = self.dir / "dist"
 
 	def tearDown(self):
@@ -106,7 +107,7 @@ class Layout(PackageCase):
 			readme = zf.read(f"{ROOT}/README-PORTABLE.txt").decode()
 		for needle in (
 			"no administrator rights", "%LOCALAPPDATA%\\reforgeon", "--data-dir", "REFORGEON_DATA_DIR", "unsigned", "SmartScreen",
-			f"tag v{VERSION}", COMMIT, "nine toolchain archives", "not part of this archive", "needs the network",
+			f"tag v{VERSION}", COMMIT, "reforgeon-player.exe", "nothing else has to be installed",
 		):
 			self.assertIn(needle.lower(), readme.lower().replace("\n  ", " "), needle)
 		res = subprocess.run(

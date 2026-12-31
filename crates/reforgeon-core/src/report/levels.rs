@@ -6,11 +6,10 @@
 use serde_json::{Value, json};
 
 use super::types::{AnalysisSummary, LevelRecord, Method};
-use crate::build::BuildManifest;
+use crate::build::{BUILD_STAGES, BuildManifest};
 use crate::compat::CompatLevel;
 use crate::records::IdentityRecord;
 use reforgeon_disc::GameId;
-use reforgeon_engine::StageName;
 
 const REGIONS: [&str; 5] = ["NTSC-U", "PAL", "NTSC-J", "NTSC-K", "unknown"];
 
@@ -177,18 +176,13 @@ pub(crate) fn measure_build(
 		);
 	}
 	let stages_ok = build.stages.iter().filter(|s| s.status == "ok").count();
-	if build.stages.len() != StageName::ALL.len() || stages_ok != StageName::ALL.len() {
+	if build.stages.len() != BUILD_STAGES.len() || stages_ok != BUILD_STAGES.len() {
 		return Err(format!(
 			"only {stages_ok} of {} build stages are ok",
-			StageName::ALL.len()
+			BUILD_STAGES.len()
 		));
 	}
-	let executable = build
-		.extra
-		.get("artifacts")
-		.and_then(|a| a.get("executable"))
-		.and_then(serde_json::Value::as_str);
-	if executable.is_none_or(str::is_empty) {
+	if build.executable.is_empty() {
 		return Err("the build manifest records no executable".into());
 	}
 	if identity.is_some_and(|i| i.image.sha256 != build.image_sha256) {
@@ -258,36 +252,33 @@ pub(crate) mod fixtures {
 	}
 
 	pub fn manifest() -> BuildManifest {
-		let stages = StageName::ALL
-			.iter()
-			.map(|s| ManifestStage {
-				stage: s.number(),
-				name: s.as_str().into(),
+		let stages = (1_u8..)
+			.zip(BUILD_STAGES)
+			.map(|(number, name)| ManifestStage {
+				stage: number,
+				name: name.into(),
 				status: "ok".into(),
 				duration_ms: 7,
 			})
 			.collect();
-		let mut extra = Extra::new();
-		extra.insert("artifacts".into(), json!({"executable": "native/ps2run"}));
 		BuildManifest {
-			schema_version: 1,
+			schema_version: 2,
 			build_id: BUILD.into(),
 			game_id: "SLUS-21672".into(),
 			image_sha256: HASH.into(),
 			engine: ManifestEngine {
-				kind: "native-recomp".into(),
-				commit: "a".repeat(40),
-				toolchain_manifest_sha256: "b".repeat(64),
+				kind: "reforgeon-ps2".into(),
+				version: "0.0.0".into(),
+				player_sha256: "b".repeat(64),
 			},
-			engine_contract_version: 1,
 			started_at: "2026-11-28T12:00:00Z".into(),
 			finished_at: "2026-11-28T12:00:07Z".into(),
 			duration_ms: 7000,
 			stages,
 			fallback_kind: "none".into(),
+			executable: "Game.exe".into(),
 			outcome: "succeeded".into(),
-			error_code: None,
-			extra,
+			extra: Extra::new(),
 		}
 	}
 }
@@ -454,7 +445,7 @@ mod tests {
 		assert!(measure_build(Some(&id), Some(&short)).is_err());
 
 		let mut no_exe = manifest();
-		no_exe.extra.remove("artifacts");
+		no_exe.executable.clear();
 		assert!(measure_build(Some(&id), Some(&no_exe)).is_err());
 
 		let mut other_image = manifest();

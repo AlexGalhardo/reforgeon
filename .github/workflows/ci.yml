@@ -42,7 +42,7 @@ jobs:
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install the window-stack packages reforgeon-app links on Linux (EPIC-008)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev libgl1-mesa-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev libudev-dev
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
@@ -63,7 +63,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install the window-stack packages reforgeon-app links on Linux (EPIC-008)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev libgl1-mesa-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev libudev-dev
       # The reforgeon-app layering test runs `cargo metadata --offline`, which needs the
       # manifests of every locked package, including other targets' (for example iOS).
       - name: Fetch every locked package for the offline metadata test
@@ -87,6 +87,8 @@ jobs:
             !target
             !**/node_modules
             !site/dist
+            !.agents/skills/rust-best-practices/**
+            !.agents/skills/rust-review/**
 
   # EPIC-028: the names the project had before REFORGEON stay only where the allow-list says.
   old-names:
@@ -172,7 +174,7 @@ jobs:
             exit 1
           fi
       - name: Install the window-stack packages reforgeon-app links on Linux (EPIC-008)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev libgl1-mesa-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev libudev-dev
       - name: Fetch every locked package for the offline metadata test
         run: cargo fetch --locked
       - name: Remove the extension directory
@@ -318,7 +320,7 @@ jobs:
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install the window-stack packages reforgeon-app links on Linux (EPIC-008)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev libgl1-mesa-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev libudev-dev
       - name: Fetch every locked package for the offline metadata test
         run: cargo fetch --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

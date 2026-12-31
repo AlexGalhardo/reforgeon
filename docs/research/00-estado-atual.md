@@ -3,7 +3,7 @@
 ## Resumo
 
 - O Reforgeon hoje é um **launcher e uma CLI em Rust, maduros e bem testados, em volta de um engine de recompilação de PS2 que não é nosso**. Não há nenhum código de runtime (CPU, GPU, áudio, input de jogo) neste repositório: "rodar um jogo" é iniciar o executável que o engine externo gerou.
-- Cerca de 88 mil linhas de Rust e Slint em 7 crates, mais uma extensão. Cinco releases publicadas (`v0.1.0` a `v0.5.0`); a `v0.6.0` está em PR draft. Só o Windows x64 tem artefato publicado e engine utilizável.
+- Cerca de 88 mil linhas de Rust e de código de interface em 7 crates, mais uma extensão. Cinco releases publicadas (`v0.1.0` a `v0.5.0`); a `v0.6.0` está em PR draft. Só o Windows x64 tem artefato publicado e engine utilizável.
 - **Nenhum jogo é jogável pelo launcher ainda.** O melhor resultado é do spike S1, com o engine de terceiros rodado à mão: God of War II chegou ao nível C4 (roda 3.600 quadros com cena 3D), sem confirmação humana de gameplay.
 - A arquitetura tem uma costura boa para crescer (o engine é um processo filho atrás de um `trait Engine`), mas **todo o resto assume PS2**: identidade do disco, análise do executável, estágios de build, cartão de memória, textos e nomes.
 - O maior bloqueio para Linux e macOS não está neste repositório: o pin de toolchain do engine só tem entradas de Windows. O engine de terceiros já roda em Linux e tem mantenedor de macOS (alegação do autor, não reproduzida aqui).
@@ -30,7 +30,7 @@
 | `reforge-engine` | 11,7 mil | 209 | `trait Engine` (`status`, `prepare`, `verify`, `build`, `run`), download e verificação da toolchain, supervisão de processos, leitura da saída do engine | Completo para Windows. Uma única implementação (`NativeRecomp`) |
 | `reforge-core` | 34 mil | 648 | Biblioteca de jogos, jobs e agendador, barramento de eventos, travas entre processos, escrita atômica, recuperação de falhas, settings, saves, patches, relatório de compatibilidade, `doctor` | Núcleo completo. Patches e relatório são parciais (seção 3) |
 | `reforge-cli` | 12,6 mil | 253 | Binário `reforge`: `identify`, `analyze`, `library`, `engine`, `build`, `run`, `report`, `config`, `patch`, `saves`, `doctor`, com saída humana e JSON Lines | Tudo ligado ao core, exceto `patch lookup` |
-| `reforge-app` | 11,5 mil | 96 | Launcher Slint 1.19.1 (winit + femtovg): biblioteca, detalhe, jobs, engine, settings; navegação por teclado e camada de input | Entrega 1 feita. Sem gestão de patches, saves e relatório na GUI |
+| `reforge-app` | 11,5 mil | 96 | Launcher de então: biblioteca, detalhe, jobs, engine, settings; navegação por teclado e camada de input | Entrega 1 feita. Sem gestão de patches, saves e relatório na GUI |
 | `reforge-oracle` | 5,5 mil | 137 | Cliente somente leitura do protocolo PINE e harness de comparação de memória contra o PCSX2 | Completo e **sem nenhum consumidor** |
 | `extensions/gh3` | 4,2 mil | 81 | Extensão opcional de Guitar Hero III: parsing de `.chart` e `song.ini` | Parcial: o conversor devolve erro e o binário só imprime a versão |
 
@@ -38,7 +38,7 @@ Fonte: leitura do código em `961d107` [verificado]. A soma local de testes do w
 
 ### 2.2 Qualidade e processo
 
-- `unsafe_code = "forbid"` no workspace inteiro; não há FFI nem bloco `unsafe` em nenhuma crate (o app usa `deny` só porque o código gerado pelo Slint exige, ADR-0010) [verificado].
+- `unsafe_code = "forbid"` no workspace inteiro; não há FFI nem bloco `unsafe` em nenhuma crate (o app de então usava `deny` só porque o código gerado pelo toolkit de interface exigia) [verificado].
 - Clippy pedantic, com `unwrap`, `expect`, `panic` e `todo` negados. Zero marcadores `TODO`/`FIXME` no código; o trabalho adiado é rastreado por identificadores (`TASK-NNN`, `B-N`, `TD-NNN`) [verificado].
 - Nenhum cliente HTTP em Rust: downloads usam o `curl` do sistema, com caminho absoluto confiável, limite de tamanho e conferência de SHA-256 [verificado].
 - Dependências por lista de permissão, versões exatas, `cargo-deny` no CI [verificado].
@@ -84,13 +84,13 @@ Todos são [resultado local] do spike S1, com o engine de terceiros rodado à m�
 | Limites de memória e job objects no Windows | Ausentes; filhos podem ficar órfãos | B-6, TD-019 |
 | Recuperação de órfãos | Só funciona no Linux (`/proc`) | TD-021 |
 | Assinatura de código | Windows sem assinatura; macOS ad hoc, sem notarização | ADR-0011, EPIC-024 |
-| Android | Nada: sem alvo de build, sem backend Slint de Android, sem caso de diretório de dados | — |
+| Android | Nada: sem alvo de build, sem backend de interface para Android, sem caso de diretório de dados | — |
 
 ## 4. Arquitetura atual
 
 ```mermaid
 flowchart TB
-    app[reforge-app<br/>Slint, GPL-3.0-only]
+    app[reforge-app<br/>GUI, GPL-3.0-only]
     cli[reforge-cli<br/>binário reforge]
     core[reforge-core<br/>biblioteca, jobs, settings,<br/>saves, patches, relatório]
     disc[reforge-disc<br/>ISO 9660, CHD, SYSTEM.CNF]
@@ -177,12 +177,12 @@ Legenda: **Confirmado** (verificado nesta sessão na fonte), **Contestado** (a f
 
 | Afirmação | Veredito | Evidência |
 | --- | --- | --- |
-| Versão 0.5.0, Rust, Slint, engine externo com contrato próprio, Windows x64 como primeiro alvo, nenhum jogo jogável pelo launcher | Confirmado | `Cargo.toml`, README, matriz de compatibilidade |
+| Versão 0.5.0, Rust, toolkit de interface de então, engine externo com contrato próprio, Windows x64 como primeiro alvo, nenhum jogo jogável pelo launcher | Confirmado | `Cargo.toml`, README, matriz de compatibilidade |
 | "A engine externa permite implementar novas engines sem reescrever GUI, biblioteca, saves" | Confirmado em parte | O `trait Engine` existe, mas seus tipos são de PS2 (seção 5). Um segundo engine exige mudar o contrato antes |
 | "Generalizar o contrato com `GuestPlatform`, `BuildTarget`, `ArtifactFormat`" | Direção razoável | É o que a seção 5 pede. O esboço de código é ilustrativo, não um desenho validado |
 | Core `MIT OR Apache-2.0` como recomendação final | Contestado | O dono decidiu ir para GPL-3.0 depois dessa conversa; o ADR ainda não reflete |
 | Pilha "definitiva" com Tokio e SQLite | Contestado | O projeto não usa runtime assíncrono nem banco: arquivos JSON e TOML com `schema_version`, lista de dependências fechada. Adotar exigiria reverter decisões aceitas sem ganho demonstrado |
-| "Rust + Slint continua coerente; sem Electron" | Confirmado | Já é o que existe |
+| "Interface nativa em Rust continua coerente; sem Electron" | Confirmado | Já é o que existe |
 
 ### 9.2 Sobre projetos de PS2 e Android
 
@@ -198,7 +198,6 @@ Legenda: **Confirmado** (verificado nesta sessão na fonte), **Contestado** (a f
 | "A partir do Android 10, apps não podem executar binários do diretório gravável do app" | Confirmado | [Mudanças de comportamento do Android 10](https://developer.android.com/about/versions/10/behavior-changes-10): "Untrusted apps that target Android 10 cannot invoke `execve()` directly on files within the app's home directory" |
 | "A Google Play restringe download de código executável" | Confirmado | [Política da Play](https://support.google.com/googleplay/android-developer/answer/9888379): "an app may not download executable code (such as dex, JAR, .so files) from a source other than Google Play". O texto trata de apps na loja; APK instalado por fora não é citado |
 | "Bibliotecas nativas precisam suportar páginas de 16 KB" | Confirmado | [Guia de 16 KB](https://developer.android.com/guide/practices/page-sizes): exigido na Play para apps com alvo Android 15 ou superior; "NDK version r28 and higher compile 16 KB-aligned by default" |
-| "Slint funciona no Android" | Confirmado em parte | [Documentação do Slint](https://docs.slint.dev/latest/docs/slint/guide/platforms/mobile/android/): feature `backend-android-activity-06`, mínimo API 26, sobre `NativeActivity`. Não encontrei declaração oficial de que Android é plataforma estável. O `slint-ui/cargo-apk2` existe e é um fork |
 | "Começar compilando no PC e exportando o APK" | Confirmado como única opção realista | Decorre das duas primeiras linhas: o aparelho não pode rodar um compilador baixado nem carregar código gerado fora do pacote sem violar a recomendação da plataforma |
 
 ### 9.3 Sobre projetos de PSP

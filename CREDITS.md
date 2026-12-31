@@ -25,28 +25,7 @@ Section 7 lists projects that were only considered. Section 8 lists open points.
 
 ## 1. Code included, adapted or forked
 
-### 1.1 The engine
-
-The engine is not part of this repository. It is a fork that is downloaded and verified on the user's machine by `reforgeon engine prepare`. It is not distributed in any release archive of this project.
-
-| Project | Authors or holder (per its licence) | Upstream | Licence | How it was used | Record |
-| --- | --- | --- | --- | --- | --- |
-| ps2-native-recomp | Copyright (c) 2026 Samir Nuri; Copyright (c) 2026 exoteric33 | <https://github.com/exoteric33/ps2-native-recomp> | MIT | Forked as the maintained engine fork (commit `955a125621343c5dfbb08d3e9724fea4d6bfb299`, tag `reforge-base-955a125`). The pinned snapshot is downloaded and run as a separate process. Spike S1 ran this engine unmodified on three test titles. Four data fixtures in the engine adapter tests carry lines copied verbatim from its scripts, each with the MIT copyright line in its header | `docs/adrs/0003-engine-fork-in-cpp.md`, `docs/engine/pin-record.md`, `crates/reforgeon-engine/src/builtin_pin.toml`, `docs/research/spike-s1.md`, `crates/reforgeon-engine/tests/fixtures/fork-pins/`, `THIRD_PARTY_NOTICES.md` (section "The engine fork") |
-| ps2-web-recomp | Copyright (c) 2026 Samir Nuri | <https://github.com/snuri00/ps2-web-recomp> | MIT | The ancestor of the engine fork: the fork's own README says it is built on this project. This project's own use is recorded as a design reference, and no code from it was taken directly | `THIRD_PARTY_NOTICES.md` (section "The engine fork"), `docs/references.md` |
-
-### 1.2 Material carried inside the engine fork
-
-The engine fork keeps notices for third-party material in its source tree. They are listed in the fork's own `THIRD_PARTY_NOTICES.md` on the branch `reforge/attribution`, which enters the pin with the next pin entry. The names, files and licence texts there are the authority. The summary below follows that file and the summary in this repository's `THIRD_PARTY_NOTICES.md`.
-
-| Project | Authors or holder (per its licence) | Upstream | Licence | How it was used | Record |
-| --- | --- | --- | --- | --- | --- |
-| Play! | Copyright (c) 2006-2026, Jean-Philip Desjardins | <https://github.com/jpd002/Play-> | BSD-2-Clause | The MPEG-2 variable-length code, DCT coefficient and scan tables were adapted in the fork (`runtime/src/ipu/tables.hpp`). The memory-swizzle block tables in `runtime/src/gs/gs.cpp` are credited too, as a conservative choice | Fork `THIRD_PARTY_NOTICES.md` section 2; `docs/plans/016-engine-fork-maintenance-and-attribution.md` (D-9); `THIRD_PARTY_NOTICES.md` |
-| puff.c (zlib `contrib/puff`) | Copyright (C) 2002-2013 Mark Adler | <https://github.com/madler/zlib> | Zlib (zlib-style notice in the file) | The inflate decoder and its tables were rewritten in C++ in the fork as an altered version, marked as such (`runtime/src/gs/gpu/gpu.cpp`) | Fork `THIRD_PARTY_NOTICES.md` section 2; `THIRD_PARTY_NOTICES.md` |
-| mymc | Ross Ridge | <https://github.com/ps2dev/mymc> | The source file `ps2mc_ecc.py` (the ECC routines) carries the header "By Ross Ridge / Public Domain", read in the official repository on 2026-11-28; `mymc.py`, `ps2mc.py` and `gui.py` carry the same two lines. The README.txt says "Pubic Domain" (sic) and the repository description says "A public domain utility". No licence file exists, so the legal effect of these statements is not confirmed (see section 8) | The memory-card error-check bytes (ECC) algorithm and the card layout were used in the fork (`runtime/src/iop/sio2.cpp`, `scripts/mcformat.py`) | Fork `THIRD_PARTY_NOTICES.md` section 2; `THIRD_PARTY_NOTICES.md` |
-| MAME | The file header names "Aaron Giles" as copyright holder; the notice carried in the fork reads "Aaron Giles, MAMEdev, and contributors" | <https://github.com/mamedev/mame> | BSD-3-Clause for the CHD source files (the project as a whole is GPL) | The CHD v5 file layout and the LZMA dictionary alignment in the fork's disc toolkit follow MAME. The BSD-3-Clause notice is carried in the file header (`tools/ps2_disc_toolkit/containers.py`) | Fork `THIRD_PARTY_NOTICES.md` section 2; `THIRD_PARTY_NOTICES.md` |
-| libchdr | Copyright Romain Tisserand | <https://github.com/rtissera/libchdr> | BSD-3-Clause | Named together with MAME in the fork's notice for the same CHD layout. The fork's notice does not name Romain Tisserand (see section 8) | Fork `THIRD_PARTY_NOTICES.md` section 2 |
-
-### 1.3 Fonts bundled in the desktop application
+### 1.1 Fonts bundled in the desktop application
 
 The two fonts are embedded in `reforgeon-app` unmodified. Their licence files are in `crates/reforgeon-app/ui/fonts/` and the full texts are in `THIRD_PARTY_NOTICES.md`.
 
@@ -55,13 +34,13 @@ The two fonts are embedded in `reforgeon-app` unmodified. Their licence files ar
 | Inter 4.1 | Copyright (c) 2016 The Inter Project Authors | <https://github.com/rsms/inter> | OFL-1.1 | Regular, Medium and SemiBold are bundled in the desktop application binary | `THIRD_PARTY_NOTICES.md` (sections "Distributed with the desktop application" and "Bundled fonts"), `crates/reforgeon-app/ui/fonts/Inter-LICENSE.txt` |
 | Liberation Mono 2.1.5 | Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine; copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation | <https://github.com/liberationfonts/liberation-fonts> | OFL-1.1 | Regular is bundled in the desktop application binary | `THIRD_PARTY_NOTICES.md`, `crates/reforgeon-app/ui/fonts/Liberation-LICENSE.txt` |
 
-### 1.4 Installer runtime
+### 1.2 Installer runtime
 
 | Project | Authors or holder (per its licence) | Upstream | Licence | How it was used | Record |
 | --- | --- | --- | --- | --- | --- |
 | Inno Setup 7.1.1 | Copyright (C) 1997-2026 Jordan Russell; portions copyright (C) 2000-2026 Martijn Laan | <https://github.com/jrsoftware/issrc> | Inno Setup License (its own text; it has no SPDX identifier) | The per-user installer is compiled with it, and the compiled installer contains Inno Setup's setup and uninstall code. The compiler is downloaded on the build runner only, pinned by size and SHA-256, and is not redistributed. The portable archive does not contain it | `THIRD_PARTY_NOTICES.md` (section "Installer runtime (Inno Setup)"), `tools/release/installer/inno-pin.toml`, `docs/release/installer.md`, `docs/adrs/0011-distribution-and-updates.md` |
 
-### 1.5 The project website
+### 1.3 The project website
 
 | Project | Authors or holder (per its licence) | Upstream | Licence | How it was used | Record |
 | --- | --- | --- | --- | --- | --- |
@@ -73,11 +52,11 @@ Every crate in the release dependency graph is listed, with its licence, in the 
 
 | Project | Authors or holder (per its licence) | Upstream | Licence | How it was used | Record |
 | --- | --- | --- | --- | --- | --- |
-| Slint 1.19.1 (exact pin) | Copyright © SixtyFPS GmbH (source file headers; the repository licence file names no holder) | <https://github.com/slint-ui/slint> | GPL-3.0-only (the option used), of `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | The GUI toolkit of `reforgeon-app`. The application is distributed under GPL-3.0 as a whole because of this choice. The font, rendering and accessibility crates it brings are listed in `THIRD_PARTY_NOTICES.md` | `docs/adrs/0001-project-license.md`, `docs/adrs/0010-slint-generated-unsafe.md`, `crates/reforgeon-app/Cargo.toml`, `THIRD_PARTY_NOTICES.md` |
+| GPUI Kit (`gpui-kit` 1.0.0) | See the licence files of its crates | crates.io | Apache-2.0 | The user interface toolkit of `reforgeon-app` | `docs/adrs/0020-launcher-ui-in-gpui-kit.md`, `crates/reforgeon-app/Cargo.toml`, `THIRD_PARTY_NOTICES.md` |
 | chd (crate) 0.4.0 | Copyright (c) 2022 Ronny Chan | <https://github.com/SnowflakePowered/chd-rs> | BSD-3-Clause | CHD disc image reading in `reforgeon-disc` | `crates/reforgeon-disc/Cargo.toml`, `THIRD_PARTY_NOTICES.md` |
 | sha2 (crate) 0.11.2 | Copyright (c) 2016-2026 The RustCrypto Project Developers; copyright (c) 2016 Artyom Pavlov | <https://github.com/RustCrypto/hashes> | MIT OR Apache-2.0 | SHA-256 of disc images, pinned archives and files | `crates/*/Cargo.toml`, `THIRD_PARTY_NOTICES.md` |
 | serde 1.0.229 and serde_json 1.0.154 | No holder named in the licence files | <https://github.com/serde-rs/serde>, <https://github.com/serde-rs/json> | MIT OR Apache-2.0 | Data files, JSON output of the command line | `crates/*/Cargo.toml`, `THIRD_PARTY_NOTICES.md` |
-| toml (crate) 1.2.3 | Copyright (c) Individual contributors | <https://github.com/toml-rs/toml> | MIT OR Apache-2.0 | Configuration files and engine pin files | `crates/reforgeon-core/Cargo.toml`, `crates/reforgeon-engine/Cargo.toml`, `THIRD_PARTY_NOTICES.md` |
+| toml (crate) 1.2.3 | Copyright (c) Individual contributors | <https://github.com/toml-rs/toml> | MIT OR Apache-2.0 | Configuration files | `crates/reforgeon-core/Cargo.toml`, `THIRD_PARTY_NOTICES.md` |
 | ulid (crate) 3.0.0 | Copyright (c) 2017 Dylan Hart | <https://github.com/dylanhart/ulid-rs> | MIT | Job identifiers in `reforgeon-core` | `crates/reforgeon-core/Cargo.toml`, `THIRD_PARTY_NOTICES.md` |
 | proptest 1.12.0 | Copyright (c) 2026 FullContact, Inc | <https://github.com/proptest-rs/proptest> | MIT OR Apache-2.0 | Property-based tests (a development dependency of the GH3 extension; the dependency rules allow it for tests only) | `extensions/gh3/Cargo.toml`, `.agents/rules/dependencies.md` |
 | tempfile 3.27.0 | Copyright (c) 2015 Steven Allen | <https://github.com/Stebalien/tempfile> | MIT OR Apache-2.0 | Temporary directories in tests (development dependency) | `crates/reforgeon-cli/Cargo.toml`, `extensions/gh3/Cargo.toml` |
@@ -93,38 +72,14 @@ The website is built from the npm packages below. They are bundled into the publ
 | Floating UI utils 0.2.12 | Copyright (c) 2021-present Floating UI contributors | <https://github.com/floating-ui/floating-ui> | MIT | A dependency of Base UI that ships in the sidebar script | `site/scripts/licenses.ts` output (`dist/licenses/shipped-packages.json`) |
 | Shiki themes 4.6.0 (@shikijs/themes) | Copyright (c) 2021 Pine Wu; copyright (c) 2023 Anthony Fu | <https://github.com/shikijs/shiki> | MIT | The colours of the github-light and github-dark code themes, which are written into the code blocks of the documentation pages. See section 8.1 about the origin of the colours | `site/astro.config.mjs` |
 | Lucide 1.83.0 | Copyright (c) 2026 Lucide Icons and Contributors; the licence file also carries Copyright (c) 2013-present Cole Bemis | <https://github.com/lucide-icons/lucide> | ISC | Icons | `site/package.json` |
-| Fontsource Inter 5.3.0 | Copyright (c) 2024 Ayuhito (packaging); the font itself is Inter, see section 1.3 | <https://github.com/fontsource/fontsource> | MIT (packaging); OFL-1.1 (Inter) | Self-hosted Inter font files for the site | `site/package.json`, `site/src/layouts/Base.astro` |
+| Fontsource Inter 5.3.0 | Copyright (c) 2024 Ayuhito (packaging); the font itself is Inter, see section 1.1 | <https://github.com/fontsource/fontsource> | MIT (packaging); OFL-1.1 (Inter) | Self-hosted Inter font files for the site | `site/package.json`, `site/src/layouts/Base.astro` |
 | TypeScript 6.0.3 | Microsoft Corporation | <https://github.com/microsoft/TypeScript> | Apache-2.0 | Type checking (development only) | `site/package.json` |
 
 ## 3. Tools run as a separate process, or downloaded on the user's machine
 
-None of these is part of a release archive. The engine toolchain is downloaded by `reforgeon engine prepare`, and every archive is checked against a pinned SHA-256 before use.
+None of these is part of a release archive, and none is downloaded on the user's machine by the program.
 
-### 3.1 The engine toolchain
-
-Pinned versions and archive names are in `crates/reforgeon-engine/src/builtin_pin.toml` and `docs/engine/pin-record.md`. The licences in the notices are the maintainers' reading, to be confirmed in `docs/engine/redistribution-review.md` before anything is packaged. The column "Licence" below reflects what each upstream repository states.
-
-| Project | Authors or holder (per its licence) | Upstream | Licence | How it was used | Record |
-| --- | --- | --- | --- | --- | --- |
-| llvm-mingw 20260908 | The llvm-mingw scripts are under ISC (no holder in the first lines of the file); the toolchain is mainly LLVM, Apache-2.0 with LLVM exceptions, plus other components | <https://github.com/mstorsjo/llvm-mingw> | ISC (scripts); the built toolchain follows the licences of its components | Compiler toolchain used to build the engine on the user's machine | `crates/reforgeon-engine/src/builtin_pin.toml`, `THIRD_PARTY_NOTICES.md` |
-| CMake 4.4.4 | Copyright 2000-2026 Kitware, Inc. and Contributors | <https://github.com/Kitware/CMake> | BSD-3-Clause | Build tool | same |
-| Ninja 1.13.2 | The licence file is the Apache-2.0 text; no holder in its first lines | <https://github.com/ninja-build/ninja> | Apache-2.0 | Build tool | same |
-| Python 3.13.16 (embeddable package) | Python Software Foundation and contributors | <https://www.python.org/> | PSF-2.0 | Runs the engine's build scripts | same |
-| MinGit 2.56.0.2 (Git for Windows) | The Git authors; Git for Windows contributors | <https://github.com/git-for-windows/git> | GPL-2.0-only for Git, plus the licences of the bundled tools | Tool used by the engine scripts | same |
-| BusyBox for Windows (FRP-6075) | The BusyBox authors; Ron Yorston for the Windows port | <https://frippery.org/busybox/>, source at <https://github.com/rmyorston/busybox-w32> | GPL-2.0-only | Tool used by the engine scripts | same |
-| wgpu-native v29.0.1.1 | Copyright (c) 2021 The gfx-rs developers | <https://github.com/gfx-rs/wgpu-native> | MIT OR Apache-2.0 | Graphics library downloaded for the engine build | same |
-| SDL2 2.32.10 | Copyright (C) 1997-2026 Sam Lantinga | <https://github.com/libsdl-org/SDL> | Zlib | Window, input and sound library for the engine build (the fork README says SDL2 gives the window, the input and the sound device) | same |
-| DirectX Shader Compiler v1.9.2609 | The repository licence file is the LLVM Release License (University of Illinois/NCSA); the notices also name Microsoft's terms for the package. Not confirmed (see section 8) | <https://github.com/microsoft/DirectXShaderCompiler> | LLVM Release License (NCSA) for the repository; package terms not confirmed | Shader compiler downloaded for the engine build | same, `docs/engine/redistribution-review.md` |
-
-If a later release distributes MinGit, BusyBox or a GPL or LGPL part of llvm-mingw, the corresponding source and the licence text become a condition of that release, as `THIRD_PARTY_NOTICES.md` says.
-
-### 3.2 Patch data
-
-| Project | Authors or holder (per its licence) | Upstream | Licence | How it was used | Record |
-| --- | --- | --- | --- | --- | --- |
-| pcsx2_patches | No holder or licence stated | <https://github.com/PCSX2/pcsx2_patches> | No licence file (not confirmed) | Optional `.pnach` patch files. The engine fork's script `scripts/pnach.py` downloads a game's patch file from this repository on the user's machine when the user asks. Nothing is redistributed and the project repository ships no patch file | `docs/research/emulators.md` (section "pcsx2_patches"), fork `README.md` and `scripts/pnach.py`, `docs/plans/011-cheats-and-patches.md` (AC-12) |
-
-### 3.3 Development and release tools
+### 3.1 Development and release tools
 
 | Project | Authors or holder (per its licence) | Upstream | Licence | How it was used | Record |
 | --- | --- | --- | --- | --- | --- |
@@ -156,7 +111,9 @@ No code was copied from these projects, unless the entry says otherwise. The lic
 | --- | --- | --- | --- | --- | --- |
 | PINE protocol draft | Copyright (c) 2020 Gauvain "GovanifY" Roussel-Tarbouriech | <https://github.com/GovanifY/pine> | MIT | The wire format, opcodes and endpoint rules of PCSX2's IPC, implemented in `reforgeon-oracle` from the public specification. No third-party code was read | `crates/reforgeon-oracle/src/wire.rs`, `crates/reforgeon-oracle/src/transport.rs` |
 | pine-ipc-rs (crate 1.0.2) | Copyright (c) 2024 triph | <https://github.com/entriphy/pine-ipc-rs> | MIT | Its public command enum was used only to settle a numbering error in the draft above. No code was read | `crates/reforgeon-oracle/src/wire.rs` |
-| ps2sdk | No holder in the first lines of its licence file | <https://github.com/ps2dev/ps2sdk> | AFL-2.0 | The public layout of IOP modules (`.iopmod`) was used for module inspection. No SDK code was read or copied. The engine fork also reimplements IOP module behaviour, export numbers and structure layouts from the public source; the fork's notice carries the licence text | `crates/reforgeon-analysis/src/iop.rs`, `docs/references.md`, fork `THIRD_PARTY_NOTICES.md` section 2 |
+| ps2sdk | No holder in the first lines of its licence file | <https://github.com/ps2dev/ps2sdk> | AFL-2.0 | The public layout of IOP modules (`.iopmod`) was used for module inspection. No SDK code was read or copied | `crates/reforgeon-analysis/src/iop.rs`, `docs/references.md` |
+| ps2-native-recomp | Copyright (c) 2026 Samir Nuri; Copyright (c) 2026 exoteric33 | <https://github.com/exoteric33/ps2-native-recomp> | MIT | Releases published before 2026-12-22 downloaded a fork of it and ran it as a separate process. It was removed then (ADR-0021); no code of it is in the repository now. The notices for the material it carries are in the fork's own `THIRD_PARTY_NOTICES.md` | `docs/adrs/0003-engine-fork-in-cpp.md`, `docs/adrs/0021-agpl-licence-and-own-rust-engine.md`, `docs/engine/pin-record.md`, `docs/research/spike-s1.md` |
+| ps2-web-recomp | Copyright (c) 2026 Samir Nuri | <https://github.com/snuri00/ps2-web-recomp> | MIT | The ancestor of that fork, and a design reference of this project. No code was taken from it directly | `docs/references.md` |
 | N64Recomp | Copyright (c) 2024 Wiseguy | <https://github.com/N64Recomp/N64Recomp> | MIT | Design reference: function-per-symbol code emission, lookup table for indirect calls, overlay and patch model | `docs/references.md`, `docs/research/compiler-architecture.md` |
 | XenonRecomp | Copyright (c) 2025 hedge-dev and contributors | <https://github.com/hedge-dev/XenonRecomp> | MIT | Design reference: jump-table detection, hash dispatch, output splitting | `docs/references.md`, `docs/research/compiler-architecture.md` |
 | kirikae | Copyright (c) 2026 The Kirikae authors | <https://github.com/Cor3Duo/kirikae> | MIT OR Apache-2.0 (the repository has both licence files) | Design reference for a Rust recompiler with an interpreter fallback (spike S2) | `docs/references.md`, `docs/research/compiler-architecture.md` |
@@ -225,14 +182,10 @@ These appear in the project's records only as options that were looked at or rul
 
 ### 8.1 Licences not confirmed
 
-- mymc (Ross Ridge): the source headers (for example `ps2mc_ecc.py`) say "Public Domain", the README.txt says "Pubic Domain" (sic) and the repository description says public domain, with no licence file. The legal effect of a plain statement without a licence text is not confirmed. The fork's notice already says "licence to be confirmed".
-- pcsx2_patches: no licence file in the repository. Patch files are downloaded on the user's machine and not redistributed.
 - paraLLEl-GS: GitHub reports LGPL-3.0, but no licence file was found at the usual names.
-- DirectX Shader Compiler: the repository licence file is the LLVM Release License. The "Microsoft's own terms" statement in the notices relates to the release package, and its licence files were not read.
 - ps2tek: no licence file found. Consulted online and not copied.
 - Shipwright, sm64ex, Render96ex, ES-DE, audio2chart, Semantic Versioning: no licence file found by the usual names.
 - The colours of the Shiki code themes: the package licence file names Pine Wu and Anthony Fu. The github-light and github-dark colours come from the GitHub themes that Shiki bundles. Where those themes originate, and under which licence, was not read for this file.
-- Python, MinGit, BusyBox and llvm-mingw: the licences of the bundled tools inside each archive were not read one by one. The archives are downloaded, not distributed.
 - PS2BiosRebuild: the SPDX identifier is not confirmed (the licence text is permission-only wording).
 
 ### 8.2 Uses not recorded

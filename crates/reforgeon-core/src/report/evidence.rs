@@ -9,13 +9,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use reforgeon_disc::GameId;
-use reforgeon_engine::BuildId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::attest::validate_content;
 use super::types::{Method, level_text};
 use crate::build::ManifestEngine;
+use crate::build_id::BuildId;
 use crate::compat::CompatLevel;
 use crate::error::{CoreError, ErrorCode};
 use crate::layout::{DataDirLayout, create_private_dir};
