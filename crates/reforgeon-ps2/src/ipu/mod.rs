@@ -71,6 +71,9 @@ enum BdecPhase {
 	BlockDc,
 	BlockAc,
 	DrainOut,
+	CheckEnd,
+	ScanStartCode,
+	LoadTop,
 }
 
 /// Resumable state for an `IDEC` intra-slice decode.
@@ -122,6 +125,8 @@ pub struct IpuState {
 	/// `IPU_CMD.DATA` (low 32 bits) and `IPU_TOP` (low 32 bits).
 	cmd_data: u32,
 	top_data: u32,
+	/// True when the most recent command was `FDEC` or `VDEC` (whose result lives in `cmd_data`).
+	last_cmd_is_dec: bool,
 
 	/// `IPU_CTRL` fields.
 	cbp: u8,
@@ -149,6 +154,16 @@ pub struct IpuState {
 	/// Set when `SCD` or `ECD` or command completion should notify INTC 8 if enabled.
 	pub irq: bool,
 	pub commands_run: u64,
+	/// Per-opcode execution count (`0..10` = `BCLR..SETTH`).
+	pub op_counts: [u64; 10],
+	/// Total `ECD` (error code detected) and `SCD` (start code detected) events.
+	pub ecd_count: u64,
+	pub scd_count: u64,
+	/// Optional command trace (only filled when enabled by `trace_boot`).
+	pub trace_events: bool,
+	pub trace_log: Vec<String>,
+	last_cmd_word: u32,
+	last_top_before: u32,
 }
 
 impl Default for IpuState {
@@ -170,6 +185,7 @@ impl IpuState {
 			pending_out: VecDeque::new(),
 			cmd_data: 0,
 			top_data: 0,
+			last_cmd_is_dec: false,
 			cbp: 0,
 			ecd: false,
 			scd: false,
@@ -188,6 +204,13 @@ impl IpuState {
 			active: None,
 			irq: false,
 			commands_run: 0,
+			op_counts: [0; 10],
+			ecd_count: 0,
+			scd_count: 0,
+			trace_events: false,
+			trace_log: Vec::new(),
+			last_cmd_word: 0,
+			last_top_before: 0,
 		}
 	}
 
@@ -213,11 +236,18 @@ impl IpuState {
 	#[must_use]
 	pub fn read_reg_u32(&self, offset: u32) -> u32 {
 		match offset {
-			0x00 => self.cmd_data,
-			0x04 | 0x34 => u32::from(self.is_busy()) << 31,
+			0x00 => {
+				if self.last_cmd_is_dec {
+					self.cmd_data
+				} else {
+					self.top_data
+				}
+			}
+			0x04 => u32::from(self.is_busy()) << 31,
 			0x10 => self.read_ctrl(),
 			0x20 => self.read_bp(),
 			0x30 => self.top_data,
+			0x34 => u32::from(self.is_busy() || self.available_bits() < 32) << 31,
 			_ => 0,
 		}
 	}
@@ -292,6 +322,7 @@ impl IpuState {
 		self.active = None;
 		self.cmd_data = 0;
 		self.top_data = 0;
+		self.last_cmd_is_dec = false;
 		self.reset_dc_predictors();
 	}
 
@@ -456,11 +487,18 @@ impl IpuState {
 		}
 	}
 
+	#[expect(clippy::too_many_lines, reason = "one arm per PS2 IPU command opcode")]
 	fn start_command(&mut self, value: u32) {
 		self.commands_run = self.commands_run.saturating_add(1);
 		self.ecd = false;
 		self.scd = false;
 		let opcode = (value >> 28) & 0xF;
+		self.last_cmd_is_dec = matches!(opcode, 0x3 | 0x4);
+		self.last_cmd_word = value;
+		self.last_top_before = self.top_data;
+		if let Some(slot) = self.op_counts.get_mut(opcode as usize) {
+			*slot = slot.saturating_add(1);
+		}
 		match opcode {
 			// BCLR: clear input FIFO and set bit offset
 			0x0 => {
@@ -598,6 +636,27 @@ impl IpuState {
 			ActiveCommand::Idec(state) => self.step_idec(state),
 		};
 		if done {
+			if self.ecd {
+				self.ecd_count = self.ecd_count.saturating_add(1);
+			}
+			if self.scd {
+				self.scd_count = self.scd_count.saturating_add(1);
+			}
+			if self.trace_events && self.trace_log.len() < 48 {
+				let op = (self.last_cmd_word >> 28) & 0xF;
+				if op != 4 || self.trace_log.len() < 8 || self.ecd {
+					self.trace_log.push(format!(
+						"op={op} w=0x{:08X} top0=0x{:08X} data=0x{:08X} top=0x{:08X} ctrl=0x{:08X} ecd={} scd={}",
+						self.last_cmd_word,
+						self.last_top_before,
+						self.cmd_data,
+						self.top_data,
+						self.read_ctrl(),
+						u8::from(self.ecd),
+						u8::from(self.scd),
+					));
+				}
+			}
 			self.irq = true;
 		} else {
 			self.active = Some(cmd);
@@ -961,6 +1020,10 @@ impl IpuState {
 		}
 	}
 
+	#[expect(
+		clippy::too_many_lines,
+		reason = "resumable BDEC macroblock state machine"
+	)]
 	fn step_bdec(&mut self, st: &mut BdecState) -> bool {
 		loop {
 			match st.phase {
@@ -1024,6 +1087,10 @@ impl IpuState {
 								for s in &mut st.coeffs {
 									*s = (*s + 128).clamp(0, 255);
 								}
+							} else {
+								for s in &mut st.coeffs {
+									*s = (*s).clamp(-256, 255);
+								}
 							}
 							st.blocks[st.block_idx] = st.coeffs;
 							st.block_idx += 1;
@@ -1035,8 +1102,47 @@ impl IpuState {
 				}
 				BdecPhase::DrainOut => {
 					self.flush_out_fifo();
+					if !self.pending_out.is_empty() {
+						return false;
+					}
+					st.phase = BdecPhase::CheckEnd;
+				}
+				BdecPhase::CheckEnd => {
+					if self.available_bits() < 8 {
+						return false;
+					}
+					if self.peek_bits(8) == Some(0) {
+						let rem = self.bp % 8;
+						if rem != 0 {
+							self.advance_bits(8 - rem);
+						}
+						st.phase = BdecPhase::ScanStartCode;
+					} else {
+						st.phase = BdecPhase::LoadTop;
+					}
+				}
+				BdecPhase::ScanStartCode => {
+					if self.available_bits() < 24 {
+						return false;
+					}
+					let top24 = self.peek_bits(24).unwrap_or(0);
+					if top24 != 0 {
+						if top24 == 1 {
+							self.scd = true;
+						} else {
+							self.ecd = true;
+						}
+						st.phase = BdecPhase::LoadTop;
+					} else {
+						self.advance_bits(8);
+					}
+				}
+				BdecPhase::LoadTop => {
+					if self.available_bits() < 32 {
+						return false;
+					}
 					self.update_top();
-					return self.pending_out.is_empty();
+					return true;
 				}
 			}
 		}
@@ -1357,5 +1463,56 @@ mod tests {
 		}
 		assert_eq!(out.len(), 64);
 		assert_eq!(&out[0][0..4], &[255, 255, 255, 0x80]);
+	}
+
+	#[test]
+	fn bdec_sets_scd_on_trailing_start_code_and_reports_bstop() {
+		let mut ipu = IpuState::new();
+		// Empty input FIFO reports BSTOP = 1 in IPU_TOP high word (0x34).
+		assert_ne!(ipu.read_reg_u32(0x34) & (1 << 31), 0);
+
+		// Build 6 intra blocks with DC diff=0 (luma '100', chroma '00') and immediate EOB ('10'):
+		// 4 luma blocks = 4 * 5 bits (10010) = 20 bits; 2 chroma blocks = 2 * 4 bits (0010) = 8 bits;
+		// total = 28 bits, followed by 4 zero padding bits -> byte-aligned 0x0000_0101 start code.
+		let mut bits = 0u32;
+		let mut push_bits = |val: u32, len: u32, used: &mut u32| {
+			bits = (bits << len) | val;
+			*used += len;
+		};
+		let mut used = 0u32;
+		for _ in 0..4 {
+			push_bits(0b10010, 5, &mut used);
+		}
+		for _ in 0..2 {
+			push_bits(0b0010, 4, &mut used);
+		}
+		push_bits(0, 4, &mut used); // align to 32 bits (4 bytes)
+		assert_eq!(used, 32);
+
+		let mut qw = [0u8; 16];
+		qw[0..4].copy_from_slice(&bits.to_be_bytes());
+		qw[4..8].copy_from_slice(&0x0000_0101u32.to_be_bytes());
+		assert!(ipu.push_in_qword(qw));
+		assert_eq!(ipu.read_reg_u32(0x34) & (1 << 31), 0);
+
+		// BDEC: MBI=1 (intra), DCR=1, DT=0, QSC=1, FB=0
+		ipu.write_reg_u32(0x00, 0x2C01_0000);
+		let mut out = Vec::new();
+		while ipu.is_busy() || ipu.has_output() {
+			while let Some(q) = ipu.pop_out_qword() {
+				out.push(q);
+			}
+			ipu.step();
+		}
+		assert_eq!(out.len(), 48);
+		let ctrl = ipu.read_reg_u32(0x10);
+		assert_eq!(ctrl & (1 << 14), 0, "ECD must stay clear");
+		assert_ne!(
+			ctrl & (1 << 15),
+			0,
+			"SCD must be set on 0x000001 start code"
+		);
+		assert_eq!(ipu.read_reg_u32(0x30), 0x0000_0101);
+		assert_eq!(ipu.read_reg_u32(0x00), 0x0000_0101);
 	}
 }

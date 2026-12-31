@@ -248,6 +248,12 @@ impl Iop {
 		self.rpc.commands.contains_key(&id)
 	}
 
+	/// Command IDs registered by loaded IOP modules via `sceSifAddCmdHandler`.
+	#[must_use]
+	pub fn command_ids(&self) -> Vec<u32> {
+		self.rpc.commands.keys().copied().collect()
+	}
+
 	/// Delivers a command packet of the EE to the module handler for it.
 	pub(crate) fn command(&mut self, id: u32, packet: &[u8], ram: &mut [u8]) {
 		let Some(&(entry, argument, gp)) = self.rpc.commands.get(&id) else {

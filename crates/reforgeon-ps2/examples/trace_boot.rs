@@ -117,6 +117,12 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		}
 	};
 	let mut machine = Ps2Machine::new();
+	if env::var_os("REFORGEON_TRACE_IOP").is_some() {
+		machine.ee.sif.iop.enable_call_trace();
+	}
+	if env::var_os("REFORGEON_TRACE_HW").is_some() {
+		machine.ee.ipu.trace_events = true;
+	}
 	machine.attach_disc(disc);
 	machine.ee.load_elf(&elf);
 
@@ -427,13 +433,26 @@ fn trace_one(iso_path: &Path, budget: u64) {
 		);
 		if machine.ee.ipu.commands_run > 0 {
 			println!(
-				"  ipu cmds={} ctrl=0x{:08X} bp=0x{:08X} cmd=0x{:08X} top=0x{:08X}",
+				"  ipu cmds={} ops={:?} ecd={} scd={} ctrl=0x{:08X} bp=0x{:08X} cmd=0x{:08X} top=0x{:08X}",
 				machine.ee.ipu.commands_run,
+				machine.ee.ipu.op_counts,
+				machine.ee.ipu.ecd_count,
+				machine.ee.ipu.scd_count,
 				machine.ee.ipu.read_reg_u32(0x10),
 				machine.ee.ipu.read_reg_u32(0x20),
 				machine.ee.ipu.read_reg_u32(0x00),
 				machine.ee.ipu.read_reg_u32(0x30),
 			);
+			for entry in &machine.ee.ipu.trace_log {
+				println!("    ipu {entry}");
+			}
+		}
+		let iop_cmds = machine.ee.sif.iop.command_ids();
+		if !iop_cmds.is_empty() {
+			println!("  iop cmds={iop_cmds:08X?}");
+		}
+		for call in machine.ee.sif.iop.recent_calls() {
+			println!("    iop {call}");
 		}
 		for ch in [0usize, 1, 2, 3, 4, 5, 6, 8, 9] {
 			let c = machine.ee.dmac.channels[ch];

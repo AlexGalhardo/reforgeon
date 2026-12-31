@@ -353,14 +353,26 @@ impl SifState {
 			} else {
 				0
 			};
-			let is_sys_cmd = (0x8000_0000..=0x8000_0020).contains(&cid);
-			if is_sys_cmd {
+			let is_builtin_sys_cmd = matches!(
+				cid,
+				SIF_CMD_CHANGE_SADDR
+					| SIF_CMD_INIT
+					| SIF_CMD_SET_SREG
+					| SIF_CMD_RESET
+					| SIF_CMD_RDATA
+					| SIF_CMD_REND
+					| SIF_CMD_BIND
+					| SIF_CMD_CALL
+			);
+			let to_cmd_buf = (dst & 0x001F_FFFF) == (self.sys_regs[0] & 0x001F_FFFF);
+			if is_builtin_sys_cmd {
 				self.process_sif_packet(&payload, ram);
-			} else if (dst & 0x001F_FFFF) == (self.sys_regs[0] & 0x001F_FFFF)
-				&& payload.len() >= 16
-				&& self.iop.handles_command(cid)
-			{
-				// A module's own command, sent to the IOP's command buffer.
+			} else if to_cmd_buf && payload.len() >= 16 && self.iop.handles_command(cid) {
+				// A module's own command (including 0x8000_0010+ system IDs registered by a driver),
+				// sent to the IOP's command buffer.
+				if !self.seen_cids.contains(&cid) && self.seen_cids.len() < 32 {
+					self.seen_cids.push(cid);
+				}
 				self.iop.command(cid, &payload, &mut self.iop_ram);
 			} else {
 				self.last_send_payload = payload;

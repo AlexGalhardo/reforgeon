@@ -960,3 +960,43 @@ fn is_answered_keeps_custom_fileio_driver_and_skips_system_fileio() {
 	));
 	assert!(super::is_answered("", "cdrom0:\\IOP\\FILEIO.IRX"));
 }
+
+#[test]
+fn sif_set_dma_routes_iop_registered_system_range_command() {
+	const MARK: u32 = DATA + 0x100;
+	const CMD_ID: u32 = 0x8000_0014;
+	let mut guest = Guest::new(&[("sifcmd", &[10])]);
+
+	let handler = guest.prologue();
+	guest.address(T0, MARK);
+	guest.emit(&[lw(T1, A0, 16), NOP, sw(T1, T0, 0)]);
+	guest.epilogue(0);
+
+	let start = guest.prologue();
+	guest.address(A1, handler);
+	guest.emit(&[lui(A0, CMD_ID >> 16), ori(A0, A0, CMD_ID & 0xFFFF)]);
+	guest.call("sifcmd", 10, addu(A2, 0, 0));
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	assert_eq!(machine.load(&guest.build(start)), (1, 0));
+	assert_eq!(machine.sif.iop.command_ids(), vec![CMD_ID]);
+
+	// Build a 1-descriptor SifSetDma transferring a 0x8000_0014 packet to IOP_CMD_BUFFER.
+	let pkt_addr = 0x0011_0000u32;
+	write_u32(&mut machine.ram, pkt_addr, 24);
+	write_u32(&mut machine.ram, pkt_addr + 8, CMD_ID);
+	write_u32(&mut machine.ram, pkt_addr + 16, 0xDEAD_BEEF);
+	write_u32(&mut machine.ram, DESCRIPTORS, pkt_addr);
+	write_u32(&mut machine.ram, DESCRIPTORS + 4, machine.sif.sys_regs[0]);
+	write_u32(&mut machine.ram, DESCRIPTORS + 8, 24);
+	write_u32(&mut machine.ram, DESCRIPTORS + 12, 0);
+
+	machine
+		.sif
+		.execute_sif_set_dma(DESCRIPTORS, 1, &mut machine.ram);
+	machine.run(20_000);
+
+	let base = machine.module_base();
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + MARK), 0xDEAD_BEEF);
+}

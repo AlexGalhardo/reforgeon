@@ -280,6 +280,8 @@ pub struct Iop {
 	sio2_out_pending: bool,
 	/// Saved cursor for IOP `sysclib:35` (`strtok`).
 	strtok_cursor: u32,
+	/// Optional ring buffer of recent IOP kernel calls (populated only when tracing is enabled).
+	recent_calls: Option<VecDeque<String>>,
 }
 
 impl Default for Iop {
@@ -319,6 +321,7 @@ impl Iop {
 			settling: 0,
 			sio2_out_pending: false,
 			strtok_cursor: 0,
+			recent_calls: None,
 		}
 	}
 
@@ -333,6 +336,9 @@ impl Iop {
 		fresh.samples = self.samples;
 		fresh.unimplemented = std::mem::take(&mut self.unimplemented);
 		fresh.messages = std::mem::take(&mut self.messages);
+		if self.recent_calls.is_some() {
+			fresh.recent_calls = Some(VecDeque::with_capacity(64));
+		}
 		fresh.disc_reads = self.disc_reads;
 		*self = fresh;
 	}
@@ -413,6 +419,21 @@ impl Iop {
 	#[must_use]
 	pub fn unknown_registers(&self) -> Vec<u32> {
 		self.io.unknown.iter().copied().collect()
+	}
+
+	/// Enables bounded IOP kernel-call tracing (metadata only, preserved across resets).
+	pub fn enable_call_trace(&mut self) {
+		if self.recent_calls.is_none() {
+			self.recent_calls = Some(VecDeque::with_capacity(64));
+		}
+	}
+
+	/// Recent IOP kernel calls when tracing is enabled (metadata only).
+	#[must_use]
+	pub fn recent_calls(&self) -> &[String] {
+		self.recent_calls
+			.as_ref()
+			.map_or(&[], |calls| calls.as_slices().0)
 	}
 
 	/// One line per thread: identifier, priority, state and address.
@@ -679,6 +700,14 @@ impl Iop {
 		// Return first: a function that blocks or calls module code overrides it.
 		let ra = self.cpu.reg(31);
 		self.cpu.jump(ra);
+		let tracing = self.recent_calls.is_some();
+		let trace_a0 = if tracing { self.cpu.reg(4) } else { 0 };
+		let trace_a1 = if tracing { self.cpu.reg(5) } else { 0 };
+		let trace_tid = if tracing {
+			self.threads.current().unwrap_or(0)
+		} else {
+			0
+		};
 		let result = match stub.library.as_str() {
 			"sysmem" => self.sysmem(stub.ordinal, env),
 			"loadcore" => self.loadcore(stub.ordinal, env),
@@ -700,6 +729,22 @@ impl Iop {
 			"usbd" => Self::usbd(stub.ordinal),
 			_ => Call::Missing,
 		};
+		if let Some(calls) = &mut self.recent_calls {
+			let ret = match result {
+				Call::Return(v) => format!("0x{v:X}"),
+				Call::Done => "done".to_owned(),
+				Call::Missing => "MISSING".to_owned(),
+			};
+			let entry = format!(
+				"T{trace_tid} {} {}:{}({trace_a0:X},{trace_a1:X})->{ret} ra={ra:05X}",
+				stub.module, stub.library, stub.ordinal
+			);
+			if calls.len() >= 64 {
+				calls.pop_front();
+			}
+			calls.push_back(entry);
+			calls.make_contiguous();
+		}
 		match result {
 			Call::Return(value) => self.cpu.set(2, value),
 			Call::Done => {}
