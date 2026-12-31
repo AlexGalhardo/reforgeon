@@ -641,6 +641,7 @@ impl Iop {
 			"thsemap" => self.thsemap(stub.ordinal, env),
 			"thevent" => self.thevent(stub.ordinal, env),
 			"thmsgbx" => self.thmsgbx(stub.ordinal, env),
+			"thfpool" => self.thfpool(stub.ordinal, env),
 			"vblank" => self.vblank_library(stub.ordinal, env),
 			"timrman" => self.timrman(stub.ordinal, env),
 			"sysclib" => self.sysclib(stub.ordinal, env),
@@ -649,6 +650,7 @@ impl Iop {
 			"sifcmd" => self.sifcmd(stub.ordinal, env),
 			"cdvdman" => self.cdvdman(stub.ordinal, env),
 			"ioman" | "iomanx" => self.ioman(stub.ordinal, env),
+			"usbd" => Self::usbd(stub.ordinal),
 			_ => Call::Missing,
 		};
 		match result {
@@ -734,6 +736,21 @@ impl Iop {
 				let table = self.argument(env.ram, 0);
 				Call::Return(self.release_library(env.ram, table))
 			}
+			_ => Call::Missing,
+		}
+	}
+
+	/// `usbd` with an empty USB bus: driver registration succeeds so USB peripheral drivers
+	/// (such as wheel modules) stay resident and report zero connected devices.
+	const fn usbd(ordinal: u16) -> Call {
+		match ordinal {
+			// Driver registration, descriptor scan and private-data queries on an empty bus:
+			// Register/UnregisterLdd, ScanStaticDescriptor, Set/GetPrivateData, ClosePipe,
+			// Register/UnregisterAutoloader, ChangeThreadPriority.
+			4..=8 | 10 | 14..=16 => Call::Return(0),
+			// OpenPipe, TransferPipe, OpenPipeAligned, GetDeviceLocation, GetReportDescriptor,
+			// MultiIsochronousTransfer: invalid device/pipe on an empty bus.
+			9 | 11..=13 | 17 | 18 => Call::Return(u32::MAX),
 			_ => Call::Missing,
 		}
 	}

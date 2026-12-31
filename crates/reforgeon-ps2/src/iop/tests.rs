@@ -645,3 +645,109 @@ fn a_crashing_module_is_stopped_and_still_answered() {
 	assert_eq!((id, result), (1, 1));
 	assert!(machine.sif.iop.messages()[0].0.starts_with("fault:"));
 }
+
+#[test]
+fn fixed_length_pools_allocate_block_and_free_blocks() {
+	const PARAM: u32 = DATA + 0x200;
+	const INFO: u32 = DATA + 0x240;
+	const POOL_ID: u32 = DATA + 0x280;
+	const BLOCK_PTR: u32 = DATA + 0x284;
+	const WAITER_PTR: u32 = DATA + 0x288;
+	const POLL_EMPTY: u32 = DATA + 0x28C;
+
+	let mut guest = Guest::new(&[("thbase", &[4, 6, 33]), ("thfpool", &[4, 5, 6, 7, 9, 11])]);
+
+	// High-priority waiter blocks in AllocateFpl until the lower-priority thread frees the sole block.
+	let waiter = guest.prologue();
+	guest.address(T0, POOL_ID);
+	guest.emit(&[lw(A0, T0, 0), NOP]);
+	guest.call("thfpool", 6, NOP);
+	guest.address(T0, WAITER_PTR);
+	guest.emit(&[sw(V0, T0, 0)]);
+	guest.log(2);
+	guest.epilogue(0);
+
+	// Releaser delays briefly, then frees the first block so the waiter wakes with the same pointer.
+	let releaser = guest.prologue();
+	guest.call("thbase", 33, addiu(A0, 0, 50));
+	guest.log(1);
+	guest.address(T0, POOL_ID);
+	guest.address(T1, BLOCK_PTR);
+	guest.emit(&[lw(A0, T0, 0), lw(A1, T1, 0), NOP]);
+	guest.call("thfpool", 9, NOP);
+	guest.address(T0, POOL_ID);
+	guest.emit(&[lw(A0, T0, 0), NOP]);
+	guest.address(A1, INFO);
+	guest.call("thfpool", 11, NOP);
+	guest.epilogue(0);
+
+	let start = guest.prologue();
+	// Create a 1-block pool of 32-byte blocks.
+	guest.address(T0, PARAM);
+	guest.emit(&[
+		sw(0, T0, 0),
+		addiu(T1, 0, 0x77),
+		sw(T1, T0, 4),
+		addiu(T1, 0, 32),
+		sw(T1, T0, 8),
+		addiu(T1, 0, 1),
+		sw(T1, T0, 12),
+		addu(A0, T0, 0),
+	]);
+	guest.call("thfpool", 4, NOP);
+	guest.address(T0, POOL_ID);
+	guest.emit(&[sw(V0, T0, 0), addu(S0, V0, 0)]);
+	// First poll succeeds; second poll returns NULL because the pool is exhausted.
+	guest.call("thfpool", 7, addu(A0, S0, 0));
+	guest.address(T0, BLOCK_PTR);
+	guest.emit(&[sw(V0, T0, 0)]);
+	guest.call("thfpool", 7, addu(A0, S0, 0));
+	guest.address(T0, POLL_EMPTY);
+	guest.emit(&[sw(V0, T0, 0)]);
+	guest.spawn(waiter, 15);
+	guest.spawn(releaser, 25);
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	assert_eq!(machine.load(&guest.build(start)), (1, 0));
+	machine.run(20_000);
+
+	let base = machine.module_base();
+	let first = read_u32(&machine.sif.iop_ram, base + BLOCK_PTR);
+	let empty = read_u32(&machine.sif.iop_ram, base + POLL_EMPTY);
+	let woken = read_u32(&machine.sif.iop_ram, base + WAITER_PTR);
+	assert_ne!(first, 0, "first pAllocateFpl returns a block");
+	assert_eq!(empty, 0, "second pAllocateFpl returns NULL when empty");
+	assert_eq!(woken, first, "blocked AllocateFpl receives the freed block");
+	assert_eq!(machine.log(), [1, 2]);
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + INFO + 8), 32);
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + INFO + 12), 1);
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + INFO + 16), 0);
+	assert_eq!(machine.sif.iop.unimplemented(), []);
+}
+
+#[test]
+fn usbd_accepts_driver_registration_on_an_empty_bus() {
+	const RESULTS: u32 = DATA + 0x200;
+	let mut guest = Guest::new(&[("usbd", &[4, 5, 6, 9])]);
+	let start = guest.prologue();
+	guest.address(S0, RESULTS);
+	guest.call("usbd", 4, addu(A0, S0, 0));
+	guest.emit(&[sw(V0, S0, 0)]);
+	guest.call("usbd", 6, addu(A0, 0, 0));
+	guest.emit(&[sw(V0, S0, 4)]);
+	guest.call("usbd", 9, addu(A0, 0, 0));
+	guest.emit(&[sw(V0, S0, 8)]);
+	guest.call("usbd", 5, addu(A0, S0, 0));
+	guest.emit(&[sw(V0, S0, 12)]);
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	assert_eq!(machine.load(&guest.build(start)), (1, 0));
+	let base = machine.module_base();
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + RESULTS), 0);
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + RESULTS + 4), 0);
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + RESULTS + 8), u32::MAX);
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + RESULTS + 12), 0);
+	assert_eq!(machine.sif.iop.unimplemented(), []);
+}

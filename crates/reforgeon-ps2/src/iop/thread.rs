@@ -36,6 +36,8 @@ pub(super) enum Wait {
 		id: i32,
 		result: u32,
 	},
+	/// A block from a fixed-length memory pool (`AllocateFpl`).
+	Fpl(i32),
 	/// The start of the vertical blank, or its end.
 	Vblank {
 		end: bool,
@@ -384,6 +386,7 @@ impl Iop {
 			State::Waiting(Wait::Sema(s)) => (3, s),
 			State::Waiting(Wait::Event { id, .. }) => (4, id),
 			State::Waiting(Wait::Mbox { id, .. }) => (5, id),
+			State::Waiting(Wait::Fpl(f)) => (7, f),
 			_ => (0, 0),
 		};
 		let words = [
