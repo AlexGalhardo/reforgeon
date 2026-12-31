@@ -802,7 +802,13 @@ impl KernelHle {
 			0x71 => {
 				// GsPutIMR
 				let prev = self.gs_imr;
-				self.gs_imr = ee.gpr_u64(4);
+				let next = ee.gpr_u64(4);
+				self.gs_imr = next;
+				let unmasked = prev & !next;
+				let active = (ee.gs.csr & 0x000F) << 8;
+				if unmasked & active != 0 {
+					ee.intc_stat |= 1;
+				}
 				ee.set_gpr_u64(2, prev);
 				StepOutcome::Continue
 			}
@@ -1446,8 +1452,24 @@ impl EeState {
 		}
 	}
 
+	/// Writes `GS_IMR` (`0x1200_1010`), raising `INTC 0` if an already-set `GS_CSR` event
+	/// transitions from masked to unmasked.
+	pub(crate) fn write_gs_imr(&mut self, val: u64) {
+		let prev = self.kernel.gs_imr;
+		self.kernel.gs_imr = val;
+		let unmasked = prev & !val;
+		let active = (self.gs.csr & 0x000F) << 8;
+		if unmasked & active != 0 {
+			self.intc_stat |= 1;
+		}
+	}
+
 	pub fn write_u64(&mut self, addr: u32, val: u64) {
 		let phys = addr & 0x1FFF_FFFF;
+		if phys == 0x1200_1010 {
+			self.write_gs_imr(val);
+			return;
+		}
 		if (0x1200_0000..=0x1200_1080).contains(&phys) {
 			self.gs.write_privileged(phys, val);
 			return;
@@ -3565,5 +3587,43 @@ mod tests {
 		k.handle_syscall(&mut ee);
 		assert_eq!(ee.gpr_u32(2), sid, "WaitSema must return sid on PS2 EE ABI");
 		ee.kernel = k;
+	}
+
+	#[test]
+	fn sd_write_to_gs_imr_unmasks_gs_finish_and_signal_interrupts() {
+		let mut ee = EeState::new();
+		let gif_ad = |reg: u128, val: u128| -> Vec<u8> {
+			let tag = 1u128 | (1 << 15) | (1 << 60) | (0x0E << 64);
+			[tag, val | (reg << 64)]
+				.iter()
+				.flat_map(|qw| qw.to_le_bytes())
+				.collect()
+		};
+		// GS_IMR starts with all events masked (0xFF00).
+		assert_eq!(ee.kernel.gs_imr, 0xFF00);
+		// 64-bit `sd` write to GS_IMR (0x1200_1010) unmasking FINISH (bit 9) and SIGNAL (bit 8).
+		ee.write_u64(0x1200_1010, 0xFC00);
+		assert_eq!(ee.kernel.gs_imr, 0xFC00);
+		// Send a GIF A+D FINISH (0x61) write and run events: INTC 0 (GS) must be raised.
+		ee.gs.feed_path3(&gif_ad(0x61, 0));
+		ee.process_events();
+		assert_ne!(
+			ee.intc_stat & 1,
+			0,
+			"GS FINISH must raise INTC 0 after 64-bit GS_IMR unmask"
+		);
+
+		// Unmasking an already-raised CSR event via 64-bit write also raises INTC 0.
+		ee.intc_stat = 0;
+		ee.write_u64(0x1200_1010, 0xFF00);
+		ee.gs.feed_path3(&gif_ad(0x60, 1)); // sets CSR.SIGNAL (bit 0) while masked
+		ee.process_events();
+		assert_eq!(ee.intc_stat & 1, 0, "masked SIGNAL must not raise INTC 0");
+		ee.write_u64(0x1200_1010, 0xFE00); // unmask SIGNAL (bit 8)
+		assert_ne!(
+			ee.intc_stat & 1,
+			0,
+			"unmasking pending CSR.SIGNAL must raise INTC 0"
+		);
 	}
 }

@@ -18,6 +18,7 @@ use crate::vu::Vu1State;
 const STAT_WAITING: u32 = 1;
 const STAT_MRK: u32 = 1 << 6;
 const STAT_DBF: u32 = 1 << 7;
+const STAT_INT: u32 = 1 << 11;
 const STAT_FDR: u32 = 1 << 23;
 
 /// Active multi-word VIF1 payload transfer.
@@ -75,6 +76,8 @@ pub struct Vif1State {
 	pub mark: u16,
 	/// A VIFcode with its `i` bit set ran and the interrupt is not raised yet.
 	pub irq: bool,
+	/// `VIFn_STAT.INT`: set when an `i`-bit interrupt fires, cleared by `FBRST.STC` or `RST`.
+	pub int_stat: bool,
 	/// `VIFn_CODE`: the last `VIFcode`, held while its interrupt is pending as the stall that
 	/// follows the `i` bit would hold it.
 	pub code: u32,
@@ -116,6 +119,7 @@ impl Vif1State {
 			mode: 0,
 			mark: 0,
 			irq: false,
+			int_stat: false,
 			code: 0,
 			mask: 0,
 			row: [0; 4],
@@ -376,10 +380,11 @@ impl Vif1State {
 		let num = ((word >> 16) & 0xFF) as usize;
 		let imm = (word & 0xFFFF) as u16;
 		// Transfers are instantaneous here, so the stall that follows an `i` bit is not modelled.
-		if !self.irq {
+		let triggers_irq = word & 0x8000_0000 != 0 && self.err & 1 == 0;
+		if !self.irq && !self.int_stat {
 			self.code = word;
 		}
-		self.irq |= word & 0x8000_0000 != 0;
+		self.irq |= triggers_irq;
 
 		match cmd {
 			0x01 => {
@@ -484,6 +489,7 @@ impl Vif1State {
 	pub(crate) fn read_register(&self, offset: u32, vu: &Vu1State, gs: &GsState) -> Option<u32> {
 		let value = match offset {
 			0x00 => self.status(gs),
+			0x10 | 0x60 => 0,
 			0x20 => self.err,
 			0x30 => u32::from(self.mark),
 			0x40 => u32::from(self.cycle_cl) | (u32::from(self.cycle_wl) << 8),
@@ -498,7 +504,6 @@ impl Vif1State {
 			0xE0 => u32::from(vu.xtop),
 			0x100..=0x130 => self.row[(offset as usize >> 4) & 3],
 			0x140..=0x170 => self.col[((offset - 0x140) as usize >> 4) & 3],
-			0x60 => 0,
 			_ => return None,
 		};
 		Some(value)
@@ -509,6 +514,7 @@ impl Vif1State {
 		let mut status = u32::from(waiting) * STAT_WAITING;
 		status |= u32::from(self.marked) * STAT_MRK;
 		status |= u32::from(self.dbf) * STAT_DBF;
+		status |= u32::from(self.int_stat) * STAT_INT;
 		if self.reverse {
 			// `FQC`: quadwords of a readback that the FIFO holds.
 			let queued = gs.download_quadwords().min(16) as u32;
@@ -521,8 +527,15 @@ impl Vif1State {
 	pub(crate) fn write_register(&mut self, offset: u32, value: u32) {
 		match offset {
 			0x00 => self.reverse = !self.is_vif0 && value & STAT_FDR != 0,
-			// `FBRST.RST`. `FBK`, `STP` and `STC` act on a stall, which is not modelled.
-			0x10 if value & 1 != 0 => self.reset(),
+			0x10 => {
+				if value & 0x08 != 0 {
+					// `FBRST.STC`: clear stall / interrupt status flags.
+					self.int_stat = false;
+				}
+				if value & 0x01 != 0 {
+					self.reset();
+				}
+			}
 			0x20 => self.err = value & 0x07,
 			0x30 => {
 				#[expect(clippy::cast_possible_truncation, reason = "16-bit register")]
@@ -534,10 +547,13 @@ impl Vif1State {
 		}
 	}
 
-	/// `FBRST.RST`: the unit forgets the code in progress and its settings. The counters stay.
+	/// `FBRST.RST`: the unit forgets the code in progress and its settings. The counters and
+	/// `ROW`/`COL` filling registers stay.
 	fn reset(&mut self) {
 		*self = Self {
 			is_vif0: self.is_vif0,
+			row: self.row,
+			col: self.col,
 			direct_qwords: self.direct_qwords,
 			unpack_ops: self.unpack_ops,
 			mscal_ops: self.mscal_ops,
@@ -812,5 +828,37 @@ mod tests {
 			vif.write_words(piece, &mut vu, &mut gs);
 		}
 		assert_eq!((gs.alpha_1, vif.direct_qwords, vif.mark), (7, 2, 1));
+	}
+
+	#[test]
+	fn i_bit_sets_stat_int_until_fbrst_stc_clears_it_and_rst_keeps_row_col() {
+		let (mut vif, mut vu, mut gs) = (Vif1State::new(), Vu1State::new(), GsState::new(16, 16));
+		// STROW + STCOL before reset.
+		feed(
+			&mut vif,
+			&mut vu,
+			&mut gs,
+			&[0x3000_0000, 1, 2, 3, 4, 0x3100_0000, 5, 6, 7, 8],
+		);
+		// ERR.MII masks i-bit interrupts.
+		vif.write_register(0x20, 1);
+		feed(&mut vif, &mut vu, &mut gs, &[0x8000_0000]);
+		assert!(!vif.irq);
+		// Unmask MII and issue an i-bit NOP.
+		vif.write_register(0x20, 0);
+		feed(&mut vif, &mut vu, &mut gs, &[0x8000_0000]);
+		assert!(vif.irq);
+		// Simulating raise_vif_interrupts latching STAT.INT.
+		vif.irq = false;
+		vif.int_stat = true;
+		assert_ne!(vif.read_register(0x00, &vu, &gs).unwrap() & STAT_INT, 0);
+		assert_eq!(vif.read_register(0x10, &vu, &gs), Some(0));
+		// FBRST.STC (bit 3) clears STAT.INT.
+		vif.write_register(0x10, 0x08);
+		assert_eq!(vif.read_register(0x00, &vu, &gs).unwrap() & STAT_INT, 0);
+		// FBRST.RST preserves ROW and COL.
+		vif.write_register(0x10, 0x01);
+		assert_eq!(vif.row, [1, 2, 3, 4]);
+		assert_eq!(vif.col, [5, 6, 7, 8]);
 	}
 }

@@ -120,6 +120,7 @@ impl EeState {
 			};
 			if vif.irq && !in_flight {
 				vif.irq = false;
+				vif.int_stat = true;
 				self.intc_stat |= 1 << cause;
 			}
 		}
@@ -158,6 +159,9 @@ impl EeState {
 		if hblank != self.events.hblank_seen {
 			self.events.hblank_seen = hblank;
 			self.gs.csr |= 0x0004; // HSINT
+			if self.kernel.gs_imr & (1 << 10) == 0 {
+				self.intc_stat |= 1;
+			}
 		}
 
 		self.flag_completed_dma();

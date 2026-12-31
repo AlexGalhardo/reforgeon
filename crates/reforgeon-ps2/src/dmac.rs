@@ -820,7 +820,7 @@ impl EeState {
 				self.resume_dma();
 			}
 			// `GS_IMR` written directly, not through the kernel call.
-			0x1200_1010 => self.kernel.gs_imr = u64::from(value),
+			0x1200_1010 => self.write_gs_imr(u64::from(value)),
 			_ => return false,
 		}
 		true
