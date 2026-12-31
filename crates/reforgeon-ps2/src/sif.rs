@@ -74,6 +74,8 @@ const ROM_VERSION: &[u8] = b"0160AC20020207\n\0";
 type SifReply = (Vec<u8>, Option<(u32, Vec<u8>)>);
 /// Packets that may wait for `SIF0` at once.
 const MAX_REPLIES: usize = 256;
+/// IOP address of the SIF command receive buffer (`SIF_SYSREG_SUBADDR`).
+const IOP_CMD_BUFFER: u32 = 0x0001_0000;
 /// IOP addresses reported as the RPC server's receive buffers.
 const IOP_RPC_BUFFER: u32 = 0x0005_0000;
 const IOP_RPC_CALLBACK_BUFFER: u32 = 0x0005_8000;
@@ -354,7 +356,7 @@ impl SifState {
 			let is_sys_cmd = (0x8000_0000..=0x8000_0020).contains(&cid);
 			if is_sys_cmd {
 				self.process_sif_packet(&payload, ram);
-			} else if dst == self.sys_regs[0]
+			} else if (dst & 0x001F_FFFF) == (self.sys_regs[0] & 0x001F_FFFF)
 				&& payload.len() >= 16
 				&& self.iop.handles_command(cid)
 			{
@@ -476,6 +478,17 @@ impl SifState {
 		}
 	}
 
+	/// Queues `SIF_CMD_CHANGE_SADDR (0x8000_0000)` so the EE records the IOP's command receive
+	/// buffer (`SUBADDR`) after an IOP reset.
+	fn post_sif0_change_saddr(&mut self, addr: u32) {
+		let words = [24, 0, SIF_CMD_CHANGE_SADDR, 0, addr, 0];
+		let mut packet = [0u8; 48];
+		for (slot, word) in packet.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+			*slot = word.to_le_bytes();
+		}
+		self.queue_sif0(&packet);
+	}
+
 	/// Queues `SIF_CMD_SET_SREG (0x8000_0001)` so the guest handler updates `sreg[index]`
 	/// (required by `sceSifInitCmd` after an IOP reset).
 	fn post_sif0_set_sreg(&mut self, index: u32, value: u32) {
@@ -520,12 +533,14 @@ impl SifState {
 					self.sys_regs[1] = addr;
 				}
 				// Ensure IOP SUBADDR & RPCINIT are live and acknowledge `sceSifInitCmd` via
-				// `SIF_CMD_SET_SREG(0, 1)` on SIF0 so `while (!sceSifGetSreg(0))` unblocks!
+				// `SIF_CMD_CHANGE_SADDR` + `SIF_CMD_SET_SREG(0, 1)` on SIF0 so EE knows the IOP
+				// command buffer and `while (!sceSifGetSreg(0))` unblocks!
 				if self.sys_regs[0] == 0 {
-					self.sys_regs[0] = 0x0001_0000;
+					self.sys_regs[0] = IOP_CMD_BUFFER;
 				}
 				self.sys_regs[2] = 1;
 				self.smflag |= 0x0006_0000;
+				self.post_sif0_change_saddr(self.sys_regs[0]);
 				self.post_sif0_set_sreg(0, 1);
 			}
 			SIF_CMD_SET_SREG => {
@@ -538,6 +553,7 @@ impl SifState {
 			SIF_CMD_RESET => {
 				// IOP rebooted cleanly: keep SMFLAG ready bits raised so sceSifSyncIop completes
 				self.smflag |= 0x0006_0000;
+				self.sys_regs[0] = IOP_CMD_BUFFER;
 				self.sys_regs[2] = 1;
 				self.iop.reset();
 			}
@@ -1769,5 +1785,29 @@ mod tests {
 		// Without a dual-layer disc attached, sceCdReadDvdDualInfo returns {1, 0, 0}.
 		let reply = rpc(&mut sif, &mut ram, SID_CDVD_SCMD, 0x27, &[]);
 		assert_eq!([reply[0], reply[1], reply[2]], [1, 0, 0]);
+	}
+
+	#[test]
+	fn sif_reset_and_init_restore_iop_cmd_buffer_and_notify_ee_subaddr() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+		sif.sys_regs[0] = 0;
+
+		let reset = words(&[24, 0, SIF_CMD_RESET, 0, 0, 0]);
+		sif.process_sif_packet(&reset, &mut ram);
+		assert_eq!(sif.sys_regs[0], IOP_CMD_BUFFER);
+
+		let init = words(&[24, 0, SIF_CMD_INIT, 0, 0x0012_0000, 0]);
+		sif.process_sif_packet(&init, &mut ram);
+		assert_eq!(sif.sys_regs[1], 0x0012_0000);
+
+		assert!(sif.deliver_sif0_reply(&mut ram));
+		assert_eq!(read_le_u32(&ram, 0x0012_0008), SIF_CMD_CHANGE_SADDR);
+		assert_eq!(read_le_u32(&ram, 0x0012_0010), IOP_CMD_BUFFER);
+
+		assert!(sif.deliver_sif0_reply(&mut ram));
+		assert_eq!(read_le_u32(&ram, 0x0012_0008), SIF_CMD_SET_SREG);
+		assert_eq!(read_le_u32(&ram, 0x0012_0010), 0);
+		assert_eq!(read_le_u32(&ram, 0x0012_0014), 1);
 	}
 }
