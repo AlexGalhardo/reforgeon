@@ -15,6 +15,7 @@
 
 use crate::ee::EeState;
 use crate::gs::GsState;
+use crate::ipu::IpuState;
 use crate::sif::SifState;
 use crate::vif::Vif1State;
 use crate::vu::Vu1State;
@@ -432,6 +433,48 @@ impl DmacState {
 		ended
 	}
 
+	/// Runs channel 3 (`fromIPU`), pulling decoded quadwords from `IPU_OUT_FIFO` into EE RAM.
+	pub(crate) fn run_from_ipu(
+		&mut self,
+		ram: &mut [u8],
+		scratchpad: &mut [u8],
+		ipu: &mut IpuState,
+	) -> bool {
+		let c = &mut self.channels[3];
+		while c.qwc > 0 {
+			let Some(qw) = ipu.pop_out_qword() else {
+				return false;
+			};
+			let target = if c.madr & 0x8000_0000 != 0 {
+				let at = (c.madr & 0x3FF0) as usize;
+				scratchpad.get_mut(at..at + 16)
+			} else {
+				let at = (c.madr & 0x01FF_FFF0) as usize;
+				ram.get_mut(at..at + 16)
+			};
+			if let Some(slot) = target {
+				slot.copy_from_slice(&qw);
+			}
+			c.madr = c.madr.wrapping_add(16);
+			c.qwc -= 1;
+		}
+		self.finish(3);
+		true
+	}
+
+	/// Runs channel 4 (`toIPU`), feeding bitstream/macroblock quadwords into `IPU_IN_FIFO`.
+	pub(crate) fn run_to_ipu(&mut self, ram: &[u8], scratchpad: &[u8], ipu: &mut IpuState) -> bool {
+		let ended = self.walk_source(4, ram, scratchpad, |chunk| match chunk {
+			Chunk::Tag(_) => 0,
+			Chunk::CanContinue => usize::from(ipu.has_input_space()),
+			Chunk::Data(data) => ipu.feed_dma_in(data),
+		});
+		if ended {
+			self.finish(4);
+		}
+		ended
+	}
+
 	/// Moves a GS readback from the VIF1 FIFO to memory (channel 1 in the reverse direction).
 	pub(crate) fn read_vif1_fifo(&mut self, ram: &mut [u8], scratchpad: &mut [u8], gs: &GsState) {
 		let c = &mut self.channels[1];
@@ -742,6 +785,12 @@ impl EeState {
 						.read_vif1_fifo(&mut self.ram, &mut self.scratchpad, &self.gs);
 					true
 				}
+				3 => self
+					.dmac
+					.run_from_ipu(&mut self.ram, &mut self.scratchpad, &mut self.ipu),
+				4 => self
+					.dmac
+					.run_to_ipu(&self.ram, &self.scratchpad, &mut self.ipu),
 				8 | 9 => {
 					self.dmac
 						.execute_spr(ch, &mut self.ram, &mut self.scratchpad);

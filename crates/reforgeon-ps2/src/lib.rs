@@ -21,6 +21,7 @@ pub mod hw;
 mod icache;
 mod idle;
 pub mod iop;
+pub mod ipu;
 mod mmi;
 pub mod package;
 pub mod r5900;

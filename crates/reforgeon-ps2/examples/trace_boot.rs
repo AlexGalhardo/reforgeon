@@ -425,7 +425,17 @@ fn trace_one(iso_path: &Path, budget: u64) {
 			machine.ee.read_u32(0x1200_1000),
 			machine.ee.kernel.gs_imr,
 		);
-		for ch in [0usize, 1, 2, 5, 6, 8, 9] {
+		if machine.ee.ipu.commands_run > 0 {
+			println!(
+				"  ipu cmds={} ctrl=0x{:08X} bp=0x{:08X} cmd=0x{:08X} top=0x{:08X}",
+				machine.ee.ipu.commands_run,
+				machine.ee.ipu.read_reg_u32(0x10),
+				machine.ee.ipu.read_reg_u32(0x20),
+				machine.ee.ipu.read_reg_u32(0x00),
+				machine.ee.ipu.read_reg_u32(0x30),
+			);
+		}
+		for ch in [0usize, 1, 2, 3, 4, 5, 6, 8, 9] {
 			let c = machine.ee.dmac.channels[ch];
 			if c.chcr != 0 || c.qwc != 0 || c.tadr != 0 || c.madr != 0 {
 				println!(

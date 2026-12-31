@@ -12,6 +12,7 @@ use crate::gaps::{Gap, Gaps};
 use crate::gs::GsState;
 use crate::icache::DecodeCache;
 use crate::idle::MAX_BACK_EDGE;
+use crate::ipu::IpuState;
 use crate::mmi::{signed_divide, unsigned_divide};
 use crate::r5900::Instr;
 use crate::sif::SifState;
@@ -968,6 +969,7 @@ pub struct EeState {
 	pub vif0: Vif1State,
 	pub vif1: Vif1State,
 	pub vu1: Vu1State,
+	pub ipu: IpuState,
 	pub gs: GsState,
 	pub sif: SifState,
 	pub events: EventState,
@@ -1017,6 +1019,7 @@ impl EeState {
 			vif0: Vif1State::vif0(),
 			vif1: Vif1State::new(),
 			vu1: Vu1State::new(),
+			ipu: IpuState::new(),
 			gs: GsState::default(),
 			sif: SifState::new(),
 			events: EventState::default(),
@@ -1244,6 +1247,9 @@ impl EeState {
 			return value as u32;
 		}
 		let phys = addr & 0x1FFF_FFFF;
+		if (0x1000_2000..=0x1000_203F).contains(&phys) {
+			return self.ipu.read_reg_u32(phys - 0x1000_2000);
+		}
 		if let Some(value) = self.read_video_register(phys) {
 			return value;
 		}
@@ -1347,12 +1353,25 @@ impl EeState {
 			return;
 		}
 		let phys = addr & 0x1FFF_FFFF;
+		if (0x1000_2000..=0x1000_203F).contains(&phys) {
+			self.ipu.write_reg_u32(phys - 0x1000_2000, val);
+			self.pump_ipu();
+			return;
+		}
+		if (0x1000_7010..=0x1000_701F).contains(&phys) {
+			self.ipu.write_in_fifo_u32(phys - 0x1000_7010, val);
+			self.pump_ipu();
+			return;
+		}
 		if self.write_timer_mmio(phys, val) || self.write_video_register(phys, val) {
 			return;
 		}
 		if (0x1000_8000..=0x1000_E030).contains(&phys) {
 			if let Some(ch) = self.dmac.write_u32(phys, val) {
 				self.kick_dma(ch);
+				if matches!(ch, 3 | 4) {
+					self.pump_ipu();
+				}
 			}
 			return;
 		}
@@ -1379,6 +1398,29 @@ impl EeState {
 			return;
 		}
 		self.note_unmapped(Gap::Write, addr);
+	}
+
+	/// Advances any active IPU command together with waiting `fromIPU` (ch3) and `toIPU` (ch4)
+	/// DMA channels, raising `INTC 8` (`IPU`) on command completion.
+	pub(crate) fn pump_ipu(&mut self) {
+		for _ in 0..4096 {
+			let progressed = self.ipu.step();
+			let dma3 = self.dmac.is_waiting(3) && self.ipu.has_output();
+			let dma4 = self.dmac.is_waiting(4) && self.ipu.has_input_space();
+			if dma3 {
+				self.kick_dma(3);
+			}
+			if dma4 {
+				self.kick_dma(4);
+			}
+			if !progressed && !dma3 && !dma4 {
+				break;
+			}
+		}
+		if self.ipu.irq {
+			self.ipu.irq = false;
+			self.intc_stat |= 1 << 8;
+		}
 	}
 
 	/// Runs a DMA channel that `CHCR.STR` just started, or one that waited, and schedules its
@@ -1494,6 +1536,12 @@ impl EeState {
 		if phys == 0x1000_6000 {
 			// Direct GIF FIFO write (PATH3)
 			self.gs.feed_path3(&val.to_le_bytes());
+			return;
+		}
+		if phys == 0x1000_7010 {
+			// Direct IPU_IN_FIFO 128-bit quadword write
+			let _ = self.ipu.push_in_qword(val.to_le_bytes());
+			self.pump_ipu();
 			return;
 		}
 		let aligned = addr & !0x0F;
@@ -2966,8 +3014,8 @@ mod tests {
 			0x0000_000C,               // syscall
 			0x4600_0008,               // FPU single format, function 0x08
 			0x3C08_1000,               // lui t0, 0x1000
-			0x8D09_2020,               // lw t1, 0x2020(t0) (IPU_BP, unimplemented)
-			0xA109_2020,               // sb t1, 0x2020(t0)
+			0x8D09_2080,               // lw t1, 0x2080(t0) (unmapped MMIO)
+			0xA109_2080,               // sb t1, 0x2080(t0)
 			0x7000_0028 | (0x0C << 6), // MMI1, sub-operation 0x0C
 		];
 		for (address, word) in (base..).step_by(4).zip(program) {
@@ -2981,8 +3029,8 @@ mod tests {
 		assert_eq!(gaps.count(Gap::Instruction, 0x1D << 6), 1);
 		assert_eq!(gaps.count(Gap::Syscall, 0x5B), 1);
 		assert_eq!(gaps.count(Gap::Fpu, (16 << 8) | 0x08), 1);
-		assert_eq!(gaps.count(Gap::Read, 0x1000_2020), 1);
-		assert_eq!(gaps.count(Gap::Write, 0x1000_2020), 1);
+		assert_eq!(gaps.count(Gap::Read, 0x1000_2080), 1);
+		assert_eq!(gaps.count(Gap::Write, 0x1000_2080), 1);
 		assert_eq!(gaps.count(Gap::Mmi, (0x28 << 8) | 0x0C), 1);
 	}
 
