@@ -889,3 +889,74 @@ fn refer_thread_status_preserves_create_thread_attr_and_option() {
 	);
 	assert_eq!(machine.sif.iop.unimplemented(), []);
 }
+
+#[test]
+fn sysclib_strtok_splits_delimited_string_and_stops_at_end() {
+	const INPUT: u32 = DATA + 0x100;
+	const DELIM: u32 = DATA + 0x140;
+	const OUT: u32 = DATA + 0x180;
+	let mut guest = Guest::new(&[("sysclib", &[35])]);
+
+	let start = guest.prologue();
+	// Write "wad/,sound/\0" at INPUT and ",\0" at DELIM.
+	guest.address(T0, INPUT);
+	guest.emit(&[
+		lui(T1, 0x2F64),
+		ori(T1, T1, 0x6177), // "wad/"
+		sw(T1, T0, 0),
+		lui(T1, 0x756F),
+		ori(T1, T1, 0x732C), // ",sou"
+		sw(T1, T0, 4),
+		lui(T1, 0x002F),
+		ori(T1, T1, 0x646E), // "nd/\0"
+		sw(T1, T0, 8),
+	]);
+	guest.address(T1, DELIM);
+	guest.emit(&[addiu(T2, 0, 0x2C), sw(T2, T1, 0)]);
+
+	// First call: strtok(INPUT, DELIM) -> OUT[0]
+	guest.address(A0, INPUT);
+	guest.address(A1, DELIM);
+	guest.call("sysclib", 35, NOP);
+	guest.address(T0, OUT);
+	guest.emit(&[sw(V0, T0, 0)]);
+
+	// Second call: strtok(NULL, DELIM) -> OUT[1]
+	guest.address(A1, DELIM);
+	guest.call("sysclib", 35, addu(A0, 0, 0));
+	guest.address(T0, OUT);
+	guest.emit(&[sw(V0, T0, 4)]);
+
+	// Third call: strtok(NULL, DELIM) -> OUT[2] (NULL)
+	guest.address(A1, DELIM);
+	guest.call("sysclib", 35, addu(A0, 0, 0));
+	guest.address(T0, OUT);
+	guest.emit(&[sw(V0, T0, 8)]);
+
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	assert_eq!(machine.load(&guest.build(start)), (1, 0));
+	let base = machine.module_base();
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + OUT), base + INPUT);
+	assert_eq!(
+		read_u32(&machine.sif.iop_ram, base + OUT + 4),
+		base + INPUT + 5
+	);
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + OUT + 8), 0);
+	assert_eq!(machine.sif.iop_ram[(base + INPUT + 4) as usize], 0);
+	assert_eq!(machine.sif.iop.unimplemented(), []);
+}
+
+#[test]
+fn is_answered_keeps_custom_fileio_driver_and_skips_system_fileio() {
+	assert!(
+		!super::is_answered("fileio_driver", "cdrom0:\\IOP\\FILEIO.IRX"),
+		"custom fileio_driver must execute on the IOP"
+	);
+	assert!(super::is_answered(
+		"FILEIO_service",
+		"cdrom0:\\IOP\\FILEIO.IRX"
+	));
+	assert!(super::is_answered("", "cdrom0:\\IOP\\FILEIO.IRX"));
+}

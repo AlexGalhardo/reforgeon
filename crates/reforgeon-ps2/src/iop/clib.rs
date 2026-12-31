@@ -396,6 +396,31 @@ impl Iop {
 						.map_or(0, |i| a[0].wrapping_add(u32::try_from(i).unwrap_or(0)))
 				}
 			}
+			// `strtok(s, delim)`
+			35 => {
+				let start = if a[0] != 0 {
+					a[0]
+				} else if self.strtok_cursor != 0 {
+					self.strtok_cursor
+				} else {
+					return Call::Return(0);
+				};
+				let delim = string_at(ram, &self.io.scratchpad, a[1]).to_vec();
+				let tail = string_at(ram, &self.io.scratchpad, start).to_vec();
+				let Some(first) = tail.iter().position(|b| !delim.contains(b)) else {
+					self.strtok_cursor = 0;
+					return Call::Return(0);
+				};
+				let token_addr = start.wrapping_add(u32::try_from(first).unwrap_or(0));
+				if let Some(end_rel) = tail[first..].iter().position(|b| delim.contains(b)) {
+					let nul_addr = token_addr.wrapping_add(u32::try_from(end_rel).unwrap_or(0));
+					write_at(ram, &mut self.io.scratchpad, nul_addr, &[0]);
+					self.strtok_cursor = nul_addr.wrapping_add(1);
+				} else {
+					self.strtok_cursor = 0;
+				}
+				token_addr
+			}
 			// `strtol` and `strtoul`
 			36 | 38 => {
 				let (value, used) = parse_integer(string_at(ram, &self.io.scratchpad, a[0]), a[2]);
@@ -432,7 +457,7 @@ impl Iop {
 					text.as_bytes(),
 				));
 			}
-			9 | 18 | 35 | 37 | 39 | 43 => return Call::Missing,
+			9 | 18 | 37 | 39 | 43 => return Call::Missing,
 			_ => KE_ERROR,
 		};
 		Call::Return(value)

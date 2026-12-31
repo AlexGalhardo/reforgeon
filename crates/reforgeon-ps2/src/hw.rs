@@ -53,6 +53,9 @@ impl Ps2Machine {
 	/// Attaches the read-only `PlayStation` 2 disc image to the SIF/CDVD subsystem so guest games
 	/// can read files directly from `.iso` / `.chd`.
 	pub fn attach_disc(&mut self, disc: DiscImage) {
+		if let Ok(id) = disc.identify() {
+			self.ee.kernel.boot_arg = Some(format!("cdrom0:\\{};1", id.boot_executable.name));
+		}
 		self.ee.sif.attach_disc(disc);
 	}
 

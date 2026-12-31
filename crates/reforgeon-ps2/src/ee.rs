@@ -153,6 +153,8 @@ pub struct KernelHle {
 	pub ready_sequence: u64,
 	/// Lowest address of the main thread's stack, which bounds the heap.
 	pub main_stack_bottom: u32,
+	/// Boot executable path (e.g. `cdrom0:\SLUS_200.00;1`) written into `SetupThread`'s `args`.
+	pub boot_arg: Option<String>,
 	pub gs_imr: u64,
 	pub gs_crt_interlace: u32,
 	pub gs_crt_mode: u32,
@@ -207,6 +209,7 @@ impl KernelHle {
 			idle: false,
 			ready_sequence: 0,
 			main_stack_bottom: 0x01F0_0000,
+			boot_arg: None,
 			// Every GS interrupt source starts masked.
 			gs_imr: 0xFF00,
 			gs_crt_interlace: 1,
@@ -632,6 +635,22 @@ impl KernelHle {
 					main.gp = ee.gpr_u32(4);
 				}
 				ee.set_gpr_u32(28, ee.gpr_u32(4));
+				let args_ptr = ee.gpr_u32(7);
+				if args_ptr >= 0x0001_0000
+					&& let Some(arg) = &self.boot_arg
+				{
+					// Sony crt0 `_args` layout: `{ u32 argc; u32 argv[16]; char payload[256]; }`.
+					let str_ptr = args_ptr.wrapping_add(68);
+					ee.write_u32(args_ptr, 1);
+					ee.write_u32(args_ptr.wrapping_add(4), str_ptr);
+					ee.write_u32(args_ptr.wrapping_add(8), 0);
+					for (i, &b) in arg.as_bytes().iter().take(255).enumerate() {
+						#[expect(clippy::cast_possible_truncation, reason = "capped at 255")]
+						ee.write_u8(str_ptr.wrapping_add(i as u32), b);
+					}
+					#[expect(clippy::cast_possible_truncation, reason = "capped at 255")]
+					ee.write_u8(str_ptr.wrapping_add(arg.len().min(255) as u32), 0);
+				}
 				ee.set_gpr_u32(2, top);
 				StepOutcome::Continue
 			}
@@ -3679,5 +3698,34 @@ mod tests {
 			0,
 			"unmasking pending CSR.SIGNAL must raise INTC 0"
 		);
+	}
+
+	#[test]
+	fn setup_thread_populates_crt0_args_from_boot_arg() {
+		let mut ee = EeState::new();
+		ee.kernel.boot_arg = Some("cdrom0:\\SLUS_200.00;1".to_owned());
+		let args_ptr = 0x0010_1000u32;
+		ee.set_gpr_u32(3, 0x3C); // SetupThread
+		ee.set_gpr_u32(4, 0x0020_0000); // gp
+		ee.set_gpr_u32(5, 0x01F0_0000); // stack
+		ee.set_gpr_u32(6, 0x0010_0000); // stack_size
+		ee.set_gpr_u32(7, args_ptr); // args
+		let mut k = std::mem::take(&mut ee.kernel);
+		k.handle_syscall(&mut ee);
+		ee.kernel = k;
+
+		assert_eq!(ee.read_u32(args_ptr), 1, "argc must be 1");
+		let argv0 = ee.read_u32(args_ptr + 4);
+		assert_eq!(argv0, args_ptr + 68, "argv[0] must point to payload");
+		assert_eq!(ee.read_u32(args_ptr + 8), 0, "argv[1] must be NULL");
+		let mut got = Vec::new();
+		for i in 0..32 {
+			let b = ee.read_u8(argv0 + i);
+			if b == 0 {
+				break;
+			}
+			got.push(b);
+		}
+		assert_eq!(got, b"cdrom0:\\SLUS_200.00;1");
 	}
 }

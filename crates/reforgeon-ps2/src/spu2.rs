@@ -230,6 +230,7 @@ impl Spu2State {
 			return self.stored(offset);
 		}
 		let core = (offset / CORE_STRIDE) as usize;
+		let base = offset - offset % CORE_STRIDE;
 		let register = offset % CORE_STRIDE;
 		let first = core * 24;
 		match register {
@@ -259,7 +260,8 @@ impl Spu2State {
 			}
 			REG_ENDX_LOW => low_half(self.ended >> first),
 			REG_ENDX_HIGH => low_half((self.ended >> (first + 16)) & 0xFF),
-			REG_STATX => STATX_READY,
+			// `STATX` low 6 bits mirror `ATTR[5:0]` (active transfer/effect mode); bit 7 is DREQ.
+			REG_STATX => STATX_READY | (self.stored(base + REG_ATTR) & 0x003F),
 			_ => self.stored(offset),
 		}
 	}
@@ -689,5 +691,19 @@ mod tests {
 		let _ = spu.mix_frames(256);
 		assert_eq!(spu.voices[0].adsr_phase, AdsrPhase::Off);
 		assert_eq!(spu.voices_active, 0);
+	}
+
+	#[test]
+	fn statx_mirrors_attr_low_six_bits_per_core() {
+		let mut spu = Spu2State::new();
+		spu.write_register(REG_ATTR, 0x002A);
+		spu.write_register(CORE_STRIDE + REG_ATTR, 0x00D5);
+		assert_eq!(spu.read_register(REG_STATX), STATX_READY | 0x002A);
+		assert_eq!(
+			spu.read_register(CORE_STRIDE + REG_STATX),
+			STATX_READY | 0x0015
+		);
+		spu.write_register(REG_ATTR, 0xC000);
+		assert_eq!(spu.read_register(REG_STATX), STATX_READY);
 	}
 }

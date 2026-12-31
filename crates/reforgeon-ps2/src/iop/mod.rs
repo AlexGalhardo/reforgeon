@@ -138,6 +138,11 @@ fn matches_module_list(list: &[&str], name: &str, path: &str) -> bool {
 
 /// Whether the runtime's own services stand in for the module with this name or file name.
 pub(crate) fn is_answered(name: &str, path: &str) -> bool {
+	// Custom game streaming drivers sometimes use `FILEIO.IRX` as their filename while exporting
+	// their own module name (e.g. `fileio_driver`): only skip Sony's system `FILEIO_service`.
+	if !name.is_empty() && name.eq_ignore_ascii_case("fileio_driver") {
+		return false;
+	}
 	matches_module_list(ANSWERED_MODULES, name, path)
 }
 
@@ -273,6 +278,8 @@ pub struct Iop {
 	settling: u64,
 	/// `SIO2out` (DMA 12) was armed before `SIO2in` (DMA 11) produced output bytes.
 	sio2_out_pending: bool,
+	/// Saved cursor for IOP `sysclib:35` (`strtok`).
+	strtok_cursor: u32,
 }
 
 impl Default for Iop {
@@ -311,6 +318,7 @@ impl Iop {
 			asleep: true,
 			settling: 0,
 			sio2_out_pending: false,
+			strtok_cursor: 0,
 		}
 	}
 
