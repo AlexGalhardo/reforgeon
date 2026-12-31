@@ -261,7 +261,7 @@ mod tests {
 	#[test]
 	fn an_hour_of_fields_has_an_hour_of_sound() {
 		let mut clock = FieldClock::default();
-		let field = Duration::from_nanos(16_683_350);
+		let field = std::time::Duration::from_nanos(16_683_350);
 		let fields = 3_600_000_000_000 / field.as_nanos();
 		let frames: usize = (0..fields).map(|_| clock.frames(field)).sum();
 		let hour = SPU2_SAMPLE_RATE as usize * 3600;
