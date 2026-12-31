@@ -14,7 +14,7 @@ pub(super) const KE_UNKNOWN_THID: u32 = (-407i32).cast_unsigned();
 pub(super) const KE_NOT_DORMANT: u32 = (-414i32).cast_unsigned();
 pub(super) const KE_NOT_WAIT: u32 = (-416i32).cast_unsigned();
 pub(super) const KE_RELEASE_WAIT: u32 = (-418i32).cast_unsigned();
-const MAX_THREADS: usize = 64;
+const MAX_THREADS: usize = 128;
 /// Highest (least urgent) priority a thread may have.
 const LOWEST_PRIORITY: u32 = 126;
 
@@ -65,6 +65,8 @@ pub(super) struct Thread {
 	pub suspended: bool,
 	pub priority: u32,
 	initial_priority: u32,
+	attr: u32,
+	option: u32,
 	entry: u32,
 	stack: u32,
 	stack_size: u32,
@@ -181,6 +183,19 @@ impl Iop {
 		priority: u32,
 		gp: u32,
 	) -> Option<i32> {
+		self.create_thread_with_meta(0x0200_0000, 0, entry, stack_size, priority, gp)
+	}
+
+	/// Creates a dormant thread preserving its `CreateThread` `attr` and `option` fields.
+	pub(super) fn create_thread_with_meta(
+		&mut self,
+		attr: u32,
+		option: u32,
+		entry: u32,
+		stack_size: u32,
+		priority: u32,
+		gp: u32,
+	) -> Option<i32> {
 		if self.threads.all.len() >= MAX_THREADS {
 			return None;
 		}
@@ -196,6 +211,8 @@ impl Iop {
 				suspended: false,
 				priority,
 				initial_priority: priority,
+				attr,
+				option,
 				entry,
 				stack,
 				stack_size,
@@ -390,8 +407,8 @@ impl Iop {
 			_ => (0, 0),
 		};
 		let words = [
-			0x0200_0000,
-			0,
+			t.attr,
+			t.option,
 			status,
 			t.entry,
 			t.stack,
@@ -425,12 +442,13 @@ impl Iop {
 			// `CreateThread({attr, option, entry, stack size, priority})`
 			4 => {
 				let field = |offset| read_u32(env.ram, a[0].wrapping_add(offset));
-				let (entry, size, priority) = (field(8), field(12), field(16));
+				let (attr, option, entry, size, priority) =
+					(field(0), field(4), field(8), field(12), field(16));
 				if priority == 0 || priority > LOWEST_PRIORITY {
 					KE_ILLEGAL_PRIORITY
 				} else {
 					let gp = self.cpu.reg(28);
-					self.create_thread(entry, size, priority, gp)
+					self.create_thread_with_meta(attr, option, entry, size, priority, gp)
 						.map_or(KE_NO_MEMORY, i32::cast_unsigned)
 				}
 			}

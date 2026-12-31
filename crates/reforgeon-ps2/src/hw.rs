@@ -115,12 +115,15 @@ impl Ps2Machine {
 		self.pads.dualshock2(port)
 	}
 
-	/// Injects the live `DualShock 2` state for all connected ports directly into any `PADMAN`
-	/// DMA buffers registered in EE RAM by the running guest game.
+	/// Injects the live `DualShock 2` state for all connected ports into `SIO2` and any HLE
+	/// `PADMAN` DMA buffers registered in EE RAM by the running guest game.
 	pub fn sync_pad_buffers(&mut self) {
 		for port in 0..4 {
 			let ds2 = self.pads.dualshock2(port);
-			self.ee.sif.write_pad_state(&mut self.ee.ram, port, ds2);
+			let connected = self.pads.connected[port];
+			self.ee
+				.sif
+				.sync_pad_port(&mut self.ee.ram, port, connected, ds2);
 		}
 	}
 }

@@ -554,7 +554,9 @@ impl SifState {
 			write_ram_u32(ram, client_ptr.wrapping_add(0x24), server);
 			let packet = rend_packet(pkt, client_ptr, SIF_CMD_BIND, server, [buffer, cancel]);
 			self.queue_sif0(&packet);
-		} else if self.iop.busy() && !is_known_service(sid) {
+		} else if self.iop.busy()
+			&& (!is_known_service(sid) || (is_pad_service(sid) && self.iop.has_pad_stack()))
+		{
 			// A module still starting may register it: the caller binds again.
 			write_ram_u32(ram, client_ptr.wrapping_add(0x24), 0);
 			self.post_sif0_rend(pkt, client_ptr, SIF_CMD_BIND, 0);
@@ -1084,9 +1086,10 @@ impl SifState {
 		}
 	}
 
-	/// Injects live `DualShock 2` button and analog stick bytes into the registered `PADMAN` DMA
-	/// buffer in EE RAM for `port` (`0..4`).
-	pub fn write_pad_state(&self, ram: &mut [u8], port: usize, ds2: DualShock2State) {
+	/// Feeds the live `DualShock 2` controller snapshot to both the IOP `SIO2` peripheral
+	/// (for game-loaded `SIO2MAN`/`PADMAN`/`DBCMAN` drivers) and any HLE `PADMAN` DMA buffers.
+	pub fn write_pad_state(&mut self, ram: &mut [u8], port: usize, ds2: DualShock2State) {
+		self.iop.set_pad_state(port, true, ds2);
 		let Some(&buf_addr) = self.pad_dma_buffers.get(port) else {
 			return;
 		};
@@ -1104,6 +1107,20 @@ impl SifState {
 		packet[19] = ds2.r2_pressure;
 		write_ram_bytes(ram, buf_addr, &packet);
 		write_ram_bytes(ram, buf_addr.wrapping_add(128), &packet);
+	}
+
+	/// Updates whether `port` (`0..=1`) has a `DualShock 2` attached on `SIO2` and its state.
+	pub fn sync_pad_port(
+		&mut self,
+		ram: &mut [u8],
+		port: usize,
+		connected: bool,
+		ds2: DualShock2State,
+	) {
+		self.iop.set_pad_state(port, connected, ds2);
+		if connected || port == 0 {
+			self.write_pad_state(ram, port, ds2);
+		}
 	}
 
 	fn locate_disc_file(&self, raw_path: &str) -> Option<(u32, u32)> {
@@ -1143,6 +1160,11 @@ fn rend_packet(
 		*slot = word.to_le_bytes();
 	}
 	rend
+}
+
+/// Services provided by the controller/SIO2 module stack (`PADMAN`, `DBCMAN`, `DS2`).
+const fn is_pad_service(sid: u32) -> bool {
+	matches!(sid, SID_PADMAN | SID_PADMAN_OLD | 0x8000_0101 | SID_DBCMAN)
 }
 
 /// Services the runtime answers itself, so a bind to one never has to wait for a module.

@@ -12,8 +12,17 @@ use super::{Call, Env, Iop, RETURN_INTERRUPT, read_u32, trampoline, write_u32};
 pub(super) const IRQ_VBLANK: u32 = 0;
 pub(super) const IRQ_SPU2: u32 = 9;
 pub(super) const IRQ_END_VBLANK: u32 = 11;
-/// Completion interrupts of DMA channels 4 and 7.
-pub(super) const IRQ_DMA_SPU2: [u32; 2] = [36, 40];
+pub(super) const IRQ_SIO2: u32 = 17;
+
+/// Completion interrupt line of IOP DMA channel `channel` (`0..=6` -> `32..=38`, `7..=12` -> `40..=45`).
+pub(super) const fn dma_irq(channel: usize) -> u32 {
+	#[expect(clippy::cast_possible_truncation, reason = "channel < 13")]
+	if channel < 7 {
+		32 + channel as u32
+	} else {
+		40 + (channel - 7) as u32
+	}
+}
 const IRQS: u32 = 64;
 /// Interrupt codes of the six hardware timers.
 const TIMER_IRQS: [u32; 6] = [4, 5, 6, 14, 15, 16];
@@ -60,6 +69,8 @@ struct Alarm {
 struct Timer {
 	/// Cycles per count.
 	divisor: u64,
+	/// Counter bit width (`16` or `32`), deciding the period when `compare == 0`.
+	width: u32,
 	compare: u32,
 	mode: u32,
 	/// Cycle at which the counter was zero.
@@ -72,7 +83,14 @@ struct Timer {
 
 impl Timer {
 	fn period(&self) -> u64 {
-		u64::from(self.compare.max(1)) * self.divisor.max(1)
+		let counts = if self.compare != 0 {
+			u64::from(self.compare)
+		} else if self.width <= 16 {
+			0x1_0000
+		} else {
+			0x1_0000_0000
+		};
+		counts.saturating_mul(self.divisor.max(1))
 	}
 }
 
@@ -89,7 +107,7 @@ pub(super) struct Interrupts {
 	alarms: Vec<Alarm>,
 	timers: BTreeMap<u32, Timer>,
 	next_timer: u32,
-	dma_due: [Option<u64>; 2],
+	dma_due: [Option<u64>; super::bus::DMA_CHANNELS],
 }
 
 impl Interrupts {
@@ -109,8 +127,8 @@ impl Interrupts {
 		}
 	}
 
-	pub(super) fn dma_done_at(&mut self, core: usize, cycle: u64) {
-		if let Some(slot) = self.dma_due.get_mut(core) {
+	pub(super) fn dma_done_at(&mut self, channel: usize, cycle: u64) {
+		if let Some(slot) = self.dma_due.get_mut(channel) {
 			*slot = Some(cycle);
 		}
 	}
@@ -244,10 +262,10 @@ impl Iop {
 			self.record_message("fault: an interrupt handler never returned");
 			self.abandon_interrupt();
 		}
-		for core in 0..2 {
-			if self.intr.dma_due[core].is_some_and(|due| due <= now) {
-				self.intr.dma_due[core] = None;
-				self.dma_finished(core);
+		for channel in 0..self.intr.dma_due.len() {
+			if self.intr.dma_due[channel].is_some_and(|due| due <= now) {
+				self.intr.dma_due[channel] = None;
+				self.dma_finished(channel);
 			}
 		}
 		let mut index = 0;
@@ -423,6 +441,7 @@ impl Iop {
 			self.intr.next_timer += 1;
 			let timer = Timer {
 				divisor: source_divisor(a[0]) * u64::from(a[2].max(1)),
+				width: if a[1] == 32 { 32 } else { 16 },
 				..Timer::default()
 			};
 			self.intr.timers.insert(self.intr.next_timer, timer);
@@ -450,20 +469,23 @@ impl Iop {
 			7 => {
 				timer.mode = a[1];
 				timer.origin = now;
-				timer.running = true;
-				timer.due = (a[1] & 0x10 != 0).then(|| now + timer.period());
+				timer.running = a[1] != 0;
+				timer.due = (a[1] & 0x10 != 0).then(|| now.saturating_add(timer.period()));
 				0
 			}
 			8 => timer.mode,
 			9 => {
 				timer.origin = now.saturating_sub(u64::from(a[1]) * timer.divisor.max(1));
+				if timer.due.is_some() {
+					timer.due = Some(timer.origin.saturating_add(timer.period()));
+				}
 				0
 			}
 			10 => count(timer),
 			11 => {
 				timer.compare = a[1];
-				if timer.due.is_some() {
-					timer.due = Some(timer.origin + timer.period());
+				if timer.due.is_some() || (timer.running && timer.mode & 0x10 != 0) {
+					timer.due = Some(timer.origin.saturating_add(timer.period()));
 				}
 				0
 			}

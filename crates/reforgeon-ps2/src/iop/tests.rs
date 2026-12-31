@@ -751,3 +751,141 @@ fn usbd_accepts_driver_registration_on_an_empty_bus() {
 	assert_eq!(read_u32(&machine.sif.iop_ram, base + RESULTS + 12), 0);
 	assert_eq!(machine.sif.iop.unimplemented(), []);
 }
+
+#[test]
+fn dmacman_and_sio2_dma_poll_dualshock2_with_irq17() {
+	const TX_BUF: u32 = DATA + 0x200;
+	const RX_BUF: u32 = DATA + 0x300;
+	const IRQ_FLAG: u32 = DATA + 0x400;
+	let mut guest = Guest::new(&[
+		("intrman", &[4, 6]),
+		("dmacman", &[28, 32, 33, 34]),
+		("thbase", &[4, 6, 33]),
+	]);
+
+	// IRQ 17 handler: acknowledge SIO2 ISTAT and write 1 to IRQ_FLAG.
+	let irq_handler = guest.emit(&[
+		lui(T0, 0x1F81),
+		addiu(T1, 0, 1),
+		sw(T1, T0, -0x7D80), // 0x1F80_8280 (SIO2 ISTAT)
+	]);
+	guest.address(T0, IRQ_FLAG);
+	guest.emit(&[sw(T1, T0, 0), jr(RA), addiu(V0, 0, 1)]);
+
+	let worker = guest.prologue();
+	// Configure DMA priorities and enable channels 11 (SIO2in) and 12 (SIO2out).
+	guest.emit(&[addiu(A0, 0, 11)]);
+	guest.call("dmacman", 33, addiu(A1, 0, 3));
+	guest.call("dmacman", 34, addiu(A0, 0, 11));
+	guest.emit(&[addiu(A0, 0, 12)]);
+	guest.call("dmacman", 33, addiu(A1, 0, 3));
+	guest.call("dmacman", 34, addiu(A0, 0, 12));
+
+	// Write a 5-byte digital poll command {0x01, 0x42, 0x00, 0x00, 0x00} into TX_BUF.
+	guest.address(S0, TX_BUF);
+	guest.emit(&[
+		addiu(T0, 0, 0x4201),
+		sw(T0, S0, 0),
+		sw(0, S0, 4),
+		// Program SIO2 CmdQueue[0] = port 0, length 5 (`5 << 8 = 0x500`), CmdQueue[1] = 0.
+		lui(T0, 0x1F81),
+		addiu(T1, 0, 0x0500),
+		sw(T1, T0, -0x7E00), // 0x1F80_8200
+		sw(0, T0, -0x7DFC),  // 0x1F80_8204
+	]);
+
+	// sceSetSliceDMA(11, TX_BUF, 4 words = 16 bytes, 1 block, dir=1 FROM_MEM)
+	guest.emit(&[addiu(T0, 0, 1), sw(T0, SP, 16)]);
+	guest.address(A1, TX_BUF);
+	guest.emit(&[addiu(A0, 0, 11), addiu(A2, 0, 4)]);
+	guest.call("dmacman", 28, addiu(A3, 0, 1));
+	guest.call("dmacman", 32, addiu(A0, 0, 11));
+
+	// Start SIO2 transfer (CTRL = 0x3BD -> raises IRQ 17).
+	guest.emit(&[
+		lui(T0, 0x1F81),
+		addiu(T1, 0, 0x03BD),
+		sw(T1, T0, -0x7D98), // 0x1F80_8268
+	]);
+
+	// sceSetSliceDMA(12, RX_BUF, 4 words = 16 bytes, 1 block, dir=0 TO_MEM)
+	guest.emit(&[sw(0, SP, 16)]);
+	guest.address(A1, RX_BUF);
+	guest.emit(&[addiu(A0, 0, 12), addiu(A2, 0, 4)]);
+	guest.call("dmacman", 28, addiu(A3, 0, 1));
+	guest.call("dmacman", 32, addiu(A0, 0, 12));
+
+	guest.call("thbase", 33, addiu(A0, 0, 500));
+	guest.epilogue(0);
+
+	let start = guest.prologue();
+	guest.address(A2, irq_handler);
+	guest.emit(&[addiu(A0, 0, 17), addiu(A1, 0, 0)]);
+	guest.call("intrman", 4, addu(A3, 0, 0));
+	guest.call("intrman", 6, addiu(A0, 0, 17));
+	guest.spawn(worker, 20);
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	let pad = reforgeon_input::PadState {
+		buttons: reforgeon_input::DS2_CROSS | reforgeon_input::DS2_START,
+		..reforgeon_input::PadState::default()
+	};
+	machine.sif.iop.set_pad_state(0, true, pad.to_dualshock2());
+	assert_eq!(machine.load(&guest.build(start)), (1, 0));
+	machine.run(50_000);
+
+	let base = machine.module_base();
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + IRQ_FLAG), 1);
+	let rx_at = (base + RX_BUF) as usize;
+	let rx = &machine.sif.iop_ram[rx_at..rx_at + 5];
+	let expected = (!(reforgeon_input::DS2_CROSS | reforgeon_input::DS2_START)).to_le_bytes();
+	assert_eq!(rx, &[0xFF, 0x41, 0x5A, expected[0], expected[1]]);
+	assert_eq!(machine.sif.iop.unimplemented(), []);
+}
+
+#[test]
+fn refer_thread_status_preserves_create_thread_attr_and_option() {
+	const PARAM: u32 = DATA + 0x200;
+	const STATUS: u32 = DATA + 0x300;
+	const OPTION_TAG: u32 = 0x0012_3456;
+	let mut guest = Guest::new(&[("thbase", &[4, 6, 22])]);
+
+	let worker = guest.prologue();
+	guest.address(A1, STATUS);
+	guest.call("thbase", 22, addu(A0, 0, 0));
+	guest.epilogue(0);
+
+	let start = guest.prologue();
+	guest.address(T0, PARAM);
+	guest.address(T1, worker);
+	guest.emit(&[
+		lui(T2, 0x0200),
+		sw(T2, T0, 0),
+		lui(T2, OPTION_TAG >> 16),
+		ori(T2, T2, OPTION_TAG & 0xFFFF),
+		sw(T2, T0, 4),
+		sw(T1, T0, 8),
+		addiu(T2, 0, 0x800),
+		sw(T2, T0, 12),
+		addiu(T2, 0, 20),
+		sw(T2, T0, 16),
+		addu(A0, T0, 0),
+	]);
+	guest.call("thbase", 4, NOP);
+	guest.emit(&[addu(A0, V0, 0)]);
+	guest.call("thbase", 6, addu(A1, 0, 0));
+	guest.epilogue(0);
+
+	let mut machine = Machine::new();
+	assert_eq!(machine.load(&guest.build(start)), (1, 0));
+	machine.run(20_000);
+
+	let base = machine.module_base();
+	assert_eq!(read_u32(&machine.sif.iop_ram, base + STATUS), 0x0200_0000);
+	assert_eq!(
+		read_u32(&machine.sif.iop_ram, base + STATUS + 4),
+		OPTION_TAG
+	);
+	assert_eq!(machine.sif.iop.unimplemented(), []);
+}

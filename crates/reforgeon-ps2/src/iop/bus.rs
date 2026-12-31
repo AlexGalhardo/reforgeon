@@ -3,13 +3,18 @@
 
 use std::collections::BTreeSet;
 
+use super::sio2::{SIO2_BASE, SIO2_SIZE, Sio2};
 use crate::spu2::{SPU2_REGISTERS, Spu2State};
 
 pub(crate) const SCRATCHPAD_SIZE: usize = 1024;
 const SCRATCHPAD: u32 = 0x1F80_0000;
 const SPU2_BASE: u32 = 0x1F90_0000;
-/// `MADR` of the DMA channel of each SPU2 core; `BCR` and `CHCR` follow.
-const SPU2_DMA: [u32; 2] = [0x1F80_10C0, 0x1F80_1500];
+/// Number of IOP DMA channels (0..=6 on DMAC1, 7..=12 on DMAC2).
+pub(crate) const DMA_CHANNELS: usize = 13;
+pub(crate) const DMA_CH_SPU2_CORE0: usize = 4;
+pub(crate) const DMA_CH_SPU2_CORE1: usize = 7;
+pub(crate) const DMA_CH_SIO2_IN: usize = 11;
+pub(crate) const DMA_CH_SIO2_OUT: usize = 12;
 /// `CHCR` bit that starts a transfer and reads as set while it runs.
 pub(crate) const CHCR_BUSY: u32 = 0x0100_0000;
 /// `CHCR` bit set for transfers from IOP memory to the device.
@@ -23,6 +28,7 @@ pub(crate) struct DmaChannel {
 	pub madr: u32,
 	pub bcr: u32,
 	pub chcr: u32,
+	pub tadr: u32,
 	/// The transfer was just started and the machine has not carried it out yet.
 	pub started: bool,
 }
@@ -32,8 +38,15 @@ pub(crate) struct DmaChannel {
 pub(crate) struct Io {
 	pub scratchpad: [u8; SCRATCHPAD_SIZE],
 	pub spu2: Spu2State,
-	/// DMA channels 4 and 7, one per SPU2 core.
-	pub dma: [DmaChannel; 2],
+	pub sio2: Sio2,
+	/// All 13 IOP DMA channels (`0..=6` on DMAC1, `7..=12` on DMAC2).
+	pub dma: [DmaChannel; DMA_CHANNELS],
+	/// `DPCR`, `DPCR2`, `DPCR3` priority and channel-enable registers.
+	pub dpcr: [u32; 3],
+	/// `DICR`, `DICR2` interrupt control registers.
+	pub dicr: [u32; 2],
+	/// DMAC2 extra control words at `0x1F80_1578` and `0x1F80_157C`.
+	pub dmac_extra: [u32; 2],
 	/// Hardware addresses touched that nothing implements.
 	pub unknown: BTreeSet<u32>,
 }
@@ -43,13 +56,21 @@ impl Default for Io {
 		Self {
 			scratchpad: [0; SCRATCHPAD_SIZE],
 			spu2: Spu2State::new(),
-			dma: [DmaChannel::default(); 2],
+			sio2: Sio2::new(),
+			dma: [DmaChannel::default(); DMA_CHANNELS],
+			dpcr: [0x0777_7777, 0x0777_7777, 0],
+			dicr: [0; 2],
+			dmac_extra: [0; 2],
 			unknown: BTreeSet::new(),
 		}
 	}
 }
 
 impl Io {
+	pub(crate) fn any_dma_started(&self) -> bool {
+		self.dma.iter().any(|c| c.started)
+	}
+
 	fn note_unknown(&mut self, address: u32) {
 		if self.unknown.len() < MAX_UNKNOWN {
 			self.unknown.insert(address);
@@ -57,11 +78,16 @@ impl Io {
 	}
 
 	fn dma_register(&mut self, address: u32) -> Option<(&mut DmaChannel, u32)> {
-		let core = SPU2_DMA
-			.iter()
-			.position(|&base| (base..base + 12).contains(&address))?;
-		let base = SPU2_DMA[core];
-		self.dma.get_mut(core).map(|d| (d, address - base))
+		let (channel, offset) = if (0x1F80_1080..0x1F80_10F0).contains(&address) {
+			let rel = address - 0x1F80_1080;
+			((rel / 0x10) as usize, rel % 0x10)
+		} else if (0x1F80_1500..0x1F80_1560).contains(&address) {
+			let rel = address - 0x1F80_1500;
+			(7 + (rel / 0x10) as usize, rel % 0x10)
+		} else {
+			return None;
+		};
+		self.dma.get_mut(channel).map(|d| (d, offset))
 	}
 
 	fn read(&mut self, address: u32, size: u32) -> u32 {
@@ -75,12 +101,32 @@ impl Io {
 				_ => low,
 			};
 		}
-		if let Some((channel, register)) = self.dma_register(address & !3) {
+		if let Some(offset) = address.checked_sub(SIO2_BASE)
+			&& offset < SIO2_SIZE
+		{
+			return self.sio2.read(offset, size);
+		}
+		let aligned = address & !3;
+		if let Some((channel, register)) = self.dma_register(aligned) {
 			let word = match register {
 				0 => channel.madr,
 				4 => channel.bcr,
-				_ => channel.chcr,
+				8 => channel.chcr,
+				_ => channel.tadr,
 			};
+			return word >> ((address & 3) * 8);
+		}
+		let ctrl = match aligned {
+			0x1F80_10F0 => Some(self.dpcr[0]),
+			0x1F80_10F4 => Some(self.dicr[0]),
+			0x1F80_1570 => Some(self.dpcr[1]),
+			0x1F80_1574 => Some(self.dicr[1]),
+			0x1F80_1578 => Some(self.dmac_extra[0]),
+			0x1F80_157C => Some(self.dmac_extra[1]),
+			0x1F80_15F0 => Some(self.dpcr[2]),
+			_ => None,
+		};
+		if let Some(word) = ctrl {
 			return word >> ((address & 3) * 8);
 		}
 		self.note_unknown(address);
@@ -101,26 +147,43 @@ impl Io {
 			}
 			return;
 		}
-		if let Some((channel, register)) = self.dma_register(address & !3) {
+		if let Some(offset) = address.checked_sub(SIO2_BASE)
+			&& offset < SIO2_SIZE
+		{
+			self.sio2.write(offset, size, value);
+			return;
+		}
+		let aligned = address & !3;
+		let shift = (address & 3) * 8;
+		let mask = match size {
+			1 => 0xFF,
+			2 => 0xFFFF,
+			_ => u32::MAX,
+		} << shift;
+		let merge = |old: u32| (old & !mask) | ((value << shift) & mask);
+		if let Some((channel, register)) = self.dma_register(aligned) {
 			// `BCR` is also written as two halves: block size, then block count.
-			let shift = (address & 3) * 8;
-			let mask = match size {
-				1 => 0xFF,
-				2 => 0xFFFF,
-				_ => u32::MAX,
-			} << shift;
-			let merge = |old: u32| (old & !mask) | ((value << shift) & mask);
 			match register {
 				0 => channel.madr = merge(channel.madr),
 				4 => channel.bcr = merge(channel.bcr),
-				_ => {
+				8 => {
 					channel.chcr = merge(channel.chcr);
 					channel.started = channel.chcr & CHCR_BUSY != 0;
 				}
+				_ => channel.tadr = merge(channel.tadr),
 			}
 			return;
 		}
-		self.note_unknown(address);
+		match aligned {
+			0x1F80_10F0 => self.dpcr[0] = merge(self.dpcr[0]),
+			0x1F80_10F4 => self.dicr[0] = merge(self.dicr[0]),
+			0x1F80_1570 => self.dpcr[1] = merge(self.dpcr[1]),
+			0x1F80_1574 => self.dicr[1] = merge(self.dicr[1]),
+			0x1F80_1578 => self.dmac_extra[0] = merge(self.dmac_extra[0]),
+			0x1F80_157C => self.dmac_extra[1] = merge(self.dmac_extra[1]),
+			0x1F80_15F0 => self.dpcr[2] = merge(self.dpcr[2]),
+			_ => self.note_unknown(address),
+		}
 	}
 }
 

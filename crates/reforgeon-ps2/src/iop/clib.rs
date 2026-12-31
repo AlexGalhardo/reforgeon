@@ -2,12 +2,14 @@
 
 use std::fmt::Write as _;
 
+use super::bus::SCRATCHPAD_SIZE;
 use super::cdvd::read_string;
 use super::thread::KE_ERROR;
-use super::{Call, Env, Iop, read_u32, write_bytes, write_u32};
+use super::{Call, Env, Iop, read_u32, write_u32};
 
 /// Longest block or string one call handles: all of IOP memory.
 const LIMIT: u32 = 0x0020_0000;
+const SCRATCHPAD_PHYS: u32 = 0x1F80_0000;
 /// Longest formatted text.
 const MAX_TEXT: usize = 1024;
 /// Where `look_ctype_table` finds the class of each character.
@@ -18,6 +20,71 @@ const CTYPE_SPACE: u32 = 0x08;
 const CTYPE_PUNCT: u32 = 0x10;
 const CTYPE_CONTROL: u32 = 0x20;
 const CTYPE_HEX: u32 = 0x40;
+
+fn slice_at<'a>(
+	ram: &'a [u8],
+	scratchpad: &'a [u8; SCRATCHPAD_SIZE],
+	address: u32,
+	length: u32,
+) -> &'a [u8] {
+	let phys = address & 0x1FFF_FFFF;
+	if let Some(off) = phys.checked_sub(SCRATCHPAD_PHYS)
+		&& (off as usize) < SCRATCHPAD_SIZE
+	{
+		let start = off as usize;
+		let end = start
+			.saturating_add(length.min(LIMIT) as usize)
+			.min(SCRATCHPAD_SIZE);
+		return &scratchpad[start..end];
+	}
+	let at = (address as usize & 0x001F_FFFF).min(ram.len());
+	let end = at.saturating_add(length.min(LIMIT) as usize).min(ram.len());
+	&ram[at..end]
+}
+
+fn write_at(ram: &mut [u8], scratchpad: &mut [u8; SCRATCHPAD_SIZE], address: u32, bytes: &[u8]) {
+	let phys = address & 0x1FFF_FFFF;
+	if let Some(off) = phys.checked_sub(SCRATCHPAD_PHYS)
+		&& (off as usize) < SCRATCHPAD_SIZE
+	{
+		let start = off as usize;
+		let len = bytes.len().min(SCRATCHPAD_SIZE - start);
+		scratchpad[start..start + len].copy_from_slice(&bytes[..len]);
+		return;
+	}
+	let at = (address as usize & 0x001F_FFFF).min(ram.len());
+	let len = bytes.len().min(ram.len() - at);
+	ram[at..at + len].copy_from_slice(&bytes[..len]);
+}
+
+fn fill_at(
+	ram: &mut [u8],
+	scratchpad: &mut [u8; SCRATCHPAD_SIZE],
+	address: u32,
+	value: u8,
+	length: u32,
+) {
+	let phys = address & 0x1FFF_FFFF;
+	if let Some(off) = phys.checked_sub(SCRATCHPAD_PHYS)
+		&& (off as usize) < SCRATCHPAD_SIZE
+	{
+		let start = off as usize;
+		let end = start
+			.saturating_add(length.min(LIMIT) as usize)
+			.min(SCRATCHPAD_SIZE);
+		scratchpad[start..end].fill(value);
+		return;
+	}
+	let at = (address as usize & 0x001F_FFFF).min(ram.len());
+	let end = at.saturating_add(length.min(LIMIT) as usize).min(ram.len());
+	ram[at..end].fill(value);
+}
+
+fn string_at<'a>(ram: &'a [u8], scratchpad: &'a [u8; SCRATCHPAD_SIZE], address: u32) -> &'a [u8] {
+	let all = slice_at(ram, scratchpad, address, LIMIT);
+	let end = all.iter().position(|&b| b == 0).unwrap_or(all.len());
+	&all[..end]
+}
 
 /// The bytes at `address`, at most `length`, cut at the end of RAM.
 fn block(ram: &[u8], address: u32, length: u32) -> &[u8] {
@@ -170,16 +237,14 @@ impl Iop {
 		Call::Return(value)
 	}
 
-	/// `memcpy` and `memmove`.
-	fn copy(ram: &mut [u8], destination: u32, source: u32, length: u32) {
-		let bytes = block(ram, source, length).to_vec();
-		write_bytes(ram, destination, &bytes);
+	/// `memcpy` and `memmove` (honouring IOP scratchpad `0x1F80_0000..0x1F80_0400`).
+	fn copy(&mut self, ram: &mut [u8], destination: u32, source: u32, length: u32) {
+		let bytes = slice_at(ram, &self.io.scratchpad, source, length).to_vec();
+		write_at(ram, &mut self.io.scratchpad, destination, &bytes);
 	}
 
-	fn fill(ram: &mut [u8], destination: u32, value: u8, length: u32) {
-		let at = (destination as usize & 0x001F_FFFF).min(ram.len());
-		let end = at.saturating_add(length.min(LIMIT) as usize).min(ram.len());
-		ram[at..end].fill(value);
+	fn fill(&mut self, ram: &mut [u8], destination: u32, value: u8, length: u32) {
+		fill_at(ram, &mut self.io.scratchpad, destination, value, length);
 	}
 
 	#[expect(clippy::too_many_lines, reason = "one arm per library function")]
@@ -211,87 +276,117 @@ impl Iop {
 			7 => u32::from(low_byte(a[0]).to_ascii_lowercase()),
 			8 => character_class(low_byte(a[0])),
 			// `memchr`, `strchr`, `index`
-			10 => block(ram, a[0], a[2])
+			10 => slice_at(ram, &self.io.scratchpad, a[0], a[2])
 				.iter()
 				.position(|&b| b == low)
 				.map_or(0, |i| a[0].wrapping_add(u32::try_from(i).unwrap_or(0))),
 			// `memcmp`, `bcmp`
-			11 | 15 => compare(block(ram, a[0], a[2]), block(ram, a[1], a[2])),
+			11 | 15 => compare(
+				slice_at(ram, &self.io.scratchpad, a[0], a[2]),
+				slice_at(ram, &self.io.scratchpad, a[1], a[2]),
+			),
 			// `memcpy`, `memmove` and `wmemcopy`.
 			12 | 13 | 40 => {
-				Self::copy(ram, a[0], a[1], a[2]);
+				self.copy(ram, a[0], a[1], a[2]);
 				a[0]
 			}
 			14 => {
-				Self::fill(ram, a[0], low, a[2]);
+				self.fill(ram, a[0], low, a[2]);
 				a[0]
 			}
 			// `bcopy(source, destination, length)`, `wmemcopy` takes `memcpy`'s order.
 			16 => {
-				Self::copy(ram, a[1], a[0], a[2]);
+				self.copy(ram, a[1], a[0], a[2]);
 				0
 			}
 			17 => {
-				Self::fill(ram, a[0], 0, a[1]);
+				self.fill(ram, a[0], 0, a[1]);
 				0
 			}
 			// `sprintf(buffer, format, ...)`
 			19 => {
 				let text = self.format(env.ram, a[1], 2);
-				return Call::Return(store_string(env.ram, a[0], text.as_bytes()));
+				return Call::Return(store_string(
+					env.ram,
+					&mut self.io.scratchpad,
+					a[0],
+					text.as_bytes(),
+				));
 			}
 			20 => {
-				let mut joined = string(ram, a[0]).to_vec();
-				joined.extend_from_slice(string(ram, a[1]));
-				store_string(ram, a[0], &joined);
+				let mut joined = string_at(ram, &self.io.scratchpad, a[0]).to_vec();
+				joined.extend_from_slice(string_at(ram, &self.io.scratchpad, a[1]));
+				store_string(ram, &mut self.io.scratchpad, a[0], &joined);
 				a[0]
 			}
-			21 | 25 => find(string(ram, a[0]), a[0], |b| b == low, false),
-			22 => compare(string(ram, a[0]), string(ram, a[1])),
+			21 | 25 => find(
+				string_at(ram, &self.io.scratchpad, a[0]),
+				a[0],
+				|b| b == low,
+				false,
+			),
+			22 => compare(
+				string_at(ram, &self.io.scratchpad, a[0]),
+				string_at(ram, &self.io.scratchpad, a[1]),
+			),
 			23 => {
-				let source = string(ram, a[1]).to_vec();
-				store_string(ram, a[0], &source);
+				let source = string_at(ram, &self.io.scratchpad, a[1]).to_vec();
+				store_string(ram, &mut self.io.scratchpad, a[0], &source);
 				a[0]
 			}
 			// `strcspn` and `strspn`
 			24 | 33 => {
-				let set = string(ram, a[1]);
+				let set = string_at(ram, &self.io.scratchpad, a[1]);
 				let wanted = ordinal == 33;
-				let run = string(ram, a[0])
+				let run = string_at(ram, &self.io.scratchpad, a[0])
 					.iter()
 					.take_while(|b| set.contains(b) == wanted)
 					.count();
 				u32::try_from(run).unwrap_or(0)
 			}
-			26 | 32 => find(string(ram, a[0]), a[0], |b| b == low, true),
-			27 => u32::try_from(string(ram, a[0]).len()).unwrap_or(0),
+			26 | 32 => find(
+				string_at(ram, &self.io.scratchpad, a[0]),
+				a[0],
+				|b| b == low,
+				true,
+			),
+			27 => u32::try_from(string_at(ram, &self.io.scratchpad, a[0]).len()).unwrap_or(0),
 			28 => {
-				let mut joined = string(ram, a[0]).to_vec();
-				let tail = string(ram, a[1]);
+				let mut joined = string_at(ram, &self.io.scratchpad, a[0]).to_vec();
+				let tail = string_at(ram, &self.io.scratchpad, a[1]);
 				joined.extend_from_slice(&tail[..tail.len().min(a[2] as usize)]);
-				store_string(ram, a[0], &joined);
+				store_string(ram, &mut self.io.scratchpad, a[0], &joined);
 				a[0]
 			}
 			29 => {
+				let sp = &self.io.scratchpad;
 				let cut = |text: &[u8]| text[..text.len().min(a[2] as usize)].to_vec();
-				compare(&cut(string(ram, a[0])), &cut(string(ram, a[1])))
+				compare(
+					&cut(string_at(ram, sp, a[0])),
+					&cut(string_at(ram, sp, a[1])),
+				)
 			}
 			// `strncpy` pads with zeros to the full length.
 			30 => {
-				let source = string(ram, a[1]);
+				let source = string_at(ram, &self.io.scratchpad, a[1]);
 				let length = a[2].min(LIMIT) as usize;
 				let mut out = source[..source.len().min(length)].to_vec();
 				out.resize(length, 0);
-				write_bytes(ram, a[0], &out);
+				write_at(ram, &mut self.io.scratchpad, a[0], &out);
 				a[0]
 			}
 			31 => {
-				let set = string(ram, a[1]);
-				find(string(ram, a[0]), a[0], |b| set.contains(&b), false)
+				let set = string_at(ram, &self.io.scratchpad, a[1]);
+				find(
+					string_at(ram, &self.io.scratchpad, a[0]),
+					a[0],
+					|b| set.contains(&b),
+					false,
+				)
 			}
 			34 => {
-				let needle = string(ram, a[1]);
-				let haystack = string(ram, a[0]);
+				let needle = string_at(ram, &self.io.scratchpad, a[1]);
+				let haystack = string_at(ram, &self.io.scratchpad, a[0]);
 				if needle.is_empty() {
 					a[0]
 				} else {
@@ -303,7 +398,7 @@ impl Iop {
 			}
 			// `strtol` and `strtoul`
 			36 | 38 => {
-				let (value, used) = parse_integer(string(ram, a[0]), a[2]);
+				let (value, used) = parse_integer(string_at(ram, &self.io.scratchpad, a[0]), a[2]);
 				if a[1] != 0 {
 					let end = a[0].wrapping_add(u32::try_from(used).unwrap_or(0));
 					write_u32(ram, a[1], end);
@@ -319,7 +414,7 @@ impl Iop {
 					.cycle()
 					.take(a[2].min(LIMIT) as usize)
 					.collect();
-				write_bytes(ram, a[0], &filled);
+				write_at(ram, &mut self.io.scratchpad, a[0], &filled);
 				a[0]
 			}
 			// `vsprintf(buffer, format, arguments)`
@@ -330,7 +425,12 @@ impl Iop {
 					at = at.wrapping_add(4);
 					value
 				});
-				return Call::Return(store_string(env.ram, a[0], text.as_bytes()));
+				return Call::Return(store_string(
+					env.ram,
+					&mut self.io.scratchpad,
+					a[0],
+					text.as_bytes(),
+				));
 			}
 			9 | 18 | 35 | 37 | 39 | 43 => return Call::Missing,
 			_ => KE_ERROR,
@@ -344,10 +444,15 @@ const fn low_byte(value: u32) -> u8 {
 }
 
 /// Writes `text` and its terminator; returns the length without it.
-fn store_string(ram: &mut [u8], address: u32, text: &[u8]) -> u32 {
+fn store_string(
+	ram: &mut [u8],
+	scratchpad: &mut [u8; SCRATCHPAD_SIZE],
+	address: u32,
+	text: &[u8],
+) -> u32 {
 	let length = u32::try_from(text.len()).unwrap_or(LIMIT);
-	write_bytes(ram, address, text);
-	write_bytes(ram, address.wrapping_add(length), &[0]);
+	write_at(ram, scratchpad, address, text);
+	write_at(ram, scratchpad, address.wrapping_add(length), &[0]);
 	length
 }
 

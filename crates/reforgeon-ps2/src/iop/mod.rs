@@ -14,6 +14,7 @@ mod intr;
 pub mod irx;
 pub(crate) mod memory;
 mod sifcmd;
+mod sio2;
 mod sync;
 #[cfg(test)]
 pub(crate) mod test_module;
@@ -24,8 +25,11 @@ mod thread;
 use std::collections::{BTreeMap, VecDeque};
 
 use reforgeon_disc::DiscImage;
+use reforgeon_input::DualShock2State;
 
-use bus::{Bus, Io};
+use bus::{
+	Bus, DMA_CH_SIO2_IN, DMA_CH_SIO2_OUT, DMA_CH_SPU2_CORE0, DMA_CH_SPU2_CORE1, DMA_CHANNELS, Io,
+};
 use cpu::{Cpu, Exit};
 use irx::IrxImage;
 use memory::{Allocator, Placement};
@@ -51,7 +55,7 @@ const STACK_SIZE: u32 = 0x4000;
 const START_PRIORITY: u32 = 8;
 
 /// Return addresses in kernel memory, each holding one reserved instruction.
-const TRAMPOLINES: u32 = 0x0100;
+const TRAMPOLINES: u32 = 0x0800;
 const RETURN_THREAD: u32 = 0;
 const RETURN_MODULE: u32 = 1;
 const RETURN_INTERRUPT: u32 = 2;
@@ -67,30 +71,12 @@ const fn trampoline(which: u32) -> u32 {
 
 /// Modules the runtime answers for itself, so their own code is not started.
 const ANSWERED_MODULES: &[&str] = &[
-	"sio2man",
-	"xsio2man",
-	"freesio2",
-	"sio2d",
-	"padman",
-	"xpadman",
-	"freepad",
-	"mtapman",
-	"xmtapman",
-	"multitap_manager",
 	"mcman",
 	"xmcman",
 	"mcman_cex",
 	"mcserv",
 	"xmcserv",
 	"mc2_d",
-	"dbcman",
-	"dbc_manager",
-	"ds1_d",
-	"ds2_d",
-	"ds1u_d",
-	"ds2u_d",
-	"ds2o_d",
-	"libpad2",
 	"usbd",
 	"usb_driver",
 	"usbkb",
@@ -114,8 +100,29 @@ const ANSWERED_MODULES: &[&str] = &[
 	"ilink",
 ];
 
-/// Whether the runtime's own services stand in for the module with this name or file name.
-pub(crate) fn is_answered(name: &str, path: &str) -> bool {
+/// Module names belonging to the controller/SIO2 stack that replace HLE pad/DBC services when loaded.
+const PAD_STACK_MODULES: &[&str] = &[
+	"sio2man",
+	"xsio2man",
+	"freesio2",
+	"sio2d",
+	"padman",
+	"xpadman",
+	"freepad",
+	"mtapman",
+	"xmtapman",
+	"multitap_manager",
+	"dbcman",
+	"dbc_manager",
+	"ds1_d",
+	"ds2_d",
+	"ds1u_d",
+	"ds2u_d",
+	"ds2o_d",
+	"libpad2",
+];
+
+fn matches_module_list(list: &[&str], name: &str, path: &str) -> bool {
 	let file = path
 		.rsplit(['\\', '/', ':'])
 		.next()
@@ -124,10 +131,14 @@ pub(crate) fn is_answered(name: &str, path: &str) -> bool {
 		.next()
 		.unwrap_or_default();
 	[name, file].iter().any(|candidate| {
-		ANSWERED_MODULES
-			.iter()
+		list.iter()
 			.any(|known| candidate.eq_ignore_ascii_case(known))
 	})
+}
+
+/// Whether the runtime's own services stand in for the module with this name or file name.
+pub(crate) fn is_answered(name: &str, path: &str) -> bool {
+	matches_module_list(ANSWERED_MODULES, name, path)
 }
 
 /// Memory of both processors and the disc, for the duration of one call into the IOP.
@@ -260,6 +271,8 @@ pub struct Iop {
 	asleep: bool,
 	/// Until this cycle a freshly started module may still register services.
 	settling: u64,
+	/// `SIO2out` (DMA 12) was armed before `SIO2in` (DMA 11) produced output bytes.
+	sio2_out_pending: bool,
 }
 
 impl Default for Iop {
@@ -297,20 +310,45 @@ impl Iop {
 			timed: 0,
 			asleep: true,
 			settling: 0,
+			sio2_out_pending: false,
 		}
 	}
 
 	/// Restarts the processor, as when the EE reboots it: modules, threads and memory are
-	/// gone. Sound memory and what was recorded for tracing stay.
+	/// gone. Sound memory, attached controllers and what was recorded for tracing stay.
 	pub(crate) fn reset(&mut self) {
 		let mut fresh = Self::new();
 		std::mem::swap(&mut fresh.io.spu2, &mut self.io.spu2);
+		std::mem::swap(&mut fresh.io.sio2, &mut self.io.sio2);
+		fresh.io.sio2.reset_keeping_pads();
 		fresh.cycles = self.cycles;
 		fresh.samples = self.samples;
 		fresh.unimplemented = std::mem::take(&mut self.unimplemented);
 		fresh.messages = std::mem::take(&mut self.messages);
 		fresh.disc_reads = self.disc_reads;
 		*self = fresh;
+	}
+
+	/// Feeds the latest host controller snapshot into the `SIO2` `DualShock 2` peripheral.
+	pub(crate) fn set_pad_state(&mut self, port: usize, connected: bool, state: DualShock2State) {
+		self.io.sio2.set_pad_state(port, connected, state);
+	}
+
+	/// Whether a game-supplied `SIO2`/`PADMAN`/`MTAPMAN`/`DBCMAN` module is resident or loading.
+	pub(crate) fn has_pad_stack(&self) -> bool {
+		let resident = self
+			.modules
+			.iter()
+			.any(|m| matches_module_list(PAD_STACK_MODULES, &m.name, ""));
+		let loading = self
+			.loading
+			.as_ref()
+			.is_some_and(|l| matches_module_list(PAD_STACK_MODULES, &l.name, ""));
+		let queued = self
+			.queued
+			.iter()
+			.any(|q| matches_module_list(PAD_STACK_MODULES, &q.image.name, &q.path));
+		resident || loading || queued
 	}
 
 	/// The sound processor the IOP drives.
@@ -637,6 +675,7 @@ impl Iop {
 			"sysmem" => self.sysmem(stub.ordinal, env),
 			"loadcore" => self.loadcore(stub.ordinal, env),
 			"intrman" => self.intrman(stub.ordinal, env),
+			"dmacman" => self.dmacman(stub.ordinal, env),
 			"thbase" => self.thbase(stub.ordinal, env),
 			"thsemap" => self.thsemap(stub.ordinal, env),
 			"thevent" => self.thevent(stub.ordinal, env),
@@ -755,6 +794,150 @@ impl Iop {
 		}
 	}
 
+	/// `dmacman` (`4..=35`): IOP DMA controller channel configuration, priority and start calls.
+	#[expect(clippy::too_many_lines, reason = "one arm per library function")]
+	fn dmacman(&mut self, ordinal: u16, env: &mut Env<'_>) -> Call {
+		let a = [0, 1, 2, 3, 4].map(|i| self.argument(env.ram, i));
+		let ch = a[0] as usize;
+		let value = match ordinal {
+			4 => {
+				if let Some(d) = self.io.dma.get_mut(ch) {
+					d.madr = a[1];
+				}
+				0
+			}
+			5 => self.io.dma.get(ch).map_or(0, |d| d.madr),
+			6 => {
+				if let Some(d) = self.io.dma.get_mut(ch) {
+					d.bcr = a[1];
+				}
+				0
+			}
+			7 => self.io.dma.get(ch).map_or(0, |d| d.bcr),
+			8 => {
+				if let Some(d) = self.io.dma.get_mut(ch) {
+					d.chcr = a[1];
+					d.started = d.chcr & bus::CHCR_BUSY != 0;
+				}
+				if self.io.any_dma_started() {
+					self.start_dma(env);
+				}
+				0
+			}
+			9 => self.io.dma.get(ch).map_or(0, |d| d.chcr),
+			10 => {
+				if let Some(d) = self.io.dma.get_mut(ch) {
+					d.tadr = a[1];
+				}
+				0
+			}
+			11 => self.io.dma.get(ch).map_or(0, |d| d.tadr),
+			12 | 13 => 0,
+			14 => {
+				self.io.dpcr[0] = a[0];
+				0
+			}
+			15 => self.io.dpcr[0],
+			16 => {
+				self.io.dpcr[1] = a[0];
+				0
+			}
+			17 => self.io.dpcr[1],
+			18 => {
+				self.io.dpcr[2] = a[0];
+				0
+			}
+			19 => self.io.dpcr[2],
+			20 => {
+				self.io.dicr[0] = a[0];
+				0
+			}
+			21 => self.io.dicr[0],
+			22 => {
+				self.io.dicr[1] = a[0];
+				0
+			}
+			23 => self.io.dicr[1],
+			24 => {
+				self.io.dmac_extra[1] = a[0];
+				0
+			}
+			25 => self.io.dmac_extra[1],
+			26 => {
+				self.io.dmac_extra[0] = a[0];
+				0
+			}
+			27 => self.io.dmac_extra[0],
+			// `sceSetSliceDMA` / `dmac_request(ch, addr, size_words, block_count, dir)`
+			28 => {
+				let Some(d) = self.io.dma.get_mut(ch) else {
+					return Call::Return(0);
+				};
+				d.madr = a[1];
+				d.bcr = ((a[3] & 0xFFFF) << 16) | (a[2] & 0xFFFF);
+				let dir = if a[4] != 0 { bus::CHCR_FROM_MEMORY } else { 0 };
+				let extra = if ch == DMA_CH_SIO2_OUT {
+					0x4000_0000
+				} else {
+					0
+				};
+				d.chcr = extra | 0x0000_0200 | dir;
+				1
+			}
+			// `sceSetChainDMA(ch, addr, tadr, dir)`
+			29 => {
+				let Some(d) = self.io.dma.get_mut(ch) else {
+					return Call::Return(0);
+				};
+				d.madr = a[1];
+				d.tadr = a[2];
+				let dir = if a[3] != 0 { bus::CHCR_FROM_MEMORY } else { 0 };
+				d.chcr = 0x0000_0400 | dir;
+				1
+			}
+			// `sceStartDMA` / `dmac_transfer(ch)`
+			32 => {
+				let Some(d) = self.io.dma.get_mut(ch) else {
+					return Call::Return(0);
+				};
+				d.chcr |= bus::CHCR_BUSY;
+				d.started = true;
+				self.start_dma(env);
+				1
+			}
+			// `sceSetDMAPriority(ch, priority)`
+			33 => {
+				self.update_dpcr_nibble(ch, |nibble| (nibble & 0x8) | (a[1] & 0x7));
+				0
+			}
+			// `sceEnableDMAChannel(ch)`
+			34 => {
+				self.update_dpcr_nibble(ch, |nibble| nibble | 0x8);
+				0
+			}
+			// `sceDisableDMAChannel(ch)`
+			35 => {
+				self.update_dpcr_nibble(ch, |nibble| nibble & !0x8);
+				0
+			}
+			_ => return Call::Missing,
+		};
+		Call::Return(value)
+	}
+
+	fn update_dpcr_nibble(&mut self, ch: usize, update: impl FnOnce(u32) -> u32) {
+		let (slot, shift) = if ch < 7 {
+			(0, u32::try_from(ch).unwrap_or(0) * 4)
+		} else if ch < DMA_CHANNELS {
+			(1, u32::try_from(ch - 7).unwrap_or(0) * 4)
+		} else {
+			return;
+		};
+		let old = (self.io.dpcr[slot] >> shift) & 0xF;
+		let next = update(old) & 0xF;
+		self.io.dpcr[slot] = (self.io.dpcr[slot] & !(0xF << shift)) | (next << shift);
+	}
+
 	/// Whether the running thread has interrupts off. With every thread blocked nothing does,
 	/// whatever the registers the last one left behind say.
 	fn interrupts_masked(&self) -> bool {
@@ -845,45 +1028,93 @@ impl Iop {
 		}
 	}
 
-	/// Carries out a DMA transfer a module has just started on an SPU2 channel.
+	/// Carries out any DMA transfer a module has just started on SPU2 or SIO2 channels.
 	fn start_dma(&mut self, env: &mut Env<'_>) {
-		for core in 0..2 {
-			let channel = self.io.dma[core];
+		for ch in 0..DMA_CHANNELS {
+			let channel = self.io.dma[ch];
 			if !channel.started {
 				continue;
 			}
-			self.io.dma[core].started = false;
-			let blocks = (channel.bcr >> 16).max(1);
-			let length = (channel.bcr & 0xFFFF)
-				.saturating_mul(blocks)
-				.saturating_mul(4)
-				.min(0x0020_0000) as usize;
-			let start = (channel.madr as usize & 0x001F_FFFF).min(env.ram.len());
-			let end = start.saturating_add(length).min(env.ram.len());
-			if channel.chcr & bus::CHCR_FROM_MEMORY != 0 {
-				self.io.spu2.dma_write(core, &env.ram[start..end]);
-			} else {
-				self.io.spu2.dma_read(core, &mut env.ram[start..end]);
+			self.io.dma[ch].started = false;
+			match ch {
+				DMA_CH_SPU2_CORE0 | DMA_CH_SPU2_CORE1 => {
+					let core = usize::from(ch == DMA_CH_SPU2_CORE1);
+					let blocks = (channel.bcr >> 16).max(1);
+					let length = (channel.bcr & 0xFFFF)
+						.saturating_mul(blocks)
+						.saturating_mul(4)
+						.min(0x0020_0000) as usize;
+					let start = (channel.madr as usize & 0x001F_FFFF).min(env.ram.len());
+					let end = start.saturating_add(length).min(env.ram.len());
+					if channel.chcr & bus::CHCR_FROM_MEMORY != 0 {
+						self.io.spu2.dma_write(core, &env.ram[start..end]);
+					} else {
+						self.io.spu2.dma_read(core, &mut env.ram[start..end]);
+					}
+					let length = u64::try_from(length).unwrap_or(0);
+					// An `AutoDMA` block lasts as long as it plays: 256 stereo samples per KiB.
+					let duration = if self.io.spu2.auto_dma(core) {
+						length * CYCLES_PER_SAMPLE / 4
+					} else {
+						length / 4 + 64
+					};
+					self.intr.dma_done_at(ch, self.cycles + duration.max(64));
+				}
+				DMA_CH_SIO2_IN => {
+					let block_bytes = ((channel.bcr & 0xFFFF) as usize).saturating_mul(4);
+					let blocks = ((channel.bcr >> 16) as usize).max(1);
+					let total = block_bytes.saturating_mul(blocks).min(0x0020_0000);
+					self.io.sio2.set_dma_block_size(block_bytes);
+					let start = (channel.madr as usize & 0x001F_FFFF).min(env.ram.len());
+					let end = start.saturating_add(total).min(env.ram.len());
+					for &byte in &env.ram[start..end] {
+						self.io.sio2.write_byte(byte);
+					}
+					let duration = u64::try_from(total / 4).unwrap_or(0).max(16);
+					self.intr.dma_done_at(ch, self.cycles + duration);
+					if self.sio2_out_pending && self.io.sio2.has_output() {
+						self.sio2_out_pending = false;
+						self.run_sio2_out_dma(env);
+					}
+				}
+				DMA_CH_SIO2_OUT => {
+					if self.io.sio2.has_output() {
+						self.run_sio2_out_dma(env);
+					} else {
+						// Some `sio2man` builds arm DMA12 ahead of DMA11; drain once DMA11 runs.
+						self.sio2_out_pending = true;
+					}
+				}
+				_ => {
+					self.intr.dma_done_at(ch, self.cycles + 16);
+				}
 			}
-			let length = u64::try_from(length).unwrap_or(0);
-			// An `AutoDMA` block lasts as long as it plays: 256 stereo samples per KiB.
-			let duration = if self.io.spu2.auto_dma(core) {
-				length * CYCLES_PER_SAMPLE / 4
-			} else {
-				length / 4 + 64
-			};
-			self.intr.dma_done_at(core, self.cycles + duration.max(64));
 		}
 	}
 
-	fn dma_finished(&mut self, core: usize) {
-		if let Some(channel) = self.io.dma.get_mut(core) {
-			channel.chcr &= !bus::CHCR_BUSY;
-			channel.madr = channel
-				.madr
-				.wrapping_add((channel.bcr & 0xFFFF) * (channel.bcr >> 16).max(1) * 4);
+	fn run_sio2_out_dma(&mut self, env: &mut Env<'_>) {
+		let channel = self.io.dma[DMA_CH_SIO2_OUT];
+		let block_bytes = ((channel.bcr & 0xFFFF) as usize).saturating_mul(4);
+		let blocks = ((channel.bcr >> 16) as usize).max(1);
+		let total = block_bytes.saturating_mul(blocks).min(0x0020_0000);
+		let start = (channel.madr as usize & 0x001F_FFFF).min(env.ram.len());
+		let end = start.saturating_add(total).min(env.ram.len());
+		for slot in &mut env.ram[start..end] {
+			*slot = self.io.sio2.read_byte();
 		}
-		self.raise_irq(intr::IRQ_DMA_SPU2[core & 1]);
+		let duration = u64::try_from(total / 4).unwrap_or(0).max(16);
+		self.intr
+			.dma_done_at(DMA_CH_SIO2_OUT, self.cycles + duration);
+	}
+
+	fn dma_finished(&mut self, channel: usize) {
+		if let Some(d) = self.io.dma.get_mut(channel) {
+			d.chcr &= !bus::CHCR_BUSY;
+			d.madr = d
+				.madr
+				.wrapping_add((d.bcr & 0xFFFF) * (d.bcr >> 16).max(1) * 4);
+		}
+		self.raise_irq(intr::dma_irq(channel));
 	}
 
 	/// Runs the processor up to IOP cycle `until`, if it has anything to do by then.
@@ -945,7 +1176,12 @@ impl Iop {
 			});
 			match exit {
 				Exit::Continue => {
-					if self.io.dma[0].started || self.io.dma[1].started {
+					if self.io.sio2.take_irq() {
+						self.raise_irq(intr::IRQ_SIO2);
+						self.timed = 0;
+						return;
+					}
+					if self.io.any_dma_started() {
 						self.start_dma(env);
 						self.timed = 0;
 						return;
@@ -961,7 +1197,12 @@ impl Iop {
 				Exit::Break => return self.fault(self.cpu.pc.wrapping_sub(4), "`break`"),
 				Exit::Fault(address) => {
 					let at = self.cpu.pc.wrapping_sub(4);
-					return self.fault(at, &format!("a bad access to {address:08X}"));
+					let word = read_u32(env.ram, at);
+					let ra = self.cpu.reg(31);
+					return self.fault(
+						at,
+						&format!("a bad access to {address:08X} (word={word:08X} ra={ra:08X})"),
+					);
 				}
 			}
 		}
