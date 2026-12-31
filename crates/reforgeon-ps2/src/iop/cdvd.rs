@@ -204,6 +204,17 @@ impl Iop {
 			}
 			// `sceCdStStat`: the stream is never behind.
 			60 => 16,
+			// `sceCdReadDvdDualInfo(&on_dual, &layer1_start)`
+			83 => {
+				let layer1 = env.disc.and_then(DiscImage::dvd_layer1_start);
+				if a[0] != 0 {
+					write_u32(env.ram, a[0], u32::from(layer1.is_some()));
+				}
+				if a[1] != 0 {
+					write_u32(env.ram, a[1], layer1.unwrap_or(0));
+				}
+				1
+			}
 			_ => return Call::Missing,
 		};
 		Call::Return(value)

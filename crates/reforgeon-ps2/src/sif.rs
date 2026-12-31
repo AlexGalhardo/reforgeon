@@ -30,6 +30,8 @@ pub const SID_CDVD_DISKREADY: u32 = 0x8000_059A;
 /// Second `sceCdDiskReady` server, bound by later `libcdvd` releases.
 pub const SID_CDVD_DISKREADY_EXT: u32 = 0x8000_059C;
 pub const SID_DBCMAN: u32 = 0x8000_1300;
+/// SN Systems ProDG debugger IOP service ID; absent on retail consoles.
+const SID_SN_DEBUGGER: u32 = 0x0053_4E03;
 
 // Releases the IOP modules report. `libdbc` and `libpad` demand the one they were built with;
 // `libmc` only refuses an older one.
@@ -148,7 +150,20 @@ impl OpenFile {
 	}
 }
 
-/// Clean-room `SIF` register bank + 2 MiB IOP RAM + `IOP` RPC & `CDVD` HLE.
+/// Outcome of attempting to load an IOP module via `LOADFILE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModuleLoad {
+	/// Loaded onto the emulated IOP; reply is sent when its start routine returns.
+	Started,
+	/// Handled natively by the runtime (`rom0:` or answered module); return a positive ID.
+	Answered,
+	/// File was absent or invalid (`KE_NOFILE` / `-203`); return a negative error so guests
+	/// fall back from DevKit/optional paths to retail disc archives.
+	NotFound,
+}
+
+/// IOP kernel `KE_NOFILE` error returned by `SifLoadModule` when a module is not found.
+const KE_NOFILE: u32 = (-203i32).cast_unsigned();
 pub struct SifState {
 	pub mscom: u32,
 	pub smcom: u32,
@@ -554,10 +569,11 @@ impl SifState {
 			write_ram_u32(ram, client_ptr.wrapping_add(0x24), server);
 			let packet = rend_packet(pkt, client_ptr, SIF_CMD_BIND, server, [buffer, cancel]);
 			self.queue_sif0(&packet);
-		} else if self.iop.busy()
-			&& (!is_known_service(sid) || (is_pad_service(sid) && self.iop.has_pad_stack()))
+		} else if sid == SID_SN_DEBUGGER
+			|| (self.iop.busy()
+				&& (!is_known_service(sid) || (is_pad_service(sid) && self.iop.has_pad_stack())))
 		{
-			// A module still starting may register it: the caller binds again.
+			// Absent devkit service, or a module still starting may register it: caller checks server == 0.
 			write_ram_u32(ram, client_ptr.wrapping_add(0x24), 0);
 			self.post_sif0_rend(pkt, client_ptr, SIF_CMD_BIND, 0);
 		} else {
@@ -655,8 +671,20 @@ impl SifState {
 		}
 		if sid == SID_LOADFILE && matches!(rpc_number, 0 | 6) {
 			self.record_module_load(rpc_number, &args);
-			if self.start_module(rpc_number, &args, &ticket, ram) {
-				return;
+			match self.start_module(rpc_number, &args, &ticket, ram) {
+				ModuleLoad::Started => return,
+				ModuleLoad::NotFound => {
+					self.post_sif0_rend(pkt, client_ptr, SIF_CMD_CALL, raw_server);
+					self.queue_callback(client_ptr, ram);
+					if recv_size >= 4 {
+						write_ram_u32(ram, recv_ptr, KE_NOFILE);
+					}
+					if recv_size >= 8 {
+						write_ram_u32(ram, recv_ptr.wrapping_add(4), 0);
+					}
+					return;
+				}
+				ModuleLoad::Answered => {}
 			}
 		}
 		self.post_sif0_rend(pkt, client_ptr, SIF_CMD_CALL, raw_server);
@@ -678,7 +706,19 @@ impl SifState {
 				}
 			}
 			SID_CDVD_SCMD => {
-				if recv_size >= 4 {
+				if rpc_number == 0x27 {
+					// sceCdReadDvdDualInfo -> { result=1, on_dual, layer1_start }
+					let layer1 = self.disc.as_ref().and_then(DiscImage::dvd_layer1_start);
+					if recv_size >= 4 {
+						write_ram_u32(ram, recv_ptr, 1);
+					}
+					if recv_size >= 8 {
+						write_ram_u32(ram, recv_ptr.wrapping_add(4), u32::from(layer1.is_some()));
+					}
+					if recv_size >= 12 {
+						write_ram_u32(ram, recv_ptr.wrapping_add(8), layer1.unwrap_or(0));
+					}
+				} else if recv_size >= 4 {
 					let val = match rpc_number {
 						0x03 => 0x14, // sceCdGetDiskType: SCECdPS2DVD
 						0x04 => 0,    // sceCdGetError: SCECdErNO
@@ -842,30 +882,43 @@ impl SifState {
 	}
 
 	/// `SifLoadModule` (function 0) and `SifLoadModuleBuffer` (6): loads and starts a game's
-	/// own module on the IOP. Returns `false` for the modules the runtime stands in for and
-	/// for whatever cannot be read, which keep the answered reply.
+	/// own module on the IOP. Returns [`ModuleLoad::Answered`] for `rom0:` and modules the
+	/// runtime stands in for, [`ModuleLoad::NotFound`] when a file path is absent from the disc
+	/// (e.g. `host0:` or DevKit overrides), and [`ModuleLoad::Started`] when queued on the IOP.
 	fn start_module(
 		&mut self,
 		rpc_number: u32,
 		args: &[u8],
 		ticket: &Ticket,
 		ram: &mut [u8],
-	) -> bool {
+	) -> ModuleLoad {
 		// `{address or result, argument length, path[252], arguments[252]}`; a buffer load
 		// keeps the length in the second word, a file load in the first.
 		let (bytes, path, length) = if rpc_number == 0 {
 			let path = extract_cstr(args, 8);
-			(self.read_module(&path), path, read_le_u32(args, 0))
+			if is_rom_module_path(&path) {
+				return ModuleLoad::Answered;
+			}
+			if is_host_module_path(&path) {
+				return ModuleLoad::NotFound;
+			}
+			let Some(bytes) = self.read_module(&path) else {
+				return ModuleLoad::NotFound;
+			};
+			(bytes, path, read_le_u32(args, 0))
 		} else {
 			let at = read_le_u32(args, 0) as usize & (IOP_RAM_SIZE - 1);
-			let bytes = Some(self.iop_ram[at..].to_vec());
-			(bytes, String::new(), read_le_u32(args, 4))
+			(
+				self.iop_ram[at..].to_vec(),
+				String::new(),
+				read_le_u32(args, 4),
+			)
 		};
-		let Some(Ok(image)) = bytes.as_deref().map(IrxImage::parse) else {
-			return false;
+		let Ok(image) = IrxImage::parse(&bytes) else {
+			return ModuleLoad::NotFound;
 		};
 		if is_answered(&image.name, &path) {
-			return false;
+			return ModuleLoad::Answered;
 		}
 		let from = args.len().min(260);
 		let to = from
@@ -885,7 +938,7 @@ impl SifState {
 				disc: self.disc.as_ref(),
 			},
 		);
-		true
+		ModuleLoad::Started
 	}
 
 	fn handle_padman(&mut self, args: &[u8], recv_ptr: u32, recv_size: u32, ram: &mut [u8]) {
@@ -1237,6 +1290,26 @@ fn normalize_cdrom_path(raw: &str) -> String {
 		.unwrap_or(path);
 	let no_ver = stripped.split(';').next().unwrap_or(stripped);
 	no_ver.replace('\\', "/").trim_start_matches('/').to_owned()
+}
+
+fn is_rom_module_path(raw: &str) -> bool {
+	let trimmed = raw.trim();
+	trimmed
+		.get(..5)
+		.is_some_and(|prefix| prefix.eq_ignore_ascii_case("rom0:"))
+		|| trimmed
+			.get(..4)
+			.is_some_and(|prefix| prefix.eq_ignore_ascii_case("rom:"))
+}
+
+fn is_host_module_path(raw: &str) -> bool {
+	let trimmed = raw.trim();
+	trimmed
+		.get(..5)
+		.is_some_and(|prefix| prefix.eq_ignore_ascii_case("host:"))
+		|| trimmed
+			.get(..6)
+			.is_some_and(|prefix| prefix.eq_ignore_ascii_case("host0:"))
 }
 
 fn extract_cstr(buf: &[u8], offset: usize) -> String {
@@ -1632,5 +1705,69 @@ mod tests {
 		let alloc_ptr = read_le_u32(&ram, 0x0010_0200);
 		assert_eq!(alloc_ptr, 0x0008_0000);
 		assert_eq!(read_le_u32(&sif.iop_ram, 0x0002_0000), 0x4000);
+	}
+
+	#[test]
+	fn absent_non_rom_module_returns_ke_nofile_while_rom0_succeeds() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+
+		let mut missing = vec![0u8; 512];
+		missing[8..39].copy_from_slice(b"cdrom0:\\MODULES\\IGFILEIO.IRX;1\0");
+		sif.last_send_payload = missing;
+		let pkt = words(&[
+			64,
+			0,
+			SIF_CMD_CALL,
+			0,
+			0,
+			0,
+			0,
+			0x0010_0000,
+			0,
+			0,
+			0x0014_0000,
+			8,
+			0,
+			SID_LOADFILE,
+		]);
+		sif.handle_rpc_call(&pkt, &mut ram);
+		assert_eq!(read_le_u32(&ram, 0x0014_0000), KE_NOFILE);
+
+		let mut host = vec![0u8; 512];
+		host[8..37].copy_from_slice(b"host0:IOPModules/SIO2MAN.IRX\0");
+		sif.last_send_payload = host;
+		sif.handle_rpc_call(&pkt, &mut ram);
+		assert_eq!(read_le_u32(&ram, 0x0014_0000), KE_NOFILE);
+
+		let mut rom = vec![0u8; 512];
+		rom[8..21].copy_from_slice(b"rom0:SIO2MAN\0");
+		sif.last_send_payload = rom;
+		sif.handle_rpc_call(&pkt, &mut ram);
+		assert_eq!(read_le_u32(&ram, 0x0014_0000), 1);
+	}
+
+	#[test]
+	fn sn_debugger_service_reports_unbound_and_dual_info_reports_layer1() {
+		let mut sif = SifState::new();
+		let mut ram = vec![0u8; 4 * 1024 * 1024];
+		sif.sys_regs[1] = 0x0012_0000;
+		let bind = words(&[
+			48,
+			0,
+			SIF_CMD_BIND,
+			0,
+			0,
+			0,
+			0,
+			0x0010_0000,
+			SID_SN_DEBUGGER,
+		]);
+		sif.handle_rpc_bind(&bind, &mut ram);
+		assert_eq!(read_le_u32(&ram, 0x0010_0024), 0);
+
+		// Without a dual-layer disc attached, sceCdReadDvdDualInfo returns {1, 0, 0}.
+		let reply = rpc(&mut sif, &mut ram, SID_CDVD_SCMD, 0x27, &[]);
+		assert_eq!([reply[0], reply[1], reply[2]], [1, 0, 0]);
 	}
 }

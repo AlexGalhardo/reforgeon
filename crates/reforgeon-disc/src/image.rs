@@ -150,6 +150,13 @@ impl DiscImage {
 		self.source.borrow().logical_sectors()
 	}
 
+	/// Starting LSN of layer 1 on a dual-layer DVD-9 image, or `None` for single-layer discs.
+	#[must_use]
+	pub fn dvd_layer1_start(&self) -> Option<u32> {
+		let layer0 = self.pvd.volume_sectors;
+		(layer0 > 0 && self.logical_sectors() > u64::from(layer0)).then_some(layer0)
+	}
+
 	/// Lists the entries of a directory. Entries with unsafe names are not returned.
 	///
 	/// # Errors
